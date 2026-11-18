@@ -1,0 +1,27 @@
+# Build outputs
+build/
+dist/
+out/
+release/
+
+# Local development
+.env
+.env.*
+*.local
+
+# IDE/OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Runtime/cache
+.cache/
+.tmp/
+logs/
+
+# Secrets
+*.pem
+*.key
+*.p12
+*.keystore
