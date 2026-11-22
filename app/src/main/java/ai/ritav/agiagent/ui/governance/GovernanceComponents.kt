@@ -1,0 +1,598 @@
+package ai.ritav.agiagent.ui.governance
+
+import android.graphics.Bitmap
+import android.graphics.Canvas as AndroidCanvas
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Android
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.PhonelinkSetup
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.SubdirectoryArrowRight
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import ai.ritav.agiagent.domain.ApprovalRequest
+import ai.ritav.agiagent.domain.ComputerUseRunState
+import ai.ritav.agiagent.domain.ConnectorEntry
+import ai.ritav.agiagent.domain.ConnectorStatus
+import ai.ritav.agiagent.domain.DiscoveredAndroidApp
+import ai.ritav.agiagent.domain.WebsiteCapability
+import ai.ritav.agiagent.domain.WebsitePermissionChoice
+import ai.ritav.agiagent.ui.components.LiveStatusBeacon
+import ai.ritav.agiagent.ui.components.SpatialGlassCard
+import ai.ritav.agiagent.ui.theme.BiolumCoral
+import ai.ritav.agiagent.ui.theme.ElectricCyan
+import ai.ritav.agiagent.ui.theme.ObsidianCanvas
+import ai.ritav.agiagent.ui.theme.SolarAmber
+import ai.ritav.agiagent.ui.theme.VerifiedMint
+
+/**
+ * Pro-Max Approval Card featuring visual Risk Meter, selectable 12-capability scope chips,
+ * and all 5 Blueprint §22 Website Permission Choices.
+ */
+@Composable
+fun ProMaxApprovalCard(
+    req: ApprovalRequest,
+    reducedMotion: Boolean,
+    onResolve: (WebsitePermissionChoice, List<WebsiteCapability>) -> Unit
+) {
+    val resolved = req.resolvedChoice != null
+    var selectedCaps by remember(req.id, req.requestedCapabilities) {
+        mutableStateOf(req.requestedCapabilities.ifEmpty { listOf(WebsiteCapability.READ) }.toSet())
+    }
+
+    val riskFraction = when (req.riskLevel.lowercase()) {
+        "high", "critical" -> 0.90f
+        "medium" -> 0.56f
+        else -> 0.25f
+    }
+    val riskColor = when (req.riskLevel.lowercase()) {
+        "high", "critical" -> BiolumCoral
+        "medium" -> SolarAmber
+        else -> VerifiedMint
+    }
+
+    SpatialGlassCard(
+        accentColor = if (resolved) VerifiedMint else riskColor,
+        modifier = Modifier.fillMaxWidth().testTag("approval_card_${req.id}")
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                Icon(
+                    imageVector = if (resolved) Icons.Default.Security else Icons.Default.Warning,
+                    contentDescription = null,
+                    tint = if (resolved) VerifiedMint else riskColor,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("${req.agentName} → ${req.targetName}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            }
+            LiveStatusBeacon(
+                label = if (resolved) "RESOLVED" else "${req.riskLevel.uppercase()} RISK",
+                tint = if (resolved) VerifiedMint else riskColor,
+                reducedMotion = reducedMotion
+            )
+        }
+
+        // Visual Risk Meter
+        LinearProgressIndicator(
+            progress = { riskFraction },
+            modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
+            color = riskColor,
+            trackColor = ObsidianCanvas.copy(alpha = 0.6f)
+        )
+
+        Text("Project: ${req.projectName} • Task: ${req.taskTitle}", style = MaterialTheme.typography.labelMedium, color = ElectricCyan)
+        Text("Action: ${req.requestedAction}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+        Text("Reason: ${req.reason}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+        // Selectable Per-Origin Capabilities
+        if (!resolved) {
+            Text("Scoped Capabilities (${selectedCaps.size} selected):", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                WebsiteCapability.entries.forEach { cap ->
+                    val chosen = cap in selectedCaps
+                    FilterChip(
+                        selected = chosen,
+                        onClick = {
+                            selectedCaps = if (chosen && selectedCaps.size > 1) selectedCaps - cap else selectedCaps + cap
+                        },
+                        label = {
+                            Text(
+                                text = if (cap.highRisk) "⚠ ${cap.label}" else cap.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (chosen && cap.highRisk) BiolumCoral else Color.Unspecified
+                            )
+                        }
+                    )
+                }
+            }
+        }
+
+        if (resolved) {
+            Surface(shape = RoundedCornerShape(10.dp), color = VerifiedMint.copy(alpha = 0.14f)) {
+                Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.CheckCircle, null, tint = VerifiedMint, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "${req.resolvedChoice?.label} • Caps: ${req.requestedCapabilities.joinToString { it.label }}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = VerifiedMint
+                    )
+                }
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = { onResolve(WebsitePermissionChoice.ONLY_THIS_TIME, selectedCaps.toList()) },
+                        modifier = Modifier.weight(1f).testTag("approve_once_${req.id}")
+                    ) {
+                        Text("Only This Time", style = MaterialTheme.typography.labelMedium)
+                    }
+                    OutlinedButton(
+                        onClick = { onResolve(WebsitePermissionChoice.DENY, selectedCaps.toList()) },
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = BiolumCoral),
+                        modifier = Modifier.weight(1f).testTag("deny_approval_${req.id}")
+                    ) {
+                        Text("Deny", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AssistChip(
+                        onClick = { onResolve(WebsitePermissionChoice.ALWAYS_ALLOW_ACTION, selectedCaps.toList()) },
+                        label = { Text("Always allow action", style = MaterialTheme.typography.labelSmall) }
+                    )
+                    AssistChip(
+                        onClick = { onResolve(WebsitePermissionChoice.ALLOW_SELECTED_ONCE, selectedCaps.toList()) },
+                        label = { Text("Allow selected (once)", style = MaterialTheme.typography.labelSmall) }
+                    )
+                    AssistChip(
+                        onClick = { onResolve(WebsitePermissionChoice.ALWAYS_ALLOW_SELECTED, selectedCaps.toList()) },
+                        label = { Text("Always allow selected for site", style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Interactive Connector Card with full 12-Capability Origin Toggle Matrix,
+ * Browser->Website Visual Tree indentation, Diagnostic Check, and Revoke/Restore controls.
+ */
+@Composable
+fun ConnectorMatrixCard(
+    conn: ConnectorEntry,
+    isChildWebsiteOrigin: Boolean,
+    reducedMotion: Boolean,
+    onToggleCapability: (WebsiteCapability) -> Unit,
+    onRunDiagnostic: () -> Unit,
+    onRevoke: () -> Unit,
+    onRestore: () -> Unit,
+    onAddChildSite: (() -> Unit)? = null
+) {
+    var expandedMatrix by remember { mutableStateOf(false) }
+    val statusColor = when (conn.status) {
+        ConnectorStatus.CONNECTED -> VerifiedMint
+        ConnectorStatus.PENDING_CONSENT -> SolarAmber
+        ConnectorStatus.REVOKED, ConnectorStatus.ERROR -> BiolumCoral
+        else -> ElectricCyan
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = if (isChildWebsiteOrigin) 18.dp else 0.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        if (isChildWebsiteOrigin) {
+            Icon(
+                imageVector = Icons.Default.SubdirectoryArrowRight,
+                contentDescription = "Scoped under browser",
+                tint = ElectricCyan.copy(alpha = 0.75f),
+                modifier = Modifier.padding(top = 14.dp, end = 4.dp).size(18.dp)
+            )
+        }
+        SpatialGlassCard(accentColor = statusColor, modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("${conn.name} (${conn.kind})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text(conn.originOrPackage, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                LiveStatusBeacon(label = conn.status.label.uppercase(), tint = statusColor, reducedMotion = reducedMotion)
+            }
+
+            if (conn.lastDiagnosticNote.isNotBlank()) {
+                Text(conn.lastDiagnosticNote, style = MaterialTheme.typography.labelSmall, color = ElectricCyan)
+            }
+
+            // Summary / Expandable 12-Capability Matrix
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "${conn.capabilities.size}/12 Capabilities Active",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = VerifiedMint,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = if (expandedMatrix) "Hide 12-Cap Matrix ▲" else "Edit 12-Cap Matrix ▼",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SolarAmber,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { expandedMatrix = !expandedMatrix }
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                        .testTag("toggle_matrix_${conn.id}")
+                )
+            }
+
+            val capsToShow = if (expandedMatrix) WebsiteCapability.entries else conn.capabilities
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                capsToShow.forEach { cap ->
+                    val enabled = cap in conn.capabilities
+                    FilterChip(
+                        selected = enabled,
+                        onClick = { onToggleCapability(cap) },
+                        label = {
+                            Text(
+                                text = if (cap.highRisk) "⚠ ${cap.label}" else cap.label,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = onRunDiagnostic,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.testTag("diag_conn_${conn.id}")
+                ) {
+                    Icon(Icons.Default.Refresh, null, modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Test", style = MaterialTheme.typography.labelSmall)
+                }
+                if (onAddChildSite != null) {
+                    OutlinedButton(
+                        onClick = onAddChildSite,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.testTag("add_site_under_${conn.id}")
+                    ) {
+                        Icon(Icons.Default.Add, null, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text("Add Origin", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                if (conn.status == ConnectorStatus.REVOKED) {
+                    Button(
+                        onClick = onRestore,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text("Restore", style = MaterialTheme.typography.labelSmall)
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onRevoke,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = BiolumCoral),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text("Revoke", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Loads real Android application icon from PackageManager safely into Compose ImageBitmap.
+ */
+@Composable
+fun RealAndroidAppRow(
+    app: DiscoveredAndroidApp,
+    isChecked: Boolean,
+    isAlreadyConnected: Boolean,
+    onToggleCheck: () -> Unit,
+    onQuickConnect: () -> Unit
+) {
+    val context = LocalContext.current
+    val iconBitmap: ImageBitmap? = remember(app.packageName) {
+        runCatching {
+            val drawable = context.packageManager.getApplicationIcon(app.packageName)
+            val width = drawable.intrinsicWidth.coerceIn(48, 96)
+            val height = drawable.intrinsicHeight.coerceIn(48, 96)
+            val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val canvas = AndroidCanvas(bmp)
+            drawable.setBounds(0, 0, canvas.width, canvas.height)
+            drawable.draw(canvas)
+            bmp.asImageBitmap()
+        }.getOrNull()
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (isChecked) ElectricCyan.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, if (isChecked) ElectricCyan else MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onToggleCheck() }
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Checkbox(checked = isChecked, onCheckedChange = { onToggleCheck() })
+            if (iconBitmap != null) {
+                Image(
+                    bitmap = iconBitmap,
+                    contentDescription = "${app.appName} icon",
+                    modifier = Modifier.size(34.dp).clip(RoundedCornerShape(9.dp))
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(ElectricCyan.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.Android, null, tint = ElectricCyan, modifier = Modifier.size(20.dp))
+                }
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(app.appName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = "${app.packageName} • Installed • ${app.controlMode}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+            }
+            if (isAlreadyConnected) {
+                Text("Linked", style = MaterialTheme.typography.labelSmall, color = VerifiedMint, fontWeight = FontWeight.Bold)
+            } else {
+                Button(
+                    onClick = onQuickConnect,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text("Connect", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+    }
+}
+
+private val COMPUTER_USE_STEPS = listOf(
+    "1.Observe",
+    "2.Identify",
+    "3.Plan",
+    "4.Policy",
+    "5.Permit",
+    "6.Act",
+    "7.Re-Obs",
+    "8.Verify"
+)
+
+/**
+ * Interactive Computer-Use 8-Step Live Verifier (Blueprint §24, §50).
+ */
+@Composable
+fun ComputerUseVerifierCard(
+    state: ComputerUseRunState,
+    reducedMotion: Boolean,
+    onRunNormal: () -> Unit,
+    onRunUiShiftAbort: () -> Unit
+) {
+    val accent = when {
+        state.uiShiftAborted -> BiolumCoral
+        state.verifiedComplete -> VerifiedMint
+        state.isRunning -> SolarAmber
+        else -> ElectricCyan
+    }
+    SpatialGlassCard(
+        accentColor = accent,
+        modifier = Modifier.fillMaxWidth().testTag("computer_use_verifier_card")
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Default.PhonelinkSetup, null, tint = accent, modifier = Modifier.size(20.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Computer-Use 8-Step Verifier (§24)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            }
+            LiveStatusBeacon(
+                label = when {
+                    state.uiShiftAborted -> "SAFE ABORT"
+                    state.verifiedComplete -> "VERIFIED"
+                    state.isRunning -> "RUNNING"
+                    else -> "READY"
+                },
+                tint = accent,
+                reducedMotion = reducedMotion
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            COMPUTER_USE_STEPS.forEachIndexed { idx, label ->
+                val active = idx == state.activeStepIndex
+                val passed = idx < state.activeStepIndex || state.verifiedComplete
+                val color = when {
+                    active && state.uiShiftAborted -> BiolumCoral
+                    active -> SolarAmber
+                    passed -> VerifiedMint
+                    else -> MaterialTheme.colorScheme.outlineVariant
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(color.copy(alpha = if (active) 0.24f else if (passed) 0.14f else 0.08f))
+                        .border(1.dp, color.copy(alpha = if (active || passed) 0.85f else 0.35f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 7.dp, vertical = 4.dp)
+                ) {
+                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(color))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(label, style = MaterialTheme.typography.labelSmall, color = if (active || passed) color else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+
+        Text(state.statusNote, style = MaterialTheme.typography.bodySmall, color = if (state.uiShiftAborted) BiolumCoral else MaterialTheme.colorScheme.onSurface)
+        Text(
+            text = "Strictly enforces Re-Observe before Verify (no blind replay on external UI shifts) and respects OS auth, DRM, and anti-cheat boundaries.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Button(
+                onClick = onRunNormal,
+                enabled = !state.isRunning,
+                modifier = Modifier.weight(1f).testTag("run_computer_use_verify_btn")
+            ) {
+                Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Run 8-Step Verify", style = MaterialTheme.typography.labelSmall)
+            }
+            OutlinedButton(
+                onClick = onRunUiShiftAbort,
+                enabled = !state.isRunning,
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = SolarAmber),
+                modifier = Modifier.weight(1f).testTag("test_ui_shift_abort_btn")
+            ) {
+                Text("Test UI-Shift Abort", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+    }
+}
+
+@Composable
+fun AddScopedWebsiteDialog(
+    browserName: String,
+    onAdd: (String, String, List<WebsiteCapability>) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf("https://") }
+    var caps by remember { mutableStateOf(setOf(WebsiteCapability.READ, WebsiteCapability.SEARCH)) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Language, null, tint = ElectricCyan, modifier = Modifier.size(20.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Add Origin under $browserName")
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Browser access never implies every website (§21). Grant exact per-origin capabilities.", style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Website Name *") }, placeholder = { Text("GitHub Docs") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("HTTPS Origin *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    WebsiteCapability.entries.take(8).forEach { cap ->
+                        FilterChip(
+                            selected = cap in caps,
+                            onClick = { caps = if (cap in caps && caps.size > 1) caps - cap else caps + cap },
+                            label = { Text(cap.label, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onAdd(name, url, caps.toList()) },
+                enabled = name.isNotBlank() && url.startsWith("https://")
+            ) { Text("Add Scoped Origin") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}

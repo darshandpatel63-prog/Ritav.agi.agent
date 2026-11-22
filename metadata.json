@@ -1,0 +1,8 @@
+{
+  "name": "Ritav Agi-Agent",
+  "description": "User-owned visual AI agent operating environment with Blueprint node graph, multi-agent orchestration, cute animated agent avatars, BYOK multi-provider gateway, and 130+ languages.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

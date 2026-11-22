@@ -1,0 +1,41 @@
+name: CI Quality & Security Gate
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '*.zip'
+      - '*.md'
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Python Zero-Trust Secret & Asset Audit
+        run: python3 scripts/verify_security.py
+
+      - name: Rust Security Core Unit Tests
+        uses: dtolnay/rust-toolchain@stable
+      - run: cd rust-core && cargo test
+
+      - name: Setup JDK 21 & Gradle 9.3.1
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+
+      - name: Verify Android Debug Compilation
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v -keystore debug.keystore -storepass android \
+              -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
+              -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          gradle :app:assembleDebug --no-daemon

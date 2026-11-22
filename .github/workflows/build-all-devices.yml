@@ -1,0 +1,300 @@
+name: Build & Release All Devices (Interactive)
+
+# Click "Run workflow" in GitHub Actions to choose:
+# - Build Mode: debug, release, or both
+# - Android: APK, AAB, or both (can also toggle Android on/off)
+# - Other Platforms: tick Windows, macOS, Linux, Web PWA independently (or leave unchecked to skip!)
+# - Optional Security Gate & Official GitHub Release with SHA-256 checksums
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_mode:
+        description: 'Build Variant (Debug, Release, or Both)'
+        required: true
+        default: 'both'
+        type: choice
+        options:
+          - debug
+          - release
+          - both
+      build_android:
+        description: 'Build Android App'
+        required: false
+        default: true
+        type: boolean
+      android_format:
+        description: 'Android Artifact Format (APK, AAB, or Both)'
+        required: true
+        default: 'both'
+        type: choice
+        options:
+          - apk
+          - aab
+          - both
+      build_windows:
+        description: 'Build Windows Bundle (Rust Security Core + Windows Package)'
+        required: false
+        default: false
+        type: boolean
+      build_macos:
+        description: 'Build macOS Bundle (Rust Security Core + macOS Package)'
+        required: false
+        default: false
+        type: boolean
+      build_linux:
+        description: 'Build Linux Bundle (Rust Security Core + Linux Package)'
+        required: false
+        default: false
+        type: boolean
+      build_web_pwa:
+        description: 'Build Web PWA Companion Package'
+        required: false
+        default: false
+        type: boolean
+      run_security_audit:
+        description: 'Run Zero-Trust Python + Rust Security Gate'
+        required: false
+        default: true
+        type: boolean
+      create_github_release:
+        description: 'Publish Verified GitHub Release with SHA256SUMS'
+        required: false
+        default: false
+        type: boolean
+      release_tag:
+        description: 'Optional Release Tag (e.g. v2.1.0 — auto-generated if empty)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  security_gate:
+    name: Zero-Trust Security & Rust Core Gate
+    if: ${{ inputs.run_security_audit == true }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Python Secret-Leak & Asset Gate
+        run: python3 scripts/verify_security.py
+
+      - name: Setup Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Test Rust Security & Graph Core
+        working-directory: rust-core
+        run: cargo test --locked || cargo test
+
+  build_android:
+    name: Android (${{ inputs.build_mode }} / ${{ inputs.android_format }})
+    needs: [security_gate]
+    if: ${{ always() && (needs.security_gate.result == 'success' || needs.security_gate.result == 'skipped') && inputs.build_android == true }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+
+      - name: Prepare Keystore (Release secret or local debug keystore)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v -keystore debug.keystore -storepass android \
+              -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
+              -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          if [ -n "${KEYSTORE_BASE64:-}" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > release.keystore
+            echo "ANDROID_KEYSTORE_PATH=$PWD/release.keystore" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build Selected Android Targets
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          MODE="${{ inputs.build_mode }}"
+          FMT="${{ inputs.android_format }}"
+          TASKS=""
+          if [[ "$MODE" == "debug" || "$MODE" == "both" ]]; then
+            [[ "$FMT" == "apk" || "$FMT" == "both" ]] && TASKS="$TASKS :app:assembleDebug"
+            [[ "$FMT" == "aab" || "$FMT" == "both" ]] && TASKS="$TASKS :app:bundleDebug"
+          fi
+          if [[ "$MODE" == "release" || "$MODE" == "both" ]]; then
+            [[ "$FMT" == "apk" || "$FMT" == "both" ]] && TASKS="$TASKS :app:assembleRelease"
+            [[ "$FMT" == "aab" || "$FMT" == "both" ]] && TASKS="$TASKS :app:bundleRelease"
+          fi
+          echo "Running Gradle tasks:$TASKS"
+          gradle $TASKS --no-daemon
+
+      - name: Collect & Checksum Android Artifacts
+        run: |
+          mkdir -p dist/android
+          find app/build/outputs -type f \( -name "*.apk" -o -name "*.aab" \) -exec cp {} dist/android/ \;
+          python3 scripts/verify_security.py --checksums dist/android
+          ls -lh dist/android
+
+      - name: Upload Android Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ritav-android-${{ inputs.build_mode }}-${{ inputs.android_format }}
+          path: dist/android/*
+
+  build_windows:
+    name: Windows (${{ inputs.build_mode }})
+    needs: [security_gate]
+    if: ${{ always() && (needs.security_gate.result == 'success' || needs.security_gate.result == 'skipped') && inputs.build_windows == true }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build Rust Core for Windows
+        shell: bash
+        working-directory: rust-core
+        run: |
+          MODE="${{ inputs.build_mode }}"
+          mkdir -p ../dist/windows
+          if [[ "$MODE" == "debug" || "$MODE" == "both" ]]; then
+            cargo build
+            cp target/debug/*.dll ../dist/windows/ 2>/dev/null || true
+          fi
+          if [[ "$MODE" == "release" || "$MODE" == "both" ]]; then
+            cargo build --release
+            cp target/release/*.dll ../dist/windows/ 2>/dev/null || true
+          fi
+          cp ../assets/icons/windows_app.ico ../dist/windows/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ritav-windows-${{ inputs.build_mode }}
+          path: dist/windows/*
+
+  build_macos:
+    name: macOS (${{ inputs.build_mode }})
+    needs: [security_gate]
+    if: ${{ always() && (needs.security_gate.result == 'success' || needs.security_gate.result == 'skipped') && inputs.build_macos == true }}
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build Rust Core for macOS
+        working-directory: rust-core
+        run: |
+          MODE="${{ inputs.build_mode }}"
+          mkdir -p ../dist/macos
+          if [[ "$MODE" == "debug" || "$MODE" == "both" ]]; then
+            cargo build
+            cp target/debug/*.dylib ../dist/macos/ 2>/dev/null || true
+          fi
+          if [[ "$MODE" == "release" || "$MODE" == "both" ]]; then
+            cargo build --release
+            cp target/release/*.dylib ../dist/macos/ 2>/dev/null || true
+          fi
+          cp ../assets/icons/macos_icon_512.png ../dist/macos/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ritav-macos-${{ inputs.build_mode }}
+          path: dist/macos/*
+
+  build_linux:
+    name: Linux (${{ inputs.build_mode }})
+    needs: [security_gate]
+    if: ${{ always() && (needs.security_gate.result == 'success' || needs.security_gate.result == 'skipped') && inputs.build_linux == true }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build Rust Core for Linux
+        working-directory: rust-core
+        run: |
+          MODE="${{ inputs.build_mode }}"
+          mkdir -p ../dist/linux
+          if [[ "$MODE" == "debug" || "$MODE" == "both" ]]; then
+            cargo build
+            cp target/debug/*.so ../dist/linux/ 2>/dev/null || true
+          fi
+          if [[ "$MODE" == "release" || "$MODE" == "both" ]]; then
+            cargo build --release
+            cp target/release/*.so ../dist/linux/ 2>/dev/null || true
+          fi
+          cp ../assets/icons/linux_512.png ../dist/linux/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ritav-linux-${{ inputs.build_mode }}
+          path: dist/linux/*
+
+  build_web_pwa:
+    name: Web PWA Companion
+    needs: [security_gate]
+    if: ${{ always() && (needs.security_gate.result == 'success' || needs.security_gate.result == 'skipped') && inputs.build_web_pwa == true }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Package Web PWA Manifest & Icons
+        run: |
+          mkdir -p dist/web
+          cp assets/icons/web_favicon_32.png assets/icons/web_pwa_192.png assets/icons/web_pwa_512.png dist/web/
+          cat > dist/web/manifest.webmanifest <<'EOF'
+          {
+            "name": "Ritav Agi-Agent",
+            "short_name": "Ritav Agent",
+            "display": "standalone",
+            "background_color": "#070C15",
+            "theme_color": "#00E5CC",
+            "icons": [
+              {"src": "web_pwa_192.png", "sizes": "192x192", "type": "image/png"},
+              {"src": "web_pwa_512.png", "sizes": "512x512", "type": "image/png"}
+            ]
+          }
+          EOF
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ritav-web-pwa
+          path: dist/web/*
+
+  publish_release:
+    name: Publish Official Verified GitHub Release
+    needs: [build_android, build_windows, build_macos, build_linux, build_web_pwa]
+    if: ${{ always() && inputs.create_github_release == true }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download All Selected Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-bundle
+      - name: Compute Unified SHA-256 Release Manifest
+        run: |
+          python3 scripts/verify_security.py --checksums release-bundle
+          TAG="${{ inputs.release_tag }}"
+          if [ -z "$TAG" ]; then
+            TAG="v2.1.0-build-${{ github.run_number }}"
+          fi
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s globstar nullglob
+          FILES=( release-bundle/**/* )
+          UPLOAD=()
+          for f in "${FILES[@]}"; do
+            [ -f "$f" ] && UPLOAD+=( "$f" )
+          done
+          gh release create "$RELEASE_TAG" "${UPLOAD[@]}" \
+            --title "Ritav.Agi-agent.ai $RELEASE_TAG" \
+            --notes "Official workflow-verified multi-device build (${{ inputs.build_mode }}). Includes SHA256SUMS integrity manifest."
