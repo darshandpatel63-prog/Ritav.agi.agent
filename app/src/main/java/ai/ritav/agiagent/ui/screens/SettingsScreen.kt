@@ -1,7 +1,12 @@
 package ai.ritav.agiagent.ui.screens
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -25,11 +30,13 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MotionPhotosOff
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -47,17 +54,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import ai.ritav.agiagent.data.AppThemeMode
 import ai.ritav.agiagent.i18n.LocalAppStrings
 import ai.ritav.agiagent.i18n.WorldLanguages
+import ai.ritav.agiagent.notifications.RitavNotificationManager
 import ai.ritav.agiagent.sensors.LocalDeviceMotionState
 import ai.ritav.agiagent.ui.components.LiveStatusBeacon
 import ai.ritav.agiagent.ui.components.ProMaxSectionHeader
 import ai.ritav.agiagent.ui.components.SpatialGlassCard
 import ai.ritav.agiagent.ui.settings.AddByokKeyProDialog
+import ai.ritav.agiagent.ui.settings.ApiKeysManagerScreen
 import ai.ritav.agiagent.ui.settings.ByokGatewayProSection
 import ai.ritav.agiagent.ui.settings.EncryptedWorkspaceBackupDialog
 import ai.ritav.agiagent.ui.theme.LocalRitavGlass
@@ -69,8 +79,10 @@ fun SettingsScreen(
     uiState: RitavUiState,
     viewModel: RitavViewModel
 ) {
+    val context = LocalContext.current
     val strings = LocalAppStrings.current
     val glass = LocalRitavGlass.current
+    val isSystemDark = isSystemInDarkTheme()
     val activeLang = WorldLanguages.byCode(uiState.settings.languageCode)
     val account = uiState.workspace.accountProfile
     val motionState = LocalDeviceMotionState.current
@@ -80,9 +92,35 @@ fun SettingsScreen(
     var showAccountDialog by remember { mutableStateOf(false) }
     var showBackupDialog by remember { mutableStateOf(false) }
     var showAvatarStudio by remember { mutableStateOf(false) }
+    var showDedicatedApiKeysScreen by remember { mutableStateOf(false) }
+
+    var hasOsNotificationPerm by remember {
+        mutableStateOf(RitavNotificationManager.hasSystemNotificationPermission(context))
+    }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasOsNotificationPerm = granted || RitavNotificationManager.hasSystemNotificationPermission(context)
+        if (hasOsNotificationPerm) {
+            viewModel.sendTestOsNotification()
+        } else {
+            viewModel.showBanner("Mobile notification permission declined. You can enable it anytime in Android Settings.")
+        }
+    }
+
+    if (showDedicatedApiKeysScreen) {
+        ApiKeysManagerScreen(
+            uiState = uiState,
+            viewModel = viewModel,
+            onBack = { showDedicatedApiKeysScreen = false }
+        )
+        return
+    }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize().testTag("settings_screen_list"),
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("settings_screen_list"),
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -90,7 +128,7 @@ fun SettingsScreen(
             ProMaxSectionHeader(
                 icon = Icons.Default.Security,
                 title = strings.settingsTitle,
-                subtitle = "Zero-trust local preferences, 138 world languages & hardware Keystore vault.",
+                subtitle = "Zero-trust local preferences, theme sync, mobile notifications & multi-AI Keystore vault.",
                 tint = glass.neonCyan
             )
         }
@@ -129,7 +167,9 @@ fun SettingsScreen(
             SpatialGlassCard(
                 accentColor = glass.neonCyan,
                 onClick = { showLanguagePicker = true },
-                modifier = Modifier.fillMaxWidth().testTag("language_selector_card")
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("language_selector_card")
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -153,30 +193,52 @@ fun SettingsScreen(
             }
         }
 
-        // 3. Appearance (System-Default / Dark / Light) & Accessibility
+        // 3. Appearance (Auto System Sync Toggle + Manual Dark/Light Override) & Accessibility
         item {
+            val followingSystem = uiState.settings.themeMode == AppThemeMode.SYSTEM
             SpatialGlassCard(accentColor = glass.neonIndigo, modifier = Modifier.fillMaxWidth()) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = when (uiState.settings.themeMode) {
-                                AppThemeMode.SYSTEM -> Icons.Default.PhoneAndroid
-                                AppThemeMode.DARK -> Icons.Default.DarkMode
-                                AppThemeMode.LIGHT -> Icons.Default.LightMode
-                            },
-                            contentDescription = null,
-                            tint = glass.neonAmber,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column {
-                            Text("App Theme (Follows Phone by Default)", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-                            Text(
-                                text = "Matches your phone's Light/Dark setting automatically, or pick Dark / Light anytime.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(
+                                imageVector = when (uiState.settings.themeMode) {
+                                    AppThemeMode.SYSTEM -> Icons.Default.PhoneAndroid
+                                    AppThemeMode.DARK -> Icons.Default.DarkMode
+                                    AppThemeMode.LIGHT -> Icons.Default.LightMode
+                                },
+                                contentDescription = null,
+                                tint = glass.neonAmber,
+                                modifier = Modifier.size(22.dp)
                             )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text("Sync with System Day/Night", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                                Text(
+                                    text = if (followingSystem) {
+                                        "Auto-synced with phone (${if (isSystemDark) "Dark" else "Light"} right now). Toggle off to override."
+                                    } else {
+                                        "Manual override active: ${uiState.settings.themeMode.label} Mode"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
+                        Switch(
+                            checked = followingSystem,
+                            onCheckedChange = { sync ->
+                                if (sync) {
+                                    viewModel.setThemeMode(AppThemeMode.SYSTEM)
+                                } else {
+                                    viewModel.setThemeMode(if (isSystemDark) AppThemeMode.DARK else AppThemeMode.LIGHT)
+                                }
+                            },
+                            modifier = Modifier.testTag("theme_system_sync_switch")
+                        )
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -198,7 +260,9 @@ fun SettingsScreen(
                                         modifier = Modifier.size(15.dp)
                                     )
                                 },
-                                modifier = Modifier.weight(1f).testTag("theme_mode_${mode.name}")
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("theme_mode_${mode.name}")
                             )
                         }
                     }
@@ -239,11 +303,87 @@ fun SettingsScreen(
             }
         }
 
-        // 4. Accelerometer & Gyroscope Sensor Gestures + Ritavino Avatar Studio
+        // 4. Mobile System Notifications (Android 13+ POST_NOTIFICATIONS Permission + All 4 Channels)
+        item {
+            SpatialGlassCard(
+                accentColor = if (hasOsNotificationPerm) glass.neonMint else glass.neonAmber,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("mobile_notifications_card")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(
+                            imageVector = Icons.Default.NotificationsActive,
+                            contentDescription = null,
+                            tint = if (hasOsNotificationPerm) glass.neonMint else glass.neonAmber,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = "Mobile System Notifications",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Alerts in your phone's notification tray for Agent Replies, Code/Preview/ZIP Exports, Security/Approvals & API Failover.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    LiveStatusBeacon(
+                        label = if (hasOsNotificationPerm) "ENABLED" else "ASK",
+                        tint = if (hasOsNotificationPerm) glass.neonMint else glass.neonAmber,
+                        reducedMotion = uiState.settings.reducedMotion
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (!hasOsNotificationPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        Button(
+                            onClick = { notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("request_os_notifications_btn")
+                        ) {
+                            Text("Allow Notifications")
+                        }
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            if (!hasOsNotificationPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                viewModel.sendTestOsNotification()
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("send_test_os_notification_btn")
+                    ) {
+                        Text("Send Test Alert")
+                    }
+                }
+            }
+        }
+
+        // 5. Accelerometer & Gyroscope Sensor Gestures + Ritavino Avatar Studio
         item {
             SpatialGlassCard(
                 accentColor = glass.neonCyan,
-                modifier = Modifier.fillMaxWidth().testTag("sensor_gestures_card")
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("sensor_gestures_card")
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -311,7 +451,9 @@ fun SettingsScreen(
                         onValueChange = { viewModel.setSensorSensitivity(it) },
                         valueRange = 0.4f..1.8f,
                         enabled = uiState.settings.sensorGesturesEnabled && !uiState.settings.reducedMotion,
-                        modifier = Modifier.fillMaxWidth().testTag("sensor_sensitivity_slider")
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("sensor_sensitivity_slider")
                     )
                 }
 
@@ -337,7 +479,9 @@ fun SettingsScreen(
 
                 Button(
                     onClick = { showAvatarStudio = true },
-                    modifier = Modifier.fillMaxWidth().testTag("open_avatar_studio_btn")
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("open_avatar_studio_btn")
                 ) {
                     Icon(Icons.Default.AutoAwesome, null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
@@ -346,7 +490,7 @@ fun SettingsScreen(
             }
         }
 
-        // 5. BYOK Multi-Provider Gateway Pro (Gemini API, Local Ollama, OpenAI, Anthropic, etc.)
+        // 6. BYOK Multi-Provider Gateway Pro + Dedicated API Keys & Role Routing Studio
         item {
             ByokGatewayProSection(
                 apiKeys = uiState.workspace.apiKeys,
@@ -360,11 +504,12 @@ fun SettingsScreen(
                 onTestKey = { id -> viewModel.testByokKeyLive(id) },
                 onSetKeyState = { id, state -> viewModel.setByokKeyState(id, state) },
                 onResetUsage = { id -> viewModel.resetByokKeyUsage(id) },
-                onDeleteKey = { id -> viewModel.deleteByokKey(id) }
+                onDeleteKey = { id -> viewModel.deleteByokKey(id) },
+                onOpenDedicatedManager = { showDedicatedApiKeysScreen = true }
             )
         }
 
-        // 6. Encrypted Workspace Backup & Security Provenance Audit Log
+        // 7. Encrypted Workspace Backup & Security Provenance Audit Log
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -423,9 +568,12 @@ fun SettingsScreen(
 
     if (showAddKeyDialog) {
         AddByokKeyProDialog(
+            onTestConnection = { prov, url, secret, model, localSrv ->
+                viewModel.testRawByokConnection(prov, url, secret, model, localSrv)
+            },
             onDismiss = { showAddKeyDialog = false },
-            onSave = { provider, label, secret, model, url, cap, localSrv ->
-                viewModel.addByokKey(provider, label, secret, model, url, cap, localSrv)
+            onSave = { provider, label, secret, model, url, cap, localSrv, roles, verified ->
+                viewModel.addByokKey(provider, label, secret, model, url, cap, localSrv, roles, verified)
                 showAddKeyDialog = false
             }
         )
@@ -514,7 +662,9 @@ private fun WorldLanguagePickerDialog(
                     onValueChange = { query = it },
                     placeholder = { Text("Search Gujarati, Hindi, English, Arabic, Japanese...") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("language_search_input")
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("language_search_input")
                 )
                 LazyColumn(
                     modifier = Modifier.heightIn(max = 340.dp),

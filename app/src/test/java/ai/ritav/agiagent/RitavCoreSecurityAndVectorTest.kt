@@ -1,13 +1,17 @@
 package ai.ritav.agiagent
 
 import ai.ritav.agiagent.data.AppThemeMode
+import ai.ritav.agiagent.data.ProjectWorkspaceManager
 import ai.ritav.agiagent.data.UserSettingsState
 import ai.ritav.agiagent.data.vector.OnDeviceEmbedder
 import ai.ritav.agiagent.domain.AgentNode
 import ai.ritav.agiagent.domain.AgentSpecies
 import ai.ritav.agiagent.domain.PortType
+import ai.ritav.agiagent.domain.Project
 import ai.ritav.agiagent.domain.ProviderType
 import ai.ritav.agiagent.domain.WebsiteCapability
+import java.io.ByteArrayInputStream
+import java.util.zip.ZipInputStream
 import ai.ritav.agiagent.i18n.LocalizedStrings
 import ai.ritav.agiagent.i18n.WorldLanguages
 import ai.ritav.agiagent.security.SecurityEngine
@@ -259,5 +263,71 @@ class RitavCoreSecurityAndVectorTest {
 
         vm.syncFromWorkspaceAgents(listOf(agent), streamingAgentId = "ag_nova", streamingStageLabel = "Streaming final answer")
         assertEquals(AgentProcessingStatus.EXECUTING, vm.deckState.value.featuredAvatar?.processingStatus)
+    }
+
+    @Test
+    fun projectWorkspaceExtractsCodeArtifactsAndBuildsValidZipArchive() {
+        val sampleReply = """
+            ## Interactive Web App Ready
+            ```html:index.html
+            <!DOCTYPE html>
+            <html><body><h1>Hello Ritav</h1></body></html>
+            ```
+            ```kotlin:ApiService.kt
+            package demo
+            class ApiService { fun ping(): String = "pong" }
+            ```
+        """.trimIndent()
+
+        val artifacts = ProjectWorkspaceManager.extractArtifactsFromReply(
+            projectId = "proj_demo",
+            agentName = "Coder",
+            replyText = sampleReply,
+            existingArtifacts = emptyList()
+        )
+        assertEquals(2, artifacts.size)
+        val htmlFile = artifacts.first { it.relativePath == "index.html" }
+        assertTrue(htmlFile.isPreviewableWeb)
+        assertTrue(artifacts.any { it.relativePath == "ApiService.kt" })
+
+        val project = Project(
+            id = "proj_demo",
+            name = "Ritav Demo App",
+            description = "Test project",
+            instructions = "Build clean responsive web preview",
+            createdAtMs = 1_700_000_000_000L
+        )
+        val zipBytes = ProjectWorkspaceManager.buildProjectZipBytes(project, artifacts)
+        assertTrue(zipBytes.isNotEmpty())
+
+        val entries = mutableSetOf<String>()
+        ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
+            while (true) {
+                val entry = zis.nextEntry ?: break
+                entries += entry.name
+                zis.closeEntry()
+            }
+        }
+        assertTrue(entries.any { it.endsWith("/README.md") })
+        assertTrue(entries.any { it.endsWith("/project_manifest.json") })
+        assertTrue(entries.any { it.endsWith("/index.html") })
+        assertTrue(entries.any { it.endsWith("/ApiService.kt") })
+    }
+
+    @Test
+    fun allMajorAiProvidersExposeOfficialModelsAndApiKeyPages() {
+        val requiredProviders = listOf(
+            ProviderType.GEMINI,
+            ProviderType.OPENAI_COMPAT,
+            ProviderType.ANTHROPIC,
+            ProviderType.GROQ,
+            ProviderType.MISTRAL,
+            ProviderType.OPENROUTER
+        )
+        requiredProviders.forEach { pt ->
+            assertTrue("Missing official modelsPageUrl for ${pt.name}", pt.modelsPageUrl.startsWith("https://"))
+            assertTrue("Missing official apiKeyPageUrl for ${pt.name}", pt.apiKeyPageUrl.startsWith("https://"))
+            assertTrue("Expected suggestedModels for ${pt.name}", pt.suggestedModels.isNotEmpty())
+        }
     }
 }

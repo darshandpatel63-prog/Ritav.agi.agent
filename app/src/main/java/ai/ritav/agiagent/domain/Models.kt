@@ -143,16 +143,83 @@ enum class GovernorMode(val label: String, val maxConcurrentAgents: Int, val des
 }
 
 @Serializable
-enum class ProviderType(val displayName: String, val defaultBaseUrl: String, val requiresKey: Boolean) {
-    ON_DEVICE_LOCAL("On-Device CPU/GPU/NPU", "local://on-device-runtime", false),
-    LOCAL_SERVER("Local LLM Server (Ollama/llama.cpp)", "http://127.0.0.1:11434/v1", false),
-    GEMINI("Google Gemini API", "https://generativelanguage.googleapis.com/v1beta/openai", true),
-    OPENAI_COMPAT("OpenAI Compatible", "https://api.openai.com/v1", true),
-    ANTHROPIC("Anthropic", "https://api.anthropic.com/v1", true),
-    GROQ("Groq", "https://api.groq.com/openai/v1", true),
-    MISTRAL("Mistral", "https://api.mistral.ai/v1", true),
-    OPENROUTER("OpenRouter", "https://openrouter.ai/api/v1", true),
-    CUSTOM_HTTPS("Custom HTTPS Endpoint", "https://", true)
+enum class ProviderType(
+    val displayName: String,
+    val defaultBaseUrl: String,
+    val requiresKey: Boolean,
+    val modelsPageUrl: String = "",
+    val apiKeyPageUrl: String = "",
+    val suggestedModels: List<String> = emptyList()
+) {
+    ON_DEVICE_LOCAL(
+        displayName = "On-Device CPU/GPU/NPU",
+        defaultBaseUrl = "local://on-device-runtime",
+        requiresKey = false
+    ),
+    LOCAL_SERVER(
+        displayName = "Local LLM Server (Ollama/llama.cpp)",
+        defaultBaseUrl = "http://127.0.0.1:11434/v1",
+        requiresKey = false,
+        modelsPageUrl = "https://ollama.com/library",
+        apiKeyPageUrl = "https://ollama.com/download",
+        suggestedModels = listOf("llama3.2", "qwen2.5-coder", "deepseek-r1:8b")
+    ),
+    GEMINI(
+        displayName = "Google Gemini API",
+        defaultBaseUrl = "https://generativelanguage.googleapis.com/v1beta/openai",
+        requiresKey = true,
+        modelsPageUrl = "https://ai.google.dev/gemini-api/docs/models",
+        apiKeyPageUrl = "https://aistudio.google.com/apikey",
+        suggestedModels = listOf("gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash")
+    ),
+    OPENAI_COMPAT(
+        displayName = "OpenAI Compatible",
+        defaultBaseUrl = "https://api.openai.com/v1",
+        requiresKey = true,
+        modelsPageUrl = "https://platform.openai.com/docs/models",
+        apiKeyPageUrl = "https://platform.openai.com/api-keys",
+        suggestedModels = listOf("gpt-4o-mini", "gpt-4o", "o3-mini")
+    ),
+    ANTHROPIC(
+        displayName = "Anthropic (Claude)",
+        defaultBaseUrl = "https://api.anthropic.com/v1",
+        requiresKey = true,
+        modelsPageUrl = "https://docs.anthropic.com/en/docs/about-claude/models/overview",
+        apiKeyPageUrl = "https://console.anthropic.com/settings/keys",
+        suggestedModels = listOf("claude-3-7-sonnet-latest", "claude-3-5-haiku-latest", "claude-3-5-sonnet-latest")
+    ),
+    GROQ(
+        displayName = "Groq",
+        defaultBaseUrl = "https://api.groq.com/openai/v1",
+        requiresKey = true,
+        modelsPageUrl = "https://console.groq.com/docs/models",
+        apiKeyPageUrl = "https://console.groq.com/keys",
+        suggestedModels = listOf("llama-3.3-70b-versatile", "qwen-2.5-coder-32b", "deepseek-r1-distill-llama-70b")
+    ),
+    MISTRAL(
+        displayName = "Mistral",
+        defaultBaseUrl = "https://api.mistral.ai/v1",
+        requiresKey = true,
+        modelsPageUrl = "https://docs.mistral.ai/getting-started/models/models_overview/",
+        apiKeyPageUrl = "https://console.mistral.ai/api-keys",
+        suggestedModels = listOf("mistral-small-latest", "codestral-latest", "mistral-large-latest")
+    ),
+    OPENROUTER(
+        displayName = "OpenRouter",
+        defaultBaseUrl = "https://openrouter.ai/api/v1",
+        requiresKey = true,
+        modelsPageUrl = "https://openrouter.ai/models",
+        apiKeyPageUrl = "https://openrouter.ai/keys",
+        suggestedModels = listOf("google/gemini-2.5-flash", "anthropic/claude-3.7-sonnet", "deepseek/deepseek-chat-v3-0324")
+    ),
+    CUSTOM_HTTPS(
+        displayName = "Custom HTTPS Endpoint",
+        defaultBaseUrl = "https://",
+        requiresKey = true,
+        modelsPageUrl = "https://platform.openai.com/docs/api-reference/models",
+        apiKeyPageUrl = "https://openrouter.ai/keys",
+        suggestedModels = listOf("default-model")
+    )
 }
 
 @Serializable
@@ -188,6 +255,7 @@ data class AgentNode(
     val y: Float,
     val modelLabel: String = "On-Device Ritav Core (CPU/NPU)",
     val providerType: ProviderType = ProviderType.ON_DEVICE_LOCAL,
+    val assignedKeyId: String? = null,
     val memoryScope: String = "Private Agent Mind",
     val resourceCpuPct: Int = 4,
     val canSpawnAgents: Boolean = false,
@@ -375,7 +443,21 @@ data class ApiKeyRecord(
     val priority: Int = 1,
     val dailyRequestLimit: Int = 200,
     val requestsToday: Int = 0,
-    val isLocalServer: Boolean = false
+    val isLocalServer: Boolean = false,
+    val assignedRoleTags: List<String> = emptyList(),
+    val lastVerifiedModelMatch: Boolean? = null
+)
+
+@Serializable
+data class ProjectArtifactFile(
+    val id: String,
+    val projectId: String,
+    val relativePath: String,
+    val language: String,
+    val content: String,
+    val createdByAgent: String,
+    val updatedAtMs: Long,
+    val isPreviewableWeb: Boolean = false
 )
 
 @Serializable
@@ -481,7 +563,8 @@ data class WorkspaceSnapshot(
     val localModels: List<LocalModelManifest> = emptyList(),
     val accountProfile: UserAccountProfile = UserAccountProfile(),
     val ceoConflicts: List<CeoConflictProposal> = emptyList(),
-    val factoryProposals: List<FactoryBlueprintProposal> = emptyList()
+    val factoryProposals: List<FactoryBlueprintProposal> = emptyList(),
+    val artifacts: List<ProjectArtifactFile> = emptyList()
 )
 
 data class DeviceCapabilityProfile(

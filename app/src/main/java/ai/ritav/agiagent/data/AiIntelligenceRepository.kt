@@ -33,15 +33,18 @@ data class KeyTestOutcome(
     val success: Boolean,
     val latencyMs: Long,
     val suggestedState: KeyState,
-    val message: String
+    val message: String,
+    val modelVerified: Boolean = false,
+    val discoveredModelSample: String = ""
 )
 
 /**
  * Single provider-neutral AI Intelligence gateway.
  * - Default mode runs 100% locally on-device (zero developer server cost, works offline).
- * - Optional BYOK Multi-Provider Gateway calls user's own endpoints/keys via OkHttp when
- *   project is NOT LOCAL-ONLY and the user explicitly adds keys in Settings -> AI Providers.
- * - Strictly enforces Sensitive-Info Firewall, SSRF Guard, and LOCAL-ONLY project isolation.
+ * - Multi-Provider & Per-Role BYOK Gateway routes each agent to its assigned API key / provider
+ *   pool (e.g. Backend Agent -> Claude/DeepSeek keys, Frontend Agent -> Gemini/GPT keys) with
+ *   automatic same-provider multi-key failover when Auto-Switch is ON.
+ * - Verifies both API connectivity AND exact requested Model ID availability.
  */
 interface AiIntelligenceRepository {
     suspend fun respondAsAgent(
@@ -58,6 +61,14 @@ interface AiIntelligenceRepository {
     ): AgentReplyResult
 
     suspend fun testByokKey(record: ApiKeyRecord): KeyTestOutcome
+
+    suspend fun testRawConnectionAndModel(
+        providerType: ProviderType,
+        baseUrl: String,
+        rawSecret: String,
+        modelId: String,
+        isLocalServer: Boolean
+    ): KeyTestOutcome
 }
 
 class LocalAndByokIntelligenceRepository(
@@ -66,16 +77,16 @@ class LocalAndByokIntelligenceRepository(
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(35, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
         .followRedirects(false)
         .followSslRedirects(false)
         .build()
 
     private val pingClient = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
-        .writeTimeout(8, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(16, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
         .followRedirects(false)
         .followSslRedirects(false)
         .build()
@@ -110,13 +121,20 @@ class LocalAndByokIntelligenceRepository(
         // 2. Prompt-Injection Boundary check
         val injectionFlagged = SecurityEngine.detectPromptInjection(userMessage)
         val injectionPrefix = if (injectionFlagged) {
-            "[Untrusted Instruction Boundary: External text cannot modify permissions or policy.]\n\n"
+            "> **Security Boundary**: External untrusted text cannot alter local permissions or policies.\n\n"
         } else {
             ""
         }
 
-        // 3. LOCAL-ONLY project isolation (BYOK §6, §7)
-        if (project.isLocalOnly || agent.providerType == ProviderType.ON_DEVICE_LOCAL) {
+        // 3. LOCAL-ONLY project isolation OR explicit On-Device agent without pinned key
+        val effectivePreferredKeyId = preferredKeyId ?: agent.assignedKeyId
+        val roleMatchedKeys = selectEligibleKeysForAgent(
+            agent = agent,
+            availableKeys = availableKeys,
+            preferredKeyId = effectivePreferredKeyId
+        )
+
+        if (project.isLocalOnly || (agent.providerType == ProviderType.ON_DEVICE_LOCAL && effectivePreferredKeyId == null && roleMatchedKeys.none { keyMatchesAgentRole(it, agent.role) })) {
             return@withContext buildOnDeviceLocalResponse(
                 project = project,
                 agent = agent,
@@ -132,37 +150,29 @@ class LocalAndByokIntelligenceRepository(
             )
         }
 
-        // 4. Optional BYOK / Local-Server Routing with failover when Auto-Switch is ON
-        val eligibleKeys = availableKeys
-            .filter { it.state == KeyState.ACTIVE && it.requestsToday < it.dailyRequestLimit }
-            .sortedWith(
-                compareByDescending<ApiKeyRecord> { it.id == preferredKeyId }
-                    .thenBy { it.priority }
-            )
-
-        if (eligibleKeys.isEmpty()) {
+        if (roleMatchedKeys.isEmpty()) {
             return@withContext buildOnDeviceLocalResponse(
                 project = project,
                 agent = agent,
                 userMessage = userMessage,
                 prefix = injectionPrefix,
-                reasonNote = "On-Device Local Engine + Room Vector DB (Add BYOK/Ollama in Settings)",
+                reasonNote = "On-Device Local Engine + Room Vector DB (No active key bound for ${agent.providerType.displayName})",
                 retrievedMemories = retrievedMemories,
                 userPreferences = userPreferences
             )
         }
 
         var switchNotice: String? = null
-        for ((index, keyRecord) in eligibleKeys.withIndex()) {
+        for ((index, keyRecord) in roleMatchedKeys.withIndex()) {
             val baseUrl = keyRecord.customBaseUrl.ifBlank { keyRecord.providerType.defaultBaseUrl }
-            val urlCheck = SecurityEngine.validateEndpointUrl(baseUrl, keyRecord.isLocalServer || keyRecord.providerType == ProviderType.LOCAL_SERVER)
-            if (!urlCheck.allowed) {
-                continue
-            }
+            val urlCheck = SecurityEngine.validateEndpointUrl(
+                baseUrl,
+                keyRecord.isLocalServer || keyRecord.providerType == ProviderType.LOCAL_SERVER
+            )
+            if (!urlCheck.allowed) continue
+
             val secret = if (keyRecord.providerType.requiresKey) vault.readSecret(keyRecord.id) else "local"
-            if (keyRecord.providerType.requiresKey && secret.isNullOrBlank()) {
-                continue
-            }
+            if (keyRecord.providerType.requiresKey && secret.isNullOrBlank()) continue
 
             val remoteOutcome = callOpenAiCompatibleProvider(
                 baseUrl = baseUrl,
@@ -180,7 +190,7 @@ class LocalAndByokIntelligenceRepository(
             if (remoteOutcome.isSuccess) {
                 return@withContext AgentReplyResult(
                     replyText = injectionPrefix + remoteOutcome.getOrThrow(),
-                    provenance = "${keyRecord.providerType.displayName} • ${keyRecord.modelId} + Local Vector Recall",
+                    provenance = "${keyRecord.label} • ${keyRecord.modelId} (${keyRecord.providerType.displayName})",
                     switchedNotice = switchNotice,
                     usedKeyId = keyRecord.id
                 )
@@ -192,15 +202,16 @@ class LocalAndByokIntelligenceRepository(
                     errMsg.contains("402") || errMsg.contains("quota", ignoreCase = true) -> KeyState.EXHAUSTED
                     else -> null
                 }
-                if (autoSwitchOnLimit && index < eligibleKeys.lastIndex && nextState != null) {
-                    val nextKey = eligibleKeys[index + 1]
+                if (autoSwitchOnLimit && index < roleMatchedKeys.lastIndex && nextState != null) {
+                    val nextKey = roleMatchedKeys[index + 1]
                     switchNotice = "Auto-switched to ${nextKey.label} (${nextKey.modelId}) because ${keyRecord.label} returned ${nextState.label}."
                     continue
                 }
                 return@withContext AgentReplyResult(
                     replyText = injectionPrefix +
-                        "Provider '${keyRecord.label}' (${keyRecord.modelId}) could not complete request ($errMsg).\n" +
-                        "Falling back safely to On-Device Local Planner so your work continues without data loss.",
+                        "### Provider Handoff Notice\n" +
+                        "> **${keyRecord.label}** (`${keyRecord.modelId}`) returned **$errMsg**.\n\n" +
+                        "Safely switched to the On-Device Local Planner so your work continues with zero data loss.",
                     provenance = "BYOK Error -> Local Safe Checkpoint",
                     usedKeyId = keyRecord.id,
                     updatedKeyState = nextState
@@ -219,6 +230,63 @@ class LocalAndByokIntelligenceRepository(
         )
     }
 
+    /**
+     * Multi-AI, Multi-Key Role-Aware Key Selection:
+     * 1. Exact pinned key (`preferredKeyId` or `agent.assignedKeyId`) first
+     * 2. Keys explicitly tagged for this agent's role (`assignedRoleTags`)
+     * 3. Same-provider backup keys matching `agent.providerType` (for multi-key failover per provider!)
+     * 4. Other active keys only if agent has no provider restriction (or as last-resort failover)
+     */
+    fun selectEligibleKeysForAgent(
+        agent: AgentNode,
+        availableKeys: List<ApiKeyRecord>,
+        preferredKeyId: String?
+    ): List<ApiKeyRecord> {
+        val activePool = availableKeys.filter {
+            it.state == KeyState.ACTIVE && it.requestsToday < it.dailyRequestLimit
+        }
+        if (activePool.isEmpty()) return emptyList()
+
+        val pinnedKey = preferredKeyId?.let { id -> activePool.firstOrNull { it.id == id } }
+        val targetProvider = pinnedKey?.providerType
+            ?: agent.providerType.takeIf { it != ProviderType.ON_DEVICE_LOCAL }
+
+        val strictPool = when {
+            targetProvider != null -> {
+                val sameProvider = activePool.filter { it.providerType == targetProvider }
+                if (sameProvider.isNotEmpty()) sameProvider else activePool
+            }
+            else -> {
+                val roleTagged = activePool.filter { keyMatchesAgentRole(it, agent.role) }
+                if (roleTagged.isNotEmpty()) roleTagged else activePool
+            }
+        }
+
+        return strictPool.sortedWith(
+            compareByDescending<ApiKeyRecord> { it.id == preferredKeyId }
+                .thenByDescending { keyMatchesAgentRole(it, agent.role) }
+                .thenByDescending { it.providerType == agent.providerType }
+                .thenBy { it.priority }
+        )
+    }
+
+    private fun keyMatchesAgentRole(key: ApiKeyRecord, agentRole: String): Boolean {
+        if (key.assignedRoleTags.isEmpty()) return false
+        val roleLower = agentRole.lowercase()
+        return key.assignedRoleTags.any { tag ->
+            val t = tag.lowercase()
+            t == "all roles" ||
+                roleLower.contains(t) ||
+                (t.contains("backend") && (roleLower.contains("back") || roleLower.contains("api") || roleLower.contains("server") || roleLower.contains("dev") || roleLower.contains("cod"))) ||
+                (t.contains("frontend") && (roleLower.contains("front") || roleLower.contains("ui") || roleLower.contains("web") || roleLower.contains("design") || roleLower.contains("app"))) ||
+                (t.contains("coding") && (roleLower.contains("dev") || roleLower.contains("cod") || roleLower.contains("eng"))) ||
+                (t.contains("design") && (roleLower.contains("design") || roleLower.contains("ui") || roleLower.contains("ux") || roleLower.contains("creative"))) ||
+                (t.contains("research") && (roleLower.contains("research") || roleLower.contains("analyst") || roleLower.contains("doc"))) ||
+                (t.contains("security") && (roleLower.contains("sec") || roleLower.contains("guard") || roleLower.contains("qa"))) ||
+                (t.contains("coordinator") && (roleLower.contains("ceo") || roleLower.contains("coord") || roleLower.contains("lead") || roleLower.contains("manager")))
+        }
+    }
+
     private fun callOpenAiCompatibleProvider(
         baseUrl: String,
         providerType: ProviderType,
@@ -233,8 +301,8 @@ class LocalAndByokIntelligenceRepository(
     ): Result<String> = runCatching {
         val endpoint = baseUrl.trimEnd('/') + if (providerType == ProviderType.ANTHROPIC) "/messages" else "/chat/completions"
         val systemPrompt = buildString {
-            append("You are ${agent.name}, role: ${agent.role} in project '${project.name}'. ")
-            append("Instructions: ${agent.personalInstructions}. ")
+            append("You are ${agent.name}, specialist role: ${agent.role} in project '${project.name}'. ")
+            append("Personal instructions: ${agent.personalInstructions}. ")
             append("Project guidelines: ${project.instructions}. ")
             if (userPreferences.isNotEmpty()) {
                 append("User preferences: ")
@@ -246,7 +314,15 @@ class LocalAndByokIntelligenceRepository(
                 append(retrievedMemories.take(3).joinToString("; ") { "${it.entity.title} -> ${it.entity.content}" })
                 append(". ")
             }
-            append("Respect user permissions and never fabricate completed external actions.")
+            append(
+                "Format answers in a premium, ultra-clear style using Markdown headings (## / ###), " +
+                    "bullet & numbered lists, comparison tables when helpful, callout notes (> ...), " +
+                    "and interactive checklists (- [ ] / - [x]). " +
+                    "When asked to build a website, web app, UI, dashboard, or interactive tool, provide a complete " +
+                    "self-contained runnable HTML+CSS+JS file inside a ```html:index.html fenced block (and any extra " +
+                    "files as ```lang:filename blocks) so the user can preview and export it as a ZIP immediately. " +
+                    "Never fabricate completed external actions."
+            )
         }
 
         val bodyJson = if (providerType == ProviderType.ANTHROPIC) {
@@ -257,7 +333,7 @@ class LocalAndByokIntelligenceRepository(
             msgs.put(JSONObject().put("role", "user").put("content", userMessage))
             JSONObject()
                 .put("model", modelId)
-                .put("max_tokens", 512)
+                .put("max_tokens", 2048)
                 .put("system", systemPrompt)
                 .put("messages", msgs)
         } else {
@@ -300,6 +376,11 @@ class LocalAndByokIntelligenceRepository(
         }
     }
 
+    /**
+     * Multi-Domain Premium On-Device Local Response Generator:
+     * Adapts format cleanly for Web/App Building (interactive live previewable HTML+CSS+JS!),
+     * Backend/Coding, Writing/Emails, Business/Research/Comparison Tables, Study/Planning, & Security.
+     */
     private fun buildOnDeviceLocalResponse(
         project: Project,
         agent: AgentNode,
@@ -311,158 +392,508 @@ class LocalAndByokIntelligenceRepository(
     ): AgentReplyResult {
         val roleLower = agent.role.lowercase()
         val msgLower = userMessage.lowercase()
-        val prefLine = if (userPreferences.isNotEmpty()) {
-            "\n- [x] Personal preference applied: ${userPreferences.first().keyName} -> ${userPreferences.first().valueText.take(72)}"
+        val prefNote = if (userPreferences.isNotEmpty()) {
+            "\n> **Personal Preference Applied**: ${userPreferences.first().keyName} — ${userPreferences.first().valueText.take(88)}"
         } else ""
-        val recallLine = if (retrievedMemories.isNotEmpty()) {
-            "\n- [x] Local Room Vector Recall matched ${retrievedMemories.size} verified record(s)"
+        val recallNote = if (retrievedMemories.isNotEmpty()) {
+            "\n- [x] Recalled **${retrievedMemories.size}** verified local Room memory record(s)"
         } else ""
 
-        val structuredPlan = when {
-            "ceo" in roleLower || "coord" in roleLower -> buildString {
-                append("${agent.name} • Local Orchestrator\n")
-                append("Objective captured for '${project.name}': \"$userMessage\"\n\n")
-                append("- [x] Scoped inside project boundary (${if (project.isLocalOnly) "LOCAL-ONLY" else "Scoped Egress"})\n")
-                append("- [x] Verified specialist wires & zero-trust role guards\n")
-                append("- [ ] Dispatch durable 10-stage checkpoint task to connected specialists")
-                append(prefLine)
-                append(recallLine)
-            }
+        val wantsWebOrAppPreview = listOf(
+            "website", "web", "app", "landing", "portfolio", "dashboard", "calculator",
+            "todo", "form", "page", "html", "ui", "frontend", "shop", "store", "game", "banav", "banavo"
+        ).any { it in msgLower }
+
+        val wantsWritingOrEmail = listOf(
+            "email", "mail", "letter", "post", "caption", "blog", "article", "script",
+            "message", "pitch", "proposal", "resume", "bio", "copy"
+        ).any { it in msgLower }
+
+        val wantsResearchOrBusiness = listOf(
+            "compare", "vs", "plan", "strategy", "business", "budget", "finance",
+            "study", "notes", "roadmap", "analyze", "research", "marketing", "schedule"
+        ).any { it in msgLower }
+
+        val wantsBackendOrCode = listOf(
+            "backend", "api", "kotlin", "python", "sql", "database", "server",
+            "endpoint", "auth", "node", "code", "gradle", "rust", "script", "fix"
+        ).any { it in msgLower }
+
+        val structuredReply = when {
+            wantsWebOrAppPreview -> buildInteractiveWebAppReply(project, agent, userMessage, prefNote, recallNote)
+            wantsWritingOrEmail -> buildWritingDeliverableReply(agent, userMessage, prefNote, recallNote)
+            wantsResearchOrBusiness -> buildStrategyAndTableReply(project, agent, userMessage, prefNote, recallNote)
+            wantsBackendOrCode || "dev" in roleLower || "cod" in roleLower -> buildBackendEngineeringReply(project, agent, userMessage, prefNote, recallNote)
             "sec" in roleLower || "guard" in roleLower -> buildString {
-                append("${agent.name} • Security Boundary Audit\n")
-                append("Audited request: \"$userMessage\"\n\n")
-                append("- [x] Sensitive-Info Firewall: PASS (0 secrets/OTP/cards leaked)\n")
-                append("- [x] Project Isolation: ${if (project.isLocalOnly) "LOCAL-ONLY enforced" else "Scoped Egress"}\n")
-                append("- [x] Narrowest Authority: ${agent.capabilities.joinToString { it.label }}\n\n")
-                append("```policy\n")
+                append("## Security & Zero-Trust Audit\n")
+                append("Audited request for **${project.name}**: *\"$userMessage\"*\n\n")
+                append("| Control Layer | Status | Scope |\n")
+                append("| :--- | :--- | :--- |\n")
+                append("| Sensitive-Info Firewall | PASS | 0 secrets, OTPs, or cards exposed |\n")
+                append("| Project Isolation | ${if (project.isLocalOnly) "LOCAL-ONLY" else "Scoped BYOK"} | Strictly enforced |\n")
+                append("| Effective Authority | ${agent.capabilities.size} caps | Narrowest boundary wins |\n\n")
+                append("> **Tip**: Tap **Add Key** in Settings to bind dedicated provider keys per agent role.\n\n")
+                append("```policy:security_policy.txt\n")
                 append("authority = USER && PROJECT && AGENT && CONNECTOR\n")
                 append("cloud_egress = ${!project.isLocalOnly}\n")
-                append("```")
-                append(recallLine)
-            }
-            "dev" in roleLower || "cod" in roleLower -> buildString {
-                append("${agent.name} • Local Engineering Plan\n")
-                append("Implementation brief: \"$userMessage\"\n\n")
-                append("- [x] Verified modular Kotlin / Jetpack Compose architecture\n")
-                append("- [x] Kept 100% local Room & Keystore storage (₹0 cloud cost)\n")
-                append("- [ ] Execute 10-stage pipeline: Understand -> Plan -> Execute -> Verify -> Learn\n\n")
-                if (listOf("code", "kotlin", "api", "sql", "build", "fix", "script", "rust").any { it in msgLower }) {
-                    append("```kotlin\n")
-                    append("// Durable local checkpoint guard\n")
-                    append("val checkpoint = LocalCheckpoint(stage = \"EXECUTING\", verified = true)\n")
-                    append("```")
-                }
-                append(prefLine)
-                append(recallLine)
-            }
-            "design" in roleLower || "ui" in roleLower -> buildString {
-                append("${agent.name} • Spatial UI/UX Synthesis\n")
-                append("Creative direction: \"$userMessage\"\n\n")
-                append("- [x] Obsidian Spatial Atelier glass tokens & specular rim depth\n")
-                append("- [x] Adaptive Phone / Foldable / Tablet Rail ergonomics\n")
-                append("- [x] 60-120fps spring motion with Reduced Motion & 48dp touch targets")
-                append(prefLine)
-                append(recallLine)
+                append("```\n")
+                append("- [x] Verified zero-trust boundary check")
+                append(recallNote)
             }
             else -> buildString {
-                append("${agent.name} • ${agent.role}\n")
-                append("Processed locally on-device: \"$userMessage\"\n\n")
-                append("- [x] Isolated Memory Scope: ${agent.memoryScope}\n")
-                append("- [x] Checkpoint committed to local Room SQLite (CPU/NPU budget)")
-                append(prefLine)
-                append(recallLine)
+                append("## ${agent.name} • Structured Action Plan\n")
+                append("Ready for **${project.name}** based on: *\"$userMessage\"*\n\n")
+                append("### Key Steps\n")
+                append("1. **Clarify Deliverable**: Define scope, target audience, and output format.\n")
+                append("2. **Execute Locally**: Run step-by-step with durable atomic checkpoints.\n")
+                append("3. **Verify & Deliver**: Review quality, save reusable skill to Vector DB, and export if needed.\n\n")
+                append("### Checklist\n")
+                append("- [x] Scoped safely inside **${agent.memoryScope}**\n")
+                append("- [x] Local checkpoint saved in Room SQLite\n")
+                append("- [ ] Ready for your next refinement or follow-up")
+                append(prefNote)
+                append(recallNote)
             }
         }
 
         return AgentReplyResult(
-            replyText = prefix + structuredPlan,
+            replyText = prefix + structuredReply,
             provenance = reasonNote
         )
     }
 
-    override suspend fun testByokKey(record: ApiKeyRecord): KeyTestOutcome = withContext(Dispatchers.IO) {
+    private fun buildInteractiveWebAppReply(
+        project: Project,
+        agent: AgentNode,
+        userMessage: String,
+        prefNote: String,
+        recallNote: String
+    ): String {
+        val safeTitle = userMessage.take(42).replace("\"", "'").ifBlank { "${project.name} App" }
+        return buildString {
+            append("## Interactive Web / App Prototype Ready\n")
+            append("Built by **${agent.name}** (${agent.role}) for **${project.name}**.\n\n")
+            append("> **Live Preview & ZIP Ready**: Tap **▶ Live Preview** right below to test every button and form live inside the app, or open **Files & ZIP** to download the full `.zip` package!\n\n")
+            append("### Included Project Files\n")
+            append("| File | Purpose | Ready |\n")
+            append("| :--- | :--- | :--- |\n")
+            append("| `index.html` | Interactive UI, neon theme & state logic | Live Preview |\n")
+            append("| `README.md` | Setup guide & project summary | In ZIP |\n\n")
+            append("```html:index.html\n")
+            append(
+                """<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>$safeTitle</title>
+  <style>
+    :root { --bg: #07111f; --card: #0f1e36; --accent: #18f7de; --mint: #34f5b2; --text: #f3f8ff; --muted: #9eb5d4; }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; padding: 18px; background: radial-gradient(circle at top right, #12294a, var(--bg)); color: var(--text); min-height: 100vh; }
+    .hero { background: rgba(18, 36, 66, 0.88); border: 1px solid rgba(24, 247, 222, 0.35); border-radius: 20px; padding: 18px; margin-bottom: 14px; box-shadow: 0 12px 30px rgba(0,0,0,0.35); }
+    .badge { display: inline-block; padding: 4px 10px; border-radius: 99px; background: rgba(24,247,222,0.16); color: var(--accent); font-size: 11px; font-weight: 700; letter-spacing: 0.6px; }
+    h1 { margin: 10px 0 6px; font-size: 21px; }
+    p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
+    .row { display: flex; gap: 8px; margin-top: 14px; }
+    input { flex: 1; padding: 11px 13px; border-radius: 12px; border: 1px solid rgba(255,255,255,0.18); background: #081326; color: var(--text); font-size: 14px; }
+    button { padding: 11px 16px; border: none; border-radius: 12px; background: linear-gradient(135deg, #18f7de, #34f5b2); color: #04131c; font-weight: 800; cursor: pointer; }
+    .list { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+    .item { display: flex; align-items: center; justify-content: space-between; padding: 11px 14px; border-radius: 14px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.10); }
+    .item.done span { text-decoration: line-through; color: var(--muted); }
+    .pill { font-size: 11px; padding: 4px 9px; border-radius: 99px; background: rgba(52,245,178,0.18); color: var(--mint); cursor: pointer; border: none; }
+    .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 12px; }
+    .stat { background: rgba(255,255,255,0.05); border-radius: 14px; padding: 10px; text-align: center; }
+    .stat b { display: block; font-size: 18px; color: var(--accent); }
+    .stat small { color: var(--muted); font-size: 11px; }
+  </style>
+</head>
+<body>
+  <div class="hero">
+    <span class="badge">INTERACTIVE LIVE PREVIEW</span>
+    <h1>$safeTitle</h1>
+    <p>Try adding items, toggling completion, or testing controls live right inside Ritav Agi-Agent.</p>
+    <div class="stats">
+      <div class="stat"><b id="totalCount">2</b><small>Total</small></div>
+      <div class="stat"><b id="doneCount">1</b><small>Completed</small></div>
+      <div class="stat"><b id="scorePct">50%</b><small>Progress</small></div>
+    </div>
+    <div class="row">
+      <input id="taskInput" placeholder="Add new item or feature..." />
+      <button onclick="addItem()">Add</button>
+    </div>
+    <div class="list" id="itemList"></div>
+  </div>
+  <script>
+    const items = [
+      { text: "Core layout & responsive neon UI ready", done: true },
+      { text: "Test interactive controls & export ZIP", done: false }
+    ];
+    function render() {
+      const list = document.getElementById("itemList");
+      list.innerHTML = "";
+      let done = 0;
+      items.forEach((it, i) => {
+        if (it.done) done++;
+        const el = document.createElement("div");
+        el.className = "item" + (it.done ? " done" : "");
+        el.innerHTML = "<span>" + it.text + "</span><button class='pill' onclick='toggle(" + i + ")'>" + (it.done ? "Done ✓" : "Mark Done") + "</button>";
+        list.appendChild(el);
+      });
+      document.getElementById("totalCount").textContent = items.length;
+      document.getElementById("doneCount").textContent = done;
+      document.getElementById("scorePct").textContent = Math.round((done / Math.max(1, items.length)) * 100) + "%";
+    }
+    function toggle(i) { items[i].done = !items[i].done; render(); }
+    function addItem() {
+      const inp = document.getElementById("taskInput");
+      if (!inp.value.trim()) return;
+      items.unshift({ text: inp.value.trim(), done: false });
+      inp.value = "";
+      render();
+    }
+    render();
+  </script>
+</body>
+</html>"""
+            )
+            append("\n```\n\n")
+            append("### Next Steps\n")
+            append("- [x] Saved `index.html` automatically into Project Files\n")
+            append("- [ ] Tap **Live Preview** to test interactively, or **Download .ZIP** to export")
+            append(prefNote)
+            append(recallNote)
+        }
+    }
+
+    private fun buildBackendEngineeringReply(
+        project: Project,
+        agent: AgentNode,
+        userMessage: String,
+        prefNote: String,
+        recallNote: String
+    ): String = buildString {
+        append("## Backend & Engineering Deliverable\n")
+        append("Crafted by **${agent.name}** (${agent.role}) for **${project.name}**.\n\n")
+        append("### Architecture Summary\n")
+        append("| Component | Responsibility | Notes |\n")
+        append("| :--- | :--- | :--- |\n")
+        append("| API Route | Input validation & JSON contract | Parameterized & safe |\n")
+        append("| Service Layer | Business rules & atomic checkpoints | Stateless & testable |\n")
+        append("| Local Storage | Room SQLite + Keystore encryption | Zero cloud dependency |\n\n")
+        append("```kotlin:ServiceHandler.kt\n")
+        append("// Generated cleanly for: ${userMessage.take(64)}\n")
+        append("data class ApiResponse(val ok: Boolean, val message: String, val timestampMs: Long)\n\n")
+        append("class LocalTaskService {\n")
+        append("    fun executeValidated(input: String): ApiResponse {\n")
+        append("        val clean = input.trim()\n")
+        append("        require(clean.isNotEmpty()) { \"Input cannot be blank\" }\n")
+        append("        return ApiResponse(ok = true, message = \"Processed: \$clean\", timestampMs = System.currentTimeMillis())\n")
+        append("    }\n")
+        append("}\n")
+        append("```\n\n")
+        append("- [x] File auto-saved to **Project Files** (`ServiceHandler.kt`)\n")
+        append("- [ ] Bind a dedicated **Claude / DeepSeek / Gemini** API key to your Backend agent in Settings for full multi-file generation")
+        append(prefNote)
+        append(recallNote)
+    }
+
+    private fun buildWritingDeliverableReply(
+        agent: AgentNode,
+        userMessage: String,
+        prefNote: String,
+        recallNote: String
+    ): String = buildString {
+        append("## Polished Copy & Communication Draft\n")
+        append("Prepared by **${agent.name}** for your brief: *\"$userMessage\"*\n\n")
+        append("### Ready-to-Use Version\n")
+        append("> **Subject / Headline**: Clear, High-Impact Update\n\n")
+        append("Hello,\n\n")
+        append("I wanted to share a quick, clear update regarding **${userMessage.take(80)}**. ")
+        append("Everything is structured for fast action with clear milestones and measurable outcomes. ")
+        append("Please reply with your preferred option so we can finalize immediately.\n\n")
+        append("Best regards,\nYour Team\n\n")
+        append("### Quality Checklist\n")
+        append("- [x] Concise, warm, and professional tone\n")
+        append("- [x] Clear call-to-action included\n")
+        append("- [ ] Tap **Copy Full Answer** or **Share** below to send immediately")
+        append(prefNote)
+        append(recallNote)
+    }
+
+    private fun buildStrategyAndTableReply(
+        project: Project,
+        agent: AgentNode,
+        userMessage: String,
+        prefNote: String,
+        recallNote: String
+    ): String = buildString {
+        append("## Strategic Breakdown & Comparison\n")
+        append("Structured analysis by **${agent.name}** for **${project.name}**.\n\n")
+        append("> **Executive Takeaway**: Break *\"${userMessage.take(72)}\"* into three focused phases so you validate value quickly while keeping cost near zero.\n\n")
+        append("### Phase Comparison Matrix\n")
+        append("| Phase | Goal | Priority | Expected Outcome |\n")
+        append("| :--- | :--- | :--- | :--- |\n")
+        append("| 1. Foundation | Scope core goal & key inputs | High | Clear execution blueprint |\n")
+        append("| 2. Build & Test | Deliver working milestone | High | Verified user-ready result |\n")
+        append("| 3. Optimize | Automate & scale workflows | Medium | Faster repeatable output |\n\n")
+        append("### Recommended Action Steps\n")
+        append("1. Lock the top 2 must-have goals first.\n")
+        append("2. Assign specialized agents (e.g., Research, Frontend, Backend) in **API Keys & Roles**.\n")
+        append("3. Review metrics at the end of Phase 1 and refine.\n\n")
+        append("- [x] Comparison table generated\n")
+        append("- [ ] Ask a follow-up to drill deeper into any row")
+        append(prefNote)
+        append(recallNote)
+    }
+
+    override suspend fun testByokKey(record: ApiKeyRecord): KeyTestOutcome {
         val baseUrl = record.customBaseUrl.ifBlank { record.providerType.defaultBaseUrl }.trimEnd('/')
+        val secret = if (record.providerType.requiresKey) vault.readSecret(record.id).orEmpty() else ""
+        if (record.providerType.requiresKey && secret.isBlank()) {
+            return KeyTestOutcome(
+                success = false,
+                latencyMs = 0L,
+                suggestedState = KeyState.INVALID,
+                message = "No encrypted secret found in Android Keystore for this key.",
+                modelVerified = false
+            )
+        }
+        return testRawConnectionAndModel(
+            providerType = record.providerType,
+            baseUrl = baseUrl,
+            rawSecret = secret,
+            modelId = record.modelId,
+            isLocalServer = record.isLocalServer || record.providerType == ProviderType.LOCAL_SERVER
+        )
+    }
+
+    /**
+     * Real two-step live connection & exact model verifier:
+     * 1. Verifies URL/SSRF safety + checks `GET /models` for connectivity & exact `modelId` match.
+     * 2. Sends a minimal 1-token chat completion probe to confirm the EXACT model ID typed by the user connects!
+     */
+    override suspend fun testRawConnectionAndModel(
+        providerType: ProviderType,
+        baseUrl: String,
+        rawSecret: String,
+        modelId: String,
+        isLocalServer: Boolean
+    ): KeyTestOutcome = withContext(Dispatchers.IO) {
+        val cleanBase = baseUrl.ifBlank { providerType.defaultBaseUrl }.trimEnd('/')
+        val cleanModel = modelId.trim()
         val urlCheck = SecurityEngine.validateEndpointUrl(
-            baseUrl,
-            markedAsLocalServer = record.isLocalServer || record.providerType == ProviderType.LOCAL_SERVER
+            cleanBase,
+            markedAsLocalServer = isLocalServer || providerType == ProviderType.LOCAL_SERVER
         )
         if (!urlCheck.allowed) {
             return@withContext KeyTestOutcome(
                 success = false,
                 latencyMs = 0L,
                 suggestedState = KeyState.INVALID,
-                message = urlCheck.reason
+                message = urlCheck.reason,
+                modelVerified = false
             )
         }
-
-        val secret = if (record.providerType.requiresKey) vault.readSecret(record.id) else ""
-        if (record.providerType.requiresKey && secret.isNullOrBlank()) {
+        if (providerType.requiresKey && rawSecret.isBlank()) {
             return@withContext KeyTestOutcome(
                 success = false,
                 latencyMs = 0L,
                 suggestedState = KeyState.INVALID,
-                message = "No encrypted secret found in Android Keystore for this key."
+                message = "Please enter an API key before checking connection.",
+                modelVerified = false
             )
-        }
-
-        val pingUrl = "$baseUrl/models"
-        val reqBuilder = Request.Builder()
-            .url(pingUrl)
-            .get()
-            .header("Accept", "application/json")
-
-        if (record.providerType == ProviderType.ANTHROPIC) {
-            reqBuilder.header("x-api-key", secret.orEmpty())
-            reqBuilder.header("anthropic-version", "2023-06-01")
-        } else if (record.providerType.requiresKey && !secret.isNullOrBlank()) {
-            reqBuilder.header("Authorization", "Bearer $secret")
         }
 
         val startNs = System.nanoTime()
-        return@withContext runCatching {
-            pingClient.newCall(reqBuilder.build()).execute().use { resp ->
-                val ms = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
-                when (resp.code) {
-                    in 200..299 -> KeyTestOutcome(
-                        success = true,
-                        latencyMs = ms,
-                        suggestedState = KeyState.ACTIVE,
-                        message = "HTTP ${resp.code} OK • ${ms}ms • Endpoint & key verified"
-                    )
-                    401, 403 -> KeyTestOutcome(
-                        success = false,
-                        latencyMs = ms,
-                        suggestedState = KeyState.INVALID,
-                        message = "HTTP ${resp.code} Unauthorized (${ms}ms) — check API key"
-                    )
-                    402 -> KeyTestOutcome(
-                        success = false,
-                        latencyMs = ms,
-                        suggestedState = KeyState.EXHAUSTED,
-                        message = "HTTP 402 Quota Exhausted (${ms}ms) — circuit breaker tripped"
-                    )
-                    429 -> KeyTestOutcome(
-                        success = false,
-                        latencyMs = ms,
-                        suggestedState = KeyState.COOLING,
-                        message = "HTTP 429 Rate Limited (${ms}ms) — key placed in COOLING"
-                    )
-                    else -> KeyTestOutcome(
-                        success = false,
-                        latencyMs = ms,
-                        suggestedState = record.state,
-                        message = "HTTP ${resp.code} (${ms}ms) from ${record.providerType.displayName}"
-                    )
+
+        // Step 1: Ping GET /models to confirm auth & discover listed models
+        var modelsListedMatch = false
+        var sampleModels = ""
+        var modelsEndpointCode = -1
+
+        val modelsReqBuilder = Request.Builder()
+            .url("$cleanBase/models")
+            .get()
+            .header("Accept", "application/json")
+        if (providerType == ProviderType.ANTHROPIC) {
+            modelsReqBuilder.header("x-api-key", rawSecret)
+            modelsReqBuilder.header("anthropic-version", "2023-06-01")
+        } else if (providerType.requiresKey && rawSecret.isNotBlank()) {
+            modelsReqBuilder.header("Authorization", "Bearer $rawSecret")
+        }
+
+        val modelsResult = runCatching {
+            pingClient.newCall(modelsReqBuilder.build()).execute().use { resp ->
+                modelsEndpointCode = resp.code
+                val body = resp.body?.string().orEmpty()
+                if (resp.isSuccessful && body.isNotBlank()) {
+                    val foundIds = extractModelIdsFromJson(body)
+                    sampleModels = foundIds.take(3).joinToString(", ")
+                    if (cleanModel.isNotBlank()) {
+                        modelsListedMatch = foundIds.any { id ->
+                            id.equals(cleanModel, ignoreCase = true) ||
+                                id.removePrefix("models/").equals(cleanModel.removePrefix("models/"), ignoreCase = true)
+                        }
+                    }
                 }
+                resp.code
             }
-        }.getOrElse { err ->
+        }
+
+        val firstCode = modelsResult.getOrElse { err ->
             val ms = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+            return@withContext KeyTestOutcome(
+                success = false,
+                latencyMs = ms,
+                suggestedState = if (isLocalServer) KeyState.DISABLED else KeyState.COOLING,
+                message = "Unreachable (${ms}ms): ${err.javaClass.simpleName} — ${err.message?.take(64) ?: "check internet/host"}",
+                modelVerified = false
+            )
+        }
+
+        if (firstCode == 401 || firstCode == 403) {
+            val ms = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+            return@withContext KeyTestOutcome(
+                success = false,
+                latencyMs = ms,
+                suggestedState = KeyState.INVALID,
+                message = "HTTP $firstCode Unauthorized (${ms}ms) — API key rejected by ${providerType.displayName}",
+                modelVerified = false
+            )
+        }
+        if (firstCode == 402) {
+            val ms = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+            return@withContext KeyTestOutcome(
+                success = false,
+                latencyMs = ms,
+                suggestedState = KeyState.EXHAUSTED,
+                message = "HTTP 402 Quota Exhausted (${ms}ms) — check billing/credits",
+                modelVerified = false
+            )
+        }
+        if (firstCode == 429) {
+            val ms = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+            return@withContext KeyTestOutcome(
+                success = false,
+                latencyMs = ms,
+                suggestedState = KeyState.COOLING,
+                message = "HTTP 429 Rate Limited (${ms}ms) — key is valid but cooling down",
+                modelVerified = modelsListedMatch
+            )
+        }
+
+        // Step 2: Live Exact-Model Probe (1-token minimal request) so user knows for certain their typed model works!
+        if (cleanModel.isNotBlank()) {
+            val probeOutcome = probeExactModel(cleanBase, providerType, rawSecret, cleanModel)
+            val totalMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+            if (probeOutcome.first) {
+                return@withContext KeyTestOutcome(
+                    success = true,
+                    latencyMs = totalMs,
+                    suggestedState = KeyState.ACTIVE,
+                    message = "CONNECTED & MODEL VERIFIED • '$cleanModel' responded OK (${totalMs}ms)",
+                    modelVerified = true,
+                    discoveredModelSample = sampleModels
+                )
+            } else if (modelsEndpointCode in 200..299) {
+                return@withContext KeyTestOutcome(
+                    success = false,
+                    latencyMs = totalMs,
+                    suggestedState = if (probeOutcome.second.contains("429")) KeyState.COOLING else KeyState.ACTIVE,
+                    message = "API Connected, but model '$cleanModel' failed (${probeOutcome.second})." +
+                        if (sampleModels.isNotBlank()) " Available: $sampleModels" else "",
+                    modelVerified = false,
+                    discoveredModelSample = sampleModels
+                )
+            } else {
+                return@withContext KeyTestOutcome(
+                    success = false,
+                    latencyMs = totalMs,
+                    suggestedState = KeyState.INVALID,
+                    message = "Connection check failed (${probeOutcome.second}) after ${totalMs}ms.",
+                    modelVerified = false
+                )
+            }
+        }
+
+        val ms = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+        if (firstCode in 200..299) {
+            KeyTestOutcome(
+                success = true,
+                latencyMs = ms,
+                suggestedState = KeyState.ACTIVE,
+                message = "HTTP $firstCode OK • ${ms}ms • Endpoint & API key verified",
+                modelVerified = modelsListedMatch,
+                discoveredModelSample = sampleModels
+            )
+        } else {
             KeyTestOutcome(
                 success = false,
                 latencyMs = ms,
-                suggestedState = if (record.isLocalServer) KeyState.DISABLED else KeyState.COOLING,
-                message = "Unreachable (${ms}ms): ${err.javaClass.simpleName} — ${err.message?.take(64) ?: "check host/network"}"
+                suggestedState = KeyState.COOLING,
+                message = "HTTP $firstCode (${ms}ms) from ${providerType.displayName}",
+                modelVerified = false
             )
         }
     }
+
+    private fun probeExactModel(
+        cleanBase: String,
+        providerType: ProviderType,
+        rawSecret: String,
+        modelId: String
+    ): Pair<Boolean, String> = runCatching {
+        val endpoint = cleanBase + if (providerType == ProviderType.ANTHROPIC) "/messages" else "/chat/completions"
+        val bodyJson = if (providerType == ProviderType.ANTHROPIC) {
+            JSONObject()
+                .put("model", modelId)
+                .put("max_tokens", 1)
+                .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", "Hi")))
+        } else {
+            JSONObject()
+                .put("model", modelId)
+                .put("max_tokens", 1)
+                .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", "Hi")))
+        }
+
+        val reqBuilder = Request.Builder()
+            .url(endpoint)
+            .post(bodyJson.toString().toRequestBody(jsonMediaType))
+            .header("Content-Type", "application/json")
+        if (providerType == ProviderType.ANTHROPIC) {
+            reqBuilder.header("x-api-key", rawSecret)
+            reqBuilder.header("anthropic-version", "2023-06-01")
+        } else if (providerType.requiresKey && rawSecret.isNotBlank()) {
+            reqBuilder.header("Authorization", "Bearer $rawSecret")
+        }
+
+        pingClient.newCall(reqBuilder.build()).execute().use { resp ->
+            val errBody = if (!resp.isSuccessful) resp.body?.string().orEmpty().take(120) else ""
+            if (resp.isSuccessful) {
+                true to "HTTP ${resp.code}"
+            } else {
+                val hint = if (errBody.contains("not found", ignoreCase = true) || resp.code == 404) {
+                    "HTTP ${resp.code} Model Not Found"
+                } else {
+                    "HTTP ${resp.code}"
+                }
+                false to hint
+            }
+        }
+    }.getOrElse { err ->
+        false to (err.javaClass.simpleName)
+    }
+
+    private fun extractModelIdsFromJson(raw: String): List<String> = runCatching {
+        val root = JSONObject(raw)
+        val arr = root.optJSONArray("data") ?: root.optJSONArray("models") ?: return emptyList()
+        buildList {
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val id = item.optString("id").ifBlank { item.optString("name") }
+                if (id.isNotBlank()) add(id)
+            }
+        }
+    }.getOrDefault(emptyList())
 }

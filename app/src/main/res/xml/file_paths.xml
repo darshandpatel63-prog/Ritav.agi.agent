@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path
+        name="ritav_exports"
+        path="ritav_exports/" />
+    <files-path
+        name="ritav_projects"
+        path="ritav_projects/" />
+</paths>

@@ -5,9 +5,11 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import ai.ritav.agiagent.data.AppThemeMode
 import ai.ritav.agiagent.data.DeviceTelemetryProvider
+import ai.ritav.agiagent.data.KeyTestOutcome
 import ai.ritav.agiagent.data.LocalAndByokIntelligenceRepository
 import ai.ritav.agiagent.data.LocalWorkspaceRepository
 import ai.ritav.agiagent.data.PreferencesRepository
+import ai.ritav.agiagent.data.ProjectWorkspaceManager
 import ai.ritav.agiagent.data.RitavLocalDatabase
 import ai.ritav.agiagent.data.SeedWorkspaceFactory
 import ai.ritav.agiagent.data.UserSettingsState
@@ -44,6 +46,7 @@ import ai.ritav.agiagent.domain.MemoryRecord
 import ai.ritav.agiagent.domain.NodeCategory
 import ai.ritav.agiagent.domain.PortType
 import ai.ritav.agiagent.domain.Project
+import ai.ritav.agiagent.domain.ProjectArtifactFile
 import ai.ritav.agiagent.domain.ProjectBridge
 import ai.ritav.agiagent.domain.ProposedFactoryAgent
 import ai.ritav.agiagent.domain.ProviderType
@@ -55,6 +58,8 @@ import ai.ritav.agiagent.domain.UserAccountProfile
 import ai.ritav.agiagent.domain.WebsiteCapability
 import ai.ritav.agiagent.domain.WebsitePermissionChoice
 import ai.ritav.agiagent.domain.WorkspaceSnapshot
+import ai.ritav.agiagent.notifications.RitavNotificationCategory
+import ai.ritav.agiagent.notifications.RitavNotificationManager
 import ai.ritav.agiagent.security.KeystoreSecretVault
 import ai.ritav.agiagent.security.SecurityEngine
 import ai.ritav.agiagent.security.WorkspaceCryptoEnvelope
@@ -65,6 +70,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.UUID
 
 data class PendingWireStart(
@@ -138,6 +144,11 @@ data class RitavUiState(
     val activeProjectFactoryProposals: List<FactoryBlueprintProposal>
         get() = workspace.factoryProposals.filter { it.projectId == activeProject?.id }
 
+    val activeProjectArtifacts: List<ProjectArtifactFile>
+        get() = workspace.artifacts
+            .filter { it.projectId == activeProject?.id }
+            .sortedByDescending { it.updatedAtMs }
+
     val pendingApprovalCount: Int
         get() = workspace.approvals.count { it.resolvedChoice == null }
 }
@@ -159,6 +170,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<RitavUiState> = _uiState.asStateFlow()
 
     init {
+        RitavNotificationManager.ensureChannels(application)
         viewModelScope.launch {
             prefsRepo.settingsFlow.collect { settings ->
                 _uiState.update { it.copy(settings = settings) }
@@ -192,6 +204,9 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch(Dispatchers.IO) {
             val loaded = workspaceRepo.loadOrSeed { SeedWorkspaceFactory.createInitialWorkspace() }
+            if (loaded.artifacts.isNotEmpty() && loaded.activeProjectId.isNotBlank()) {
+                ProjectWorkspaceManager.syncArtifactsToDisk(application, loaded.activeProjectId, loaded.artifacts)
+            }
             vectorRepo.seedInitialVectorsIfEmpty(loaded.activeProjectId.ifBlank { loaded.projects.firstOrNull()?.id ?: "proj_ritav_core" })
             val initialSearch = vectorRepo.semanticSearch(query = "", topK = 12)
             val profile = telemetryProvider.captureProfile()
@@ -1401,6 +1416,12 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 showBanner("Wrong-Agent Mismatch caught by ${agent.name} — tap Reroute to transfer safely!")
+                RitavNotificationManager.postNotification(
+                    context = getApplication(),
+                    category = RitavNotificationCategory.APPROVALS_SECURITY,
+                    title = "Wrong-Agent Guard • ${agent.name}",
+                    body = "Preserved task payload for ${suggested?.name ?: "specialist"}. Tap to reroute safely."
+                )
                 continue
             }
 
@@ -1484,6 +1505,15 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val replyNow = System.currentTimeMillis()
+            val extractedArtifacts = if (!result.blockedByFirewall) {
+                ProjectWorkspaceManager.extractArtifactsFromReply(
+                    projectId = project.id,
+                    agentName = agent.name,
+                    replyText = result.replyText,
+                    existingArtifacts = _uiState.value.workspace.artifacts
+                )
+            } else emptyList()
+
             commitWorkspace(recordUndo = false) { ws ->
                 val notices = if (result.switchedNotice != null) {
                     listOf(
@@ -1531,12 +1561,69 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 } else ws.apiKeys
 
+                val mergedArtifacts = if (extractedArtifacts.isEmpty()) {
+                    ws.artifacts
+                } else {
+                    val replacedIds = extractedArtifacts.map { it.id }.toSet()
+                    val replacedPaths = extractedArtifacts.map { "${it.projectId}:${it.relativePath.lowercase()}" }.toSet()
+                    ws.artifacts.filterNot { existing ->
+                        existing.id in replacedIds || "${existing.projectId}:${existing.relativePath.lowercase()}" in replacedPaths
+                    } + extractedArtifacts
+                }
+
                 ws.copy(
                     messages = ws.messages + notices + replyMsg,
-                    apiKeys = updatedKeys
+                    apiKeys = updatedKeys,
+                    artifacts = mergedArtifacts
+                )
+            }
+
+            if (extractedArtifacts.isNotEmpty()) {
+                ProjectWorkspaceManager.syncArtifactsToDisk(getApplication(), project.id, _uiState.value.workspace.artifacts)
+                val hasWebPreview = extractedArtifacts.any { it.isPreviewableWeb }
+                RitavNotificationManager.postNotification(
+                    context = getApplication(),
+                    category = RitavNotificationCategory.PROJECT_BUILDS,
+                    title = if (hasWebPreview) "Interactive Preview & ${extractedArtifacts.size} File(s) Ready" else "${extractedArtifacts.size} Project File(s) Generated",
+                    body = "${agent.name} saved ${extractedArtifacts.joinToString(", ") { it.relativePath }}. Open Files & Preview or download .ZIP!"
+                )
+            } else if (result.blockedByFirewall) {
+                RitavNotificationManager.postNotification(
+                    context = getApplication(),
+                    category = RitavNotificationCategory.APPROVALS_SECURITY,
+                    title = "Zero-Trust Firewall Alert",
+                    body = result.replyText.take(140)
+                )
+            } else {
+                val previewSnippet = result.replyText
+                    .replace(Regex("""[#*`>|]"""), " ")
+                    .replace(Regex("""\s+"""), " ")
+                    .trim()
+                    .take(120)
+                RitavNotificationManager.postNotification(
+                    context = getApplication(),
+                    category = RitavNotificationCategory.AGENT_REPLIES,
+                    title = "${agent.name} (${agent.role}) replied",
+                    body = previewSnippet.ifBlank { "Task deliverable is ready in ${project.name}." }
+                )
+            }
+            if (result.switchedNotice != null) {
+                RitavNotificationManager.postNotification(
+                    context = getApplication(),
+                    category = RitavNotificationCategory.API_GATEWAY,
+                    title = "API Key Auto-Switch Activated",
+                    body = result.switchedNotice
                 )
             }
         }
+    }
+
+    fun regenerateLastReply() {
+        val state = _uiState.value
+        val threadId = state.activeChatThreadId
+        if (threadId.isBlank() || state.isGeneratingReply) return
+        val lastUserMsg = state.workspace.messages.lastOrNull { it.threadId == threadId && it.isUser } ?: return
+        sendChatMessage(lastUserMsg.content)
     }
 
     /**
@@ -2596,7 +2683,9 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
         modelId: String,
         customBaseUrl: String,
         dailyLimit: Int,
-        isLocalServer: Boolean
+        isLocalServer: Boolean,
+        assignedRoleTags: List<String> = emptyList(),
+        lastVerifiedModelMatch: Boolean? = null
     ) {
         val effectiveUrl = customBaseUrl.ifBlank { providerType.defaultBaseUrl }
         val urlCheck = SecurityEngine.validateEndpointUrl(
@@ -2617,17 +2706,20 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             "LOCAL"
         }
+        val cleanRoles = assignedRoleTags.map { it.trim() }.filter { it.isNotBlank() }.distinct()
         val record = ApiKeyRecord(
             id = keyId,
             providerType = providerType,
             label = label.trim().ifBlank { providerType.displayName },
             maskedTail = maskedTail,
             customBaseUrl = effectiveUrl,
-            modelId = modelId.trim().ifBlank { "default-model" },
+            modelId = modelId.trim().ifBlank { providerType.suggestedModels.firstOrNull() ?: "default-model" },
             state = KeyState.ACTIVE,
             priority = _uiState.value.workspace.apiKeys.size + 1,
             dailyRequestLimit = dailyLimit.coerceAtLeast(10),
-            isLocalServer = isLocalServer || providerType == ProviderType.LOCAL_SERVER
+            isLocalServer = isLocalServer || providerType == ProviderType.LOCAL_SERVER,
+            assignedRoleTags = cleanRoles,
+            lastVerifiedModelMatch = lastVerifiedModelMatch
         )
         commitWorkspace { ws ->
             ws.copy(
@@ -2637,14 +2729,178 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                         id = "aud_${UUID.randomUUID().toString().take(6)}",
                         projectId = ws.activeProjectId,
                         category = "KEY_VAULT",
-                        summary = "Stored encrypted key '${record.label}' (${record.maskedTail}) in Android Keystore.",
+                        summary = "Stored encrypted key '${record.label}' (${record.maskedTail}) for ${record.modelId} in Android Keystore.",
                         provenance = "KeystoreSecretVault",
                         timestampMs = System.currentTimeMillis()
                     )
                 ) + ws.audits
             )
         }
-        showBanner("Saved '${record.label}' in hardware-backed Android Keystore.")
+        showBanner("Saved '${record.label}' (${record.modelId}) in hardware-backed Android Keystore.")
+        RitavNotificationManager.postNotification(
+            context = getApplication(),
+            category = RitavNotificationCategory.API_GATEWAY,
+            title = "API Key Added • ${record.providerType.displayName}",
+            body = "'${record.label}' (${record.modelId}) saved securely in Keystore."
+        )
+    }
+
+    fun updateByokKeyRoleTags(keyId: String, roleTags: List<String>) {
+        val clean = roleTags.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        commitWorkspace { ws ->
+            ws.copy(
+                apiKeys = ws.apiKeys.map { k ->
+                    if (k.id == keyId) k.copy(assignedRoleTags = clean) else k
+                }
+            )
+        }
+        showBanner(if (clean.isEmpty()) "Key cleared to General/All Roles." else "Assigned key to roles: ${clean.joinToString(", ")}")
+    }
+
+    fun assignKeyToAgent(agentId: String, keyId: String?) {
+        val key = keyId?.let { id -> _uiState.value.workspace.apiKeys.firstOrNull { it.id == id } }
+        val agent = _uiState.value.workspace.agents.firstOrNull { it.id == agentId } ?: return
+        commitWorkspace { ws ->
+            ws.copy(
+                agents = ws.agents.map { ag ->
+                    if (ag.id == agentId) {
+                        if (key != null) {
+                            ag.copy(
+                                assignedKeyId = key.id,
+                                providerType = key.providerType,
+                                modelLabel = "${key.label} • ${key.modelId}"
+                            )
+                        } else {
+                            ag.copy(
+                                assignedKeyId = null,
+                                providerType = ProviderType.ON_DEVICE_LOCAL,
+                                modelLabel = "On-Device Ritav Core"
+                            )
+                        }
+                    } else ag
+                },
+                audits = listOf(
+                    AuditEvent(
+                        id = "aud_${UUID.randomUUID().toString().take(6)}",
+                        projectId = ws.activeProjectId,
+                        category = "AGENT_MODEL_ROUTING",
+                        summary = if (key != null) {
+                            "Pinned ${agent.name} (${agent.role}) to '${key.label}' (${key.providerType.displayName} • ${key.modelId})."
+                        } else {
+                            "Reset ${agent.name} (${agent.role}) to On-Device Local Runtime."
+                        },
+                        provenance = "Role Routing Matrix",
+                        timestampMs = System.currentTimeMillis()
+                    )
+                ) + ws.audits
+            )
+        }
+        showBanner(
+            if (key != null) "${agent.name} now uses ${key.label} (${key.modelId})!"
+            else "${agent.name} switched to On-Device Local Runtime."
+        )
+    }
+
+    suspend fun testRawByokConnection(
+        providerType: ProviderType,
+        baseUrl: String,
+        rawSecret: String,
+        modelId: String,
+        isLocalServer: Boolean
+    ): KeyTestOutcome {
+        return aiRepo.testRawConnectionAndModel(
+            providerType = providerType,
+            baseUrl = baseUrl,
+            rawSecret = rawSecret,
+            modelId = modelId,
+            isLocalServer = isLocalServer
+        )
+    }
+
+    fun saveCodeSnippetAsArtifact(
+        relativePath: String,
+        language: String,
+        content: String,
+        agentName: String
+    ) {
+        val project = _uiState.value.activeProject ?: return
+        val cleanPath = relativePath.trim().ifBlank { "snippet.${language.ifBlank { "txt" }}" }
+        val isWeb = cleanPath.endsWith(".html", ignoreCase = true) ||
+            cleanPath.endsWith(".htm", ignoreCase = true) ||
+            language.equals("html", ignoreCase = true) ||
+            content.contains("<html", ignoreCase = true)
+        val now = System.currentTimeMillis()
+        val existing = _uiState.value.workspace.artifacts.firstOrNull {
+            it.projectId == project.id && it.relativePath.equals(cleanPath, ignoreCase = true)
+        }
+        val artifact = ProjectArtifactFile(
+            id = existing?.id ?: "art_${UUID.randomUUID().toString().take(8)}",
+            projectId = project.id,
+            relativePath = cleanPath,
+            language = language.ifBlank { "text" },
+            content = content,
+            createdByAgent = agentName,
+            updatedAtMs = now,
+            isPreviewableWeb = isWeb
+        )
+        commitWorkspace(recordUndo = false) { ws ->
+            ws.copy(
+                artifacts = ws.artifacts.filterNot { it.id == artifact.id } + artifact
+            )
+        }
+        ProjectWorkspaceManager.syncArtifactsToDisk(getApplication(), project.id, _uiState.value.workspace.artifacts)
+        showBanner("Saved '$cleanPath' to ${project.name} workspace files!")
+    }
+
+    fun deleteProjectArtifact(artifactId: String) {
+        commitWorkspace { ws ->
+            ws.copy(artifacts = ws.artifacts.filterNot { it.id == artifactId })
+        }
+        showBanner("Removed file from project workspace.")
+    }
+
+    fun buildActiveProjectZipBytes(): ByteArray? {
+        val project = _uiState.value.activeProject ?: return null
+        val bytes = ProjectWorkspaceManager.buildProjectZipBytes(project, _uiState.value.workspace.artifacts)
+        RitavNotificationManager.postNotification(
+            context = getApplication(),
+            category = RitavNotificationCategory.PROJECT_BUILDS,
+            title = "Project .ZIP Exported • ${project.name}",
+            body = "Packaged ${_uiState.value.activeProjectArtifacts.size} file(s) (${(bytes.size / 1024).coerceAtLeast(1)} KB) cleanly!"
+        )
+        return bytes
+    }
+
+    fun createShareableProjectZip(): File? {
+        val project = _uiState.value.activeProject ?: return null
+        val file = runCatching {
+            ProjectWorkspaceManager.writeProjectZipToCache(
+                context = getApplication(),
+                project = project,
+                artifacts = _uiState.value.workspace.artifacts
+            )
+        }.getOrNull() ?: return null
+        RitavNotificationManager.postNotification(
+            context = getApplication(),
+            category = RitavNotificationCategory.PROJECT_BUILDS,
+            title = "Shareable .ZIP Ready • ${project.name}",
+            body = "${file.name} (${(file.length() / 1024).coerceAtLeast(1)} KB) ready to share."
+        )
+        return file
+    }
+
+    fun sendTestOsNotification(): Boolean {
+        val posted = RitavNotificationManager.postNotification(
+            context = getApplication(),
+            category = RitavNotificationCategory.AGENT_REPLIES,
+            title = "Ritav Agi-Agent • Live Notification Active",
+            body = "Mobile notifications are working! You will get alerts for agent replies, previews, ZIP exports, approvals & API failover."
+        )
+        showBanner(
+            if (posted) "Sent live Android notification to your phone's status bar!"
+            else "Enable Notification Permission above to receive alerts in your phone's notification tray."
+        )
+        return posted
     }
 
     fun deleteByokKey(keyId: String) {
@@ -2989,14 +3245,19 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             commitWorkspace(recordUndo = false) { ws ->
                 ws.copy(
                     apiKeys = ws.apiKeys.map { k ->
-                        if (k.id == keyId) k.copy(state = outcome.suggestedState) else k
+                        if (k.id == keyId) {
+                            k.copy(
+                                state = outcome.suggestedState,
+                                lastVerifiedModelMatch = outcome.modelVerified
+                            )
+                        } else k
                     },
                     audits = listOf(
                         AuditEvent(
                             id = "aud_${UUID.randomUUID().toString().take(6)}",
                             projectId = ws.activeProjectId,
                             category = "BYOK_PING",
-                            summary = "Live ping '${record.label}' (${record.maskedTail}): ${outcome.message}",
+                            summary = "Live ping '${record.label}' (${record.modelId}): ${outcome.message}",
                             provenance = "BYOK Gateway Pro",
                             timestampMs = System.currentTimeMillis(),
                             severity = if (outcome.success) "INFO" else "WARN"
@@ -3011,6 +3272,12 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                     bannerMessage = outcome.message
                 )
             }
+            RitavNotificationManager.postNotification(
+                context = getApplication(),
+                category = RitavNotificationCategory.API_GATEWAY,
+                title = if (outcome.success && outcome.modelVerified) "API & Model Verified ✓" else "API Check • ${record.label}",
+                body = outcome.message
+            )
         }
     }
 

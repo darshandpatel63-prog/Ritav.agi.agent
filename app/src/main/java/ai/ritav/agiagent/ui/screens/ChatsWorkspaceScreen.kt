@@ -12,11 +12,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,11 +26,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.Web
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -58,14 +61,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ai.ritav.agiagent.domain.AgentNode
+import ai.ritav.agiagent.domain.ApiKeyRecord
 import ai.ritav.agiagent.domain.NodeCategory
 import ai.ritav.agiagent.domain.ProviderType
 import ai.ritav.agiagent.domain.TaskLifecycleState
 import ai.ritav.agiagent.i18n.LocalAppStrings
 import ai.ritav.agiagent.ui.chat.GroupWarRoomPermissionsDialog
 import ai.ritav.agiagent.ui.chat.ProMaxChatBubble
+import ai.ritav.agiagent.ui.chat.ProjectArtifactsAndPreviewDialog
 import ai.ritav.agiagent.ui.chat.StreamingAgentBubble
 import ai.ritav.agiagent.ui.chat.TaskPipelineDialog
+import ai.ritav.agiagent.ui.chat.WorkspaceStudioTab
 import ai.ritav.agiagent.ui.components.AgentSpiritAvatar
 import ai.ritav.agiagent.ui.components.CuteProcessingAvatar
 import ai.ritav.agiagent.ui.components.LiveStatusBeacon
@@ -87,6 +93,7 @@ fun ChatsWorkspaceScreen(
     }
     val groups = uiState.activeProjectGroups
     val projectTasks = uiState.activeProjectTasks
+    val projectArtifacts = uiState.activeProjectArtifacts
 
     var showCreateGroup by remember { mutableStateOf(false) }
     var showWarRoomPermissions by remember { mutableStateOf(false) }
@@ -94,6 +101,11 @@ fun ChatsWorkspaceScreen(
     var showAgentInspector by remember { mutableStateOf(false) }
     var showVectorStudio by remember { mutableStateOf(false) }
     var showTaskPipeline by remember { mutableStateOf(false) }
+
+    var showArtifactsPreviewDialog by remember { mutableStateOf(false) }
+    var previewDialogInitialTab by remember { mutableStateOf(WorkspaceStudioTab.LIVE_PREVIEW) }
+    var previewHtmlOverride by remember { mutableStateOf<String?>(null) }
+
     var messageInput by remember { mutableStateOf("") }
 
     val activeAgent = if (!uiState.activeChatIsGroup) {
@@ -106,6 +118,9 @@ fun ChatsWorkspaceScreen(
     val effectiveThreadId = activeGroup?.id ?: activeAgent?.id.orEmpty()
     val threadMessages = remember(uiState.workspace.messages, effectiveThreadId) {
         uiState.workspace.messages.filter { it.threadId == effectiveThreadId }
+    }
+    val latestAssistantId = remember(threadMessages) {
+        threadMessages.lastOrNull { !it.isUser && !it.isSystemNotice && it.reroutePayload == null }?.id
     }
     val isStreamingHere = uiState.streamingAgentId != null &&
         uiState.streamingAgentSpecies != null &&
@@ -186,7 +201,7 @@ fun ChatsWorkspaceScreen(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Column {
-                                    Text(ag.name, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                                    Text(ag.name, style = MaterialTheme.typography.labelLarge, maxLines = 1, color = MaterialTheme.colorScheme.onSurface)
                                     Text(ag.role, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                                 }
                             }
@@ -236,6 +251,7 @@ fun ChatsWorkspaceScreen(
                             Text(
                                 text = activeGroup?.name ?: (activeAgent?.let { "${it.name} • ${it.role}" } ?: "Select Thread"),
                                 style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)
@@ -276,6 +292,30 @@ fun ChatsWorkspaceScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     AssistChip(
+                        onClick = {
+                            previewHtmlOverride = null
+                            previewDialogInitialTab = if (projectArtifacts.any { it.isPreviewableWeb }) {
+                                WorkspaceStudioTab.LIVE_PREVIEW
+                            } else {
+                                WorkspaceStudioTab.FILES
+                            }
+                            showArtifactsPreviewDialog = true
+                        },
+                        label = { Text("Preview & Files (${projectArtifacts.size})", style = MaterialTheme.typography.labelSmall) },
+                        leadingIcon = { Icon(Icons.Default.Web, null, tint = glass.neonMint, modifier = Modifier.size(15.dp)) },
+                        modifier = Modifier.testTag("chat_open_preview_files_chip")
+                    )
+                    AssistChip(
+                        onClick = {
+                            previewHtmlOverride = null
+                            previewDialogInitialTab = WorkspaceStudioTab.EXPORT_ZIP
+                            showArtifactsPreviewDialog = true
+                        },
+                        label = { Text("Download .ZIP", style = MaterialTheme.typography.labelSmall) },
+                        leadingIcon = { Icon(Icons.Default.FolderZip, null, tint = glass.neonAmber, modifier = Modifier.size(15.dp)) },
+                        modifier = Modifier.testTag("chat_open_zip_chip")
+                    )
+                    AssistChip(
                         onClick = { showTaskPipeline = true },
                         label = { Text("Tasks (${projectTasks.size})", style = MaterialTheme.typography.labelSmall) },
                         leadingIcon = { Icon(Icons.Default.FastForward, null, tint = glass.neonCyan, modifier = Modifier.size(15.dp)) },
@@ -298,7 +338,7 @@ fun ChatsWorkspaceScreen(
                     if (activeAgent != null) {
                         AssistChip(
                             onClick = { showModelPicker = true },
-                            label = { Text("Switch Model", style = MaterialTheme.typography.labelSmall) },
+                            label = { Text("Switch AI / Key", style = MaterialTheme.typography.labelSmall) },
                             leadingIcon = { Icon(Icons.Default.SwapHoriz, null, modifier = Modifier.size(15.dp)) },
                             modifier = Modifier.testTag("mid_chat_model_switch")
                         )
@@ -307,7 +347,7 @@ fun ChatsWorkspaceScreen(
             }
         }
 
-        // Compact Live 10-Stage Task Progress Strip (tap to open full Durable Task Runtime Studio)
+        // Compact Live 10-Stage Task Progress Strip
         if (highlightTask != null) {
             val isWaiting = highlightTask.state == TaskLifecycleState.WAITING_PERMISSION ||
                 highlightTask.state == TaskLifecycleState.WAITING_DEPENDENCY
@@ -350,7 +390,6 @@ fun ChatsWorkspaceScreen(
                 }
             }
         } else {
-            // Zero-Cost On-Device + Firewall Notice Strip
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -378,16 +417,32 @@ fun ChatsWorkspaceScreen(
             contentPadding = PaddingValues(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            items(threadMessages, key = { it.id }) { msg ->
+            itemsIndexed(threadMessages, key = { _, it -> it.id }) { _, msg ->
                 ProMaxChatBubble(
                     msg = msg,
                     availableAgents = agents,
                     reducedMotion = uiState.settings.reducedMotion,
+                    isLatestAssistantMessage = msg.id == latestAssistantId,
                     onSaveAsSkill = if (!msg.isUser && !msg.isSystemNotice && msg.reroutePayload == null) {
                         { viewModel.saveMessageAsVectorSkill(msg.senderName, msg.content) }
                     } else null,
                     onRerouteTask = { msgId, targetId -> viewModel.rerouteMismatchedMessage(msgId, targetId) },
-                    onOpenVectorStudio = { showVectorStudio = true }
+                    onOpenVectorStudio = { showVectorStudio = true },
+                    onOpenLivePreview = { htmlOverride ->
+                        previewHtmlOverride = htmlOverride
+                        previewDialogInitialTab = WorkspaceStudioTab.LIVE_PREVIEW
+                        showArtifactsPreviewDialog = true
+                    },
+                    onOpenZipExport = {
+                        previewHtmlOverride = null
+                        previewDialogInitialTab = WorkspaceStudioTab.EXPORT_ZIP
+                        showArtifactsPreviewDialog = true
+                    },
+                    onSaveCodeFile = { fname, lang, code ->
+                        viewModel.saveCodeSnippetAsArtifact(fname, lang, code, msg.senderName)
+                    },
+                    onRegenerate = { viewModel.regenerateLastReply() },
+                    onQuickFollowUp = { prompt -> viewModel.sendChatMessage(prompt) }
                 )
             }
             if (isStreamingHere && uiState.streamingAgentSpecies != null) {
@@ -404,7 +459,7 @@ fun ChatsWorkspaceScreen(
             }
         }
 
-        // @AgentName Mention Chips (in Group War-Room) OR Smart Quick-Action Chips (in Direct Chat)
+        // @AgentName Mention Chips (in Group War-Room) OR Smart Multi-Domain Quick Chips
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -436,18 +491,11 @@ fun ChatsWorkspaceScreen(
                 }
             } else {
                 val quickPrompts = remember(activeAgent?.role) {
-                    val roleLower = activeAgent?.role?.lowercase().orEmpty()
-                    val mismatchDemo = when {
-                        "dev" in roleLower || "cod" in roleLower || "sec" in roleLower ->
-                            "Reply to WhatsApp client DM about pricing"
-                        "design" in roleLower || "ui" in roleLower ->
-                            "Refactor Kotlin SQL migration and compile Gradle"
-                        else -> "Upload YouTube video thumbnail & schedule reel"
-                    }
                     listOf(
-                        "Plan local workflow" to "Create a local on-device workflow plan with checkpoints",
-                        "Remember preference" to "Remember that I prefer concise bullet summaries in English",
-                        "Test §14 Reroute" to mismatchDemo
+                        "Build Web App" to "Build an interactive responsive web app dashboard with live tasks & preview",
+                        "Backend API" to "Design a clean REST API backend with validation and unit tests",
+                        "Business Plan" to "Create a 4-week product launch strategy with milestone table and KPIs",
+                        "Draft Email" to "Write a crisp professional client proposal email with clear call to action"
                     )
                 }
                 quickPrompts.forEach { (label, prompt) ->
@@ -512,6 +560,20 @@ fun ChatsWorkspaceScreen(
         }
     }
 
+    if (showArtifactsPreviewDialog && uiState.activeProject != null) {
+        ProjectArtifactsAndPreviewDialog(
+            project = uiState.activeProject!!,
+            artifacts = projectArtifacts,
+            initialTab = previewDialogInitialTab,
+            focusedHtmlOverride = previewHtmlOverride,
+            reducedMotion = uiState.settings.reducedMotion,
+            onBuildZipBytes = { viewModel.buildActiveProjectZipBytes() },
+            onCreateShareableZip = { viewModel.createShareableProjectZip() },
+            onDeleteArtifact = { artId -> viewModel.deleteProjectArtifact(artId) },
+            onDismiss = { showArtifactsPreviewDialog = false }
+        )
+    }
+
     if (showCreateGroup) {
         CreateGroupChatDialog(
             agents = agents,
@@ -541,9 +603,13 @@ fun ChatsWorkspaceScreen(
             agent = activeAgent,
             isLocalOnlyProject = uiState.activeProject?.isLocalOnly == true,
             autoSwitchEnabled = uiState.settings.globalAutoSwitch,
-            byokKeyCount = uiState.workspace.apiKeys.size,
+            savedKeys = uiState.workspace.apiKeys,
             onToggleAutoSwitch = { viewModel.setGlobalAutoSwitch(it) },
-            onSelect = { provider, label ->
+            onPinSavedKey = { keyId ->
+                viewModel.assignKeyToAgent(activeAgent.id, keyId)
+                showModelPicker = false
+            },
+            onSelectProvider = { provider, label ->
                 viewModel.switchAgentProviderMidChat(activeAgent.id, provider, label)
                 showModelPicker = false
             },
@@ -630,19 +696,26 @@ private fun MidChatModelSwitchDialog(
     agent: AgentNode,
     isLocalOnlyProject: Boolean,
     autoSwitchEnabled: Boolean,
-    byokKeyCount: Int,
+    savedKeys: List<ApiKeyRecord>,
     onToggleAutoSwitch: (Boolean) -> Unit,
-    onSelect: (ProviderType, String) -> Unit,
+    onPinSavedKey: (String?) -> Unit,
+    onSelectProvider: (ProviderType, String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val glass = LocalRitavGlass.current
+    val orderedKeys = remember(savedKeys) { savedKeys.sortedBy { it.priority } }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Mid-Chat Model Switch (BYOK §6)") },
+        title = { Text("Switch AI / API Key for ${agent.name}") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Text(
-                    text = "Switch providers mid-thread while keeping canonical conversation history intact.",
+                    text = "Pin any saved API key directly to ${agent.name} (${agent.role}), or switch providers mid-thread while keeping full history intact.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -654,21 +727,67 @@ private fun MidChatModelSwitchDialog(
                     Text("Auto-switch on key limit", style = MaterialTheme.typography.labelLarge)
                     Switch(checked = autoSwitchEnabled, onCheckedChange = onToggleAutoSwitch)
                 }
+
+                if (orderedKeys.isNotEmpty()) {
+                    Text(
+                        text = "Your Saved API Keys (${orderedKeys.size}):",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = glass.neonCyan,
+                        fontWeight = FontWeight.Bold
+                    )
+                    orderedKeys.forEach { key ->
+                        val blocked = isLocalOnlyProject && !key.isLocalServer && key.providerType != ProviderType.LOCAL_SERVER
+                        val selected = agent.assignedKeyId == key.id
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !blocked) { onPinSavedKey(key.id) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (selected) glass.neonMint.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
+                            border = if (selected) BorderStroke(1.dp, glass.neonMint) else null
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp)) {
+                                Text(
+                                    text = "${key.label} • ${key.modelId}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (blocked) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "${key.providerType.displayName} • ${key.state.label}${if (key.assignedRoleTags.isNotEmpty()) " • Roles: ${key.assignedRoleTags.joinToString(",")}" else ""}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (blocked) glass.neonCoral else glass.neonCyan
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Text(
+                    text = "Or Select Provider Runtime:",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = FontWeight.Bold
+                )
                 val options = listOf(
                     ProviderType.ON_DEVICE_LOCAL to "On-Device Ritav Core (CPU/GPU/NPU • Offline)",
-                    ProviderType.GEMINI to "★ BYOK Google Gemini API (gemini-2.5-flash)",
+                    ProviderType.GEMINI to "★ BYOK Google Gemini API",
                     ProviderType.LOCAL_SERVER to "Local Ollama / llama.cpp (127.0.0.1)",
-                    ProviderType.OPENAI_COMPAT to "BYOK OpenAI-Compatible ($byokKeyCount keys in Vault)",
+                    ProviderType.OPENAI_COMPAT to "BYOK OpenAI (GPT-4o / o3)",
                     ProviderType.ANTHROPIC to "BYOK Anthropic Claude",
                     ProviderType.GROQ to "BYOK Groq Ultra-Fast",
+                    ProviderType.MISTRAL to "BYOK Mistral AI",
                     ProviderType.OPENROUTER to "BYOK OpenRouter Multi-Model"
                 )
                 options.forEach { (provider, label) ->
                     val blocked = isLocalOnlyProject && provider != ProviderType.ON_DEVICE_LOCAL && provider != ProviderType.LOCAL_SERVER
                     Surface(
-                        modifier = Modifier.fillMaxWidth().clickable(enabled = !blocked) { onSelect(provider, label) },
+                        modifier = Modifier.fillMaxWidth().clickable(enabled = !blocked) {
+                            if (provider == ProviderType.ON_DEVICE_LOCAL) onPinSavedKey(null)
+                            else onSelectProvider(provider, label)
+                        },
                         shape = RoundedCornerShape(12.dp),
-                        color = if (agent.providerType == provider) glass.neonCyan.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant
+                        color = if (agent.providerType == provider && agent.assignedKeyId == null) glass.neonCyan.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant
                     ) {
                         Column(modifier = Modifier.padding(10.dp)) {
                             Text(label, style = MaterialTheme.typography.labelLarge, color = if (blocked) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)

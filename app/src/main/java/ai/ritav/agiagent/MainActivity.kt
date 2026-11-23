@@ -158,7 +158,7 @@ class MainActivity : ComponentActivity() {
                 LocalDeviceMotionState provides motionState,
                 LocalFavoriteAvatarAccessory provides favoriteAccessory
             ) {
-                RitavTheme(darkTheme = resolvedDarkTheme) {
+                ai.ritav.agiagent.ui.theme.RitavThemeProvider(themeMode = uiState.settings.themeMode) {
                     Crossfade(
                         targetState = showSplash,
                         animationSpec = tween(if (uiState.settings.reducedMotion) 0 else 460),

@@ -280,6 +280,42 @@ val RitavShapes = Shapes(
     extraLarge = RoundedCornerShape(30.dp)
 )
 
+data class RitavThemeControllerState(
+    val themeMode: ai.ritav.agiagent.data.AppThemeMode = ai.ritav.agiagent.data.AppThemeMode.SYSTEM,
+    val isDarkActive: Boolean = true,
+    val isFollowingSystem: Boolean = true
+)
+
+val LocalRitavThemeState = staticCompositionLocalOf { RitavThemeControllerState() }
+
+/**
+ * Adaptive Theme Provider that automatically syncs with the Android system Day/Night mode
+ * by default (`AppThemeMode.SYSTEM`) and allows instant user override (`DARK` / `LIGHT`)
+ * while guaranteeing high-contrast text and readable neon accents in both modes.
+ */
+@Composable
+fun RitavThemeProvider(
+    themeMode: ai.ritav.agiagent.data.AppThemeMode,
+    content: @Composable (resolvedDarkTheme: Boolean) -> Unit
+) {
+    val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
+    val resolvedDark = when (themeMode) {
+        ai.ritav.agiagent.data.AppThemeMode.SYSTEM -> systemDark
+        ai.ritav.agiagent.data.AppThemeMode.DARK -> true
+        ai.ritav.agiagent.data.AppThemeMode.LIGHT -> false
+    }
+    val controllerState = RitavThemeControllerState(
+        themeMode = themeMode,
+        isDarkActive = resolvedDark,
+        isFollowingSystem = themeMode == ai.ritav.agiagent.data.AppThemeMode.SYSTEM
+    )
+    CompositionLocalProvider(LocalRitavThemeState provides controllerState) {
+        RitavTheme(darkTheme = resolvedDark) {
+            content(resolvedDark)
+        }
+    }
+}
+
 @Composable
 fun RitavTheme(
     darkTheme: Boolean = true,
