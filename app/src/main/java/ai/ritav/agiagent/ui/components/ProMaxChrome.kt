@@ -40,10 +40,12 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -66,6 +68,7 @@ import ai.ritav.agiagent.ui.theme.BiolumCoral
 import ai.ritav.agiagent.ui.theme.ElectricCyan
 import ai.ritav.agiagent.ui.theme.LocalRitavGlass
 import ai.ritav.agiagent.ui.theme.VerifiedMint
+import ai.ritav.agiagent.ui.theme.adaptiveForTheme
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -161,6 +164,7 @@ fun SpatialGlassCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val glass = LocalRitavGlass.current
+    val resolvedAccent = accentColor?.adaptiveForTheme(glass.isDark)
     val haptic = LocalHapticFeedback.current
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
@@ -172,9 +176,9 @@ fun SpatialGlassCard(
     val shape = RoundedCornerShape(cornerRadius)
     val rimBrush = Brush.linearGradient(
         colors = listOf(
-            accentColor?.copy(alpha = 0.55f) ?: glass.specularRimStart,
+            resolvedAccent?.copy(alpha = if (glass.isDark) 0.65f else 0.45f) ?: glass.specularRimStart,
             glass.specularRimEnd,
-            accentColor?.copy(alpha = 0.20f) ?: glass.specularRimEnd
+            resolvedAccent?.copy(alpha = if (glass.isDark) 0.25f else 0.20f) ?: glass.specularRimEnd
         )
     )
     val fillBrush = Brush.verticalGradient(
@@ -188,49 +192,51 @@ fun SpatialGlassCard(
         }
     } else Modifier
 
-    Column(
-        modifier = modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .shadow(
-                elevation = if (glass.isDark) 10.dp else 4.dp,
-                shape = shape,
-                ambientColor = (accentColor ?: ElectricCyan).copy(alpha = 0.25f),
-                spotColor = (accentColor ?: ElectricCyan).copy(alpha = 0.30f)
-            )
-            .clip(shape)
-            .background(fillBrush)
-            .border(1.dp, rimBrush, shape)
-            .then(clickMod)
-    ) {
-        if (accentColor != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.5.dp)
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(
-                                Color.Transparent,
-                                accentColor.copy(alpha = 0.85f),
-                                Color.Transparent
+    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+        Column(
+            modifier = modifier
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
+                .shadow(
+                    elevation = if (glass.isDark) 12.dp else 4.dp,
+                    shape = shape,
+                    ambientColor = (resolvedAccent ?: glass.neonCyan).copy(alpha = if (glass.isDark) 0.34f else 0.14f),
+                    spotColor = (resolvedAccent ?: glass.neonCyan).copy(alpha = if (glass.isDark) 0.40f else 0.16f)
+                )
+                .clip(shape)
+                .background(fillBrush)
+                .border(1.dp, rimBrush, shape)
+                .then(clickMod)
+        ) {
+            if (resolvedAccent != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.5.dp)
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(
+                                    Color.Transparent,
+                                    resolvedAccent.copy(alpha = if (glass.isDark) 0.92f else 0.72f),
+                                    Color.Transparent
+                                )
                             )
                         )
-                    )
+                )
+            }
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                content = content
             )
         }
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            content = content
-        )
     }
 }
 
 /**
- * Pulsing bioluminescent live status beacon pill.
+ * Pulsing bioluminescent live status beacon pill (high contrast in Dark & Light modes).
  */
 @Composable
 fun LiveStatusBeacon(
@@ -239,6 +245,8 @@ fun LiveStatusBeacon(
     reducedMotion: Boolean = false,
     modifier: Modifier = Modifier
 ) {
+    val glass = LocalRitavGlass.current
+    val safeTint = tint.adaptiveForTheme(glass.isDark)
     val infinite = rememberInfiniteTransition(label = "beaconPulse")
     val alpha by infinite.animateFloat(
         initialValue = 0.35f,
@@ -251,8 +259,8 @@ fun LiveStatusBeacon(
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(999.dp))
-            .background(tint.copy(alpha = 0.13f))
-            .border(1.dp, tint.copy(alpha = 0.42f), RoundedCornerShape(999.dp))
+            .background(safeTint.copy(alpha = if (glass.isDark) 0.16f else 0.12f))
+            .border(1.dp, safeTint.copy(alpha = if (glass.isDark) 0.55f else 0.45f), RoundedCornerShape(999.dp))
             .padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -260,13 +268,13 @@ fun LiveStatusBeacon(
             modifier = Modifier
                 .size(7.dp)
                 .clip(CircleShape)
-                .background(tint.copy(alpha = dotAlpha))
+                .background(safeTint.copy(alpha = dotAlpha))
         )
         Spacer(modifier = Modifier.width(6.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = tint,
+            color = safeTint,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1
         )
@@ -274,7 +282,7 @@ fun LiveStatusBeacon(
 }
 
 /**
- * Bold Pro-Max Section Header with luminous icon badge and crisp subtitle.
+ * Bold Pro-Max Section Header with luminous neon icon badge and crisp high-contrast title/subtitle.
  */
 @Composable
 fun ProMaxSectionHeader(
@@ -284,6 +292,8 @@ fun ProMaxSectionHeader(
     tint: Color = ElectricCyan,
     trailing: (@Composable () -> Unit)? = null
 ) {
+    val glass = LocalRitavGlass.current
+    val safeTint = tint.adaptiveForTheme(glass.isDark)
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -294,15 +304,21 @@ fun ProMaxSectionHeader(
                 modifier = Modifier
                     .size(38.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(tint.copy(alpha = 0.15f))
-                    .border(1.dp, tint.copy(alpha = 0.45f), RoundedCornerShape(12.dp)),
+                    .background(safeTint.copy(alpha = if (glass.isDark) 0.18f else 0.13f))
+                    .border(1.dp, safeTint.copy(alpha = if (glass.isDark) 0.58f else 0.42f), RoundedCornerShape(12.dp)),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+                Icon(icon, contentDescription = null, tint = safeTint, modifier = Modifier.size(20.dp))
             }
             Spacer(modifier = Modifier.width(12.dp))
             Column {
-                Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 if (!subtitle.isNullOrBlank()) {
                     Text(
                         text = subtitle,
@@ -331,7 +347,7 @@ fun ProMaxToastBanner(
     modifier: Modifier = Modifier
 ) {
     val glass = LocalRitavGlass.current
-    val accent = if (isAlert) BiolumCoral else ElectricCyan
+    val accent = (if (isAlert) BiolumCoral else ElectricCyan).adaptiveForTheme(glass.isDark)
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -358,7 +374,12 @@ fun ProMaxToastBanner(
             modifier = Modifier.weight(1f)
         )
         IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
-            Icon(Icons.Default.Close, contentDescription = "Dismiss notification", modifier = Modifier.size(16.dp))
+            Icon(
+                Icons.Default.Close,
+                contentDescription = "Dismiss notification",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp)
+            )
         }
     }
 }

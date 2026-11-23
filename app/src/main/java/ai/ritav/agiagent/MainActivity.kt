@@ -1,7 +1,9 @@
 package ai.ritav.agiagent
 
+import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -14,6 +16,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -47,6 +50,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import ai.ritav.agiagent.data.AppThemeMode
 import ai.ritav.agiagent.i18n.LocalAppStrings
 import ai.ritav.agiagent.i18n.LocalizedStrings
 import ai.ritav.agiagent.i18n.WorldLanguages
@@ -127,13 +131,34 @@ class MainActivity : ComponentActivity() {
                 AvatarAccessory.fromName(uiState.settings.favoriteAccessory)
             }
 
+            val isSystemDark = isSystemInDarkTheme()
+            val resolvedDarkTheme = when (uiState.settings.themeMode) {
+                AppThemeMode.SYSTEM -> isSystemDark
+                AppThemeMode.DARK -> true
+                AppThemeMode.LIGHT -> false
+            }
+
+            LaunchedEffect(resolvedDarkTheme) {
+                if (resolvedDarkTheme) {
+                    enableEdgeToEdge(
+                        statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+                        navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    )
+                } else {
+                    enableEdgeToEdge(
+                        statusBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
+                        navigationBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    )
+                }
+            }
+
             CompositionLocalProvider(
                 LocalAppStrings provides appStrings,
                 LocalLayoutDirection provides layoutDir,
                 LocalDeviceMotionState provides motionState,
                 LocalFavoriteAvatarAccessory provides favoriteAccessory
             ) {
-                RitavTheme(darkTheme = uiState.settings.darkTheme) {
+                RitavTheme(darkTheme = resolvedDarkTheme) {
                     Crossfade(
                         targetState = showSplash,
                         animationSpec = tween(if (uiState.settings.reducedMotion) 0 else 460),

@@ -146,6 +146,7 @@ enum class GovernorMode(val label: String, val maxConcurrentAgents: Int, val des
 enum class ProviderType(val displayName: String, val defaultBaseUrl: String, val requiresKey: Boolean) {
     ON_DEVICE_LOCAL("On-Device CPU/GPU/NPU", "local://on-device-runtime", false),
     LOCAL_SERVER("Local LLM Server (Ollama/llama.cpp)", "http://127.0.0.1:11434/v1", false),
+    GEMINI("Google Gemini API", "https://generativelanguage.googleapis.com/v1beta/openai", true),
     OPENAI_COMPAT("OpenAI Compatible", "https://api.openai.com/v1", true),
     ANTHROPIC("Anthropic", "https://api.anthropic.com/v1", true),
     GROQ("Groq", "https://api.groq.com/openai/v1", true),
@@ -387,7 +388,11 @@ data class LocalModelManifest(
     val sizeMb: Int,
     val sha256Short: String,
     val isLatest: Boolean,
-    val isInstalledLocally: Boolean
+    val isInstalledLocally: Boolean,
+    val channelTag: String = "stable",
+    val rollbackVersion: String? = null,
+    val verifiedIntegrity: Boolean = true,
+    val sharedWithRitavEcosystem: Boolean = true
 )
 
 @Serializable
@@ -500,4 +505,30 @@ data class DiscoveredAndroidApp(
     val appName: String,
     val packageName: String,
     val controlMode: String
+)
+
+data class TelemetrySample(
+    val timestampMs: Long,
+    val ramUsedPct: Float,
+    val batteryTempC: Float,
+    val thermalSeverity: Int,
+    val activeConcurrency: Int
+)
+
+data class HysteresisGovernorState(
+    val customMaxConcurrency: Int = 4,
+    val highTempPauseC: Float = 42.0f,
+    val lowTempResumeC: Float = 38.5f,
+    val cooldownSecondsRemaining: Int = 0,
+    val isThrottledByHysteresis: Boolean = false,
+    val lastTransitionReason: String = "Nominal — hysteresis guard armed",
+    val projectPriorityWeights: Map<String, Int> = emptyMap()
+)
+
+data class AutoResumeChecklistState(
+    val isRunning: Boolean = false,
+    val activeStepIndex: Int = -1,
+    val scopeLabel: String = "Workspace",
+    val statusNote: String = "Idle — atomic checkpoint resume ready (§34).",
+    val completed: Boolean = false
 )

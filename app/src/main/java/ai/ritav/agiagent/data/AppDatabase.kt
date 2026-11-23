@@ -166,4 +166,10 @@ class LocalWorkspaceRepository(
         val exportJson = Json { prettyPrint = true; encodeDefaults = true }
         return exportJson.encodeToString(snapshot)
     }
+
+    fun parseImportedJson(rawJson: String): Result<WorkspaceSnapshot> = runCatching {
+        val parsed = json.decodeFromString<WorkspaceSnapshot>(rawJson)
+        require(parsed.projects.isNotEmpty()) { "Backup contains no projects." }
+        parsed
+    }
 }

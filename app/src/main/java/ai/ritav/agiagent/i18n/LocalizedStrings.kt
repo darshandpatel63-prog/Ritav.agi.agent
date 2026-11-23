@@ -37,7 +37,21 @@ data class AppStrings(
     val localComputeBadge: String,
     val darkThemeLabel: String,
     val reducedMotionLabel: String,
-    val securityAudit: String
+    val securityAudit: String,
+    // Phase 8 Deep Localization keys across Pro-Max modules
+    val vectorDbTitle: String = "Local Room Vector DB",
+    val motionSensorsTitle: String = "Motion Sensors & Avatar Gestures",
+    val avatarStudioTitle: String = "Avatar Studio & Gesture Playground",
+    val schedulerTitle: String = "24×7 Scheduler & Auto-Resume",
+    val modelRegistryTitle: String = "Shared Local Model Registry",
+    val encryptedBackupTitle: String = "Encrypted Backup & Restore",
+    val testKeyAction: String = "Test Key",
+    val addKeyAction: String = "Add Key",
+    val autoSwitchLabel: String = "Auto-Switch on Limit / Failure",
+    val wireInspectorTitle: String = "Wire Inspector",
+    val taskPipelineTitle: String = "10-Stage Task Runtime",
+    val multiCeoTitle: String = "Multi-CEO Arbitration",
+    val computerUseTitle: String = "Computer-Use 8-Step Verifier"
 )
 
 val LocalAppStrings = compositionLocalOf { LocalizedStrings.forCode("en") }
@@ -74,7 +88,7 @@ object LocalizedStrings {
         memoryTrust = "Verified Memory & Learning",
         settingsTitle = "Workspace Settings",
         languageSetting = "App Language (138 Languages)",
-        aiProvidersByok = "Local Runtime & BYOK Vault",
+        aiProvidersByok = "BYOK Multi-Provider Gateway",
         accountLocalPlan = "Account & Local Ownership",
         localComputeBadge = "100% On-Device Storage & Compute",
         darkThemeLabel = "Obsidian Dark Theme",
@@ -113,12 +127,25 @@ object LocalizedStrings {
             memoryTrust = "ચકાસાયેલ મેમરી અને લર્નિંગ",
             settingsTitle = "વર્કસ્પેસ સેટિંગ્સ",
             languageSetting = "એપ્લિકેશન ભાષા (138 ભાષાઓ)",
-            aiProvidersByok = "લોકલ રનટાઇમ અને BYOK વૉલ્ટ",
+            aiProvidersByok = "BYOK મલ્ટિ-પ્રોવાઇડર ગેટવે",
             accountLocalPlan = "એકાઉન્ટ અને લોકલ માલિકી",
             localComputeBadge = "100% ડિવાઇસ સ્ટોરેજ અને કમ્પ્યુટ",
             darkThemeLabel = "ઓબ્સિડિયન ડાર્ક થીમ",
             reducedMotionLabel = "ઓછું એનિમેશન (એક્સેસિબિલિટી)",
-            securityAudit = "સુરક્ષા અને ઓડિટ લોગ"
+            securityAudit = "સુરક્ષા અને ઓડિટ લોગ",
+            vectorDbTitle = "લોકલ Room વેક્ટર ડેટાબેઝ",
+            motionSensorsTitle = "મોશન સેન્સર્સ અને અવતાર જેસ્ચર",
+            avatarStudioTitle = "અવતાર સ્ટુડિયો અને જેસ્ચર પ્લેગ્રાઉન્ડ",
+            schedulerTitle = "24×7 શેડ્યૂલર અને ઓટો-રિઝ્યુમ",
+            modelRegistryTitle = "શેર્ડ લોકલ મોડેલ રજિસ્ટ્રી",
+            encryptedBackupTitle = "એન્ક્રિપ્ટેડ બેકઅપ અને રિસ્ટોર",
+            testKeyAction = "કી તપાસો",
+            addKeyAction = "કી ઉમેરો",
+            autoSwitchLabel = "લિમિટ પર ઓટો-સ્વિચ ચાલુ રાખો",
+            wireInspectorTitle = "વાયર ઇન્સ્પેક્ટર",
+            taskPipelineTitle = "10-તબક્કા ટાસ્ક રનટાઇમ",
+            multiCeoTitle = "મલ્ટિ-CEO આર્બિટ્રેશન",
+            computerUseTitle = "કમ્પ્યુટર-યુઝ 8-સ્ટેપ વેરિફાયર"
         ),
         "hi" to baseEnglish.copy(
             languageCode = "hi",
@@ -149,12 +176,25 @@ object LocalizedStrings {
             memoryTrust = "सत्यापित मेमोरी और लर्निंग",
             settingsTitle = "वर्कस्पेस सेटिंग्स",
             languageSetting = "ऐप भाषा (138 भाषाएँ)",
-            aiProvidersByok = "लोकल रनटाइम और BYOK वॉल्ट",
+            aiProvidersByok = "BYOK मल्टी-प्रोवाइडर गेटवे",
             accountLocalPlan = "अकाउंट और लोकल स्वामित्व",
             localComputeBadge = "100% ऑन-डिवाइस स्टोरेज और कंप्यूट",
             darkThemeLabel = "ऑब्सिडियन डार्क थीम",
             reducedMotionLabel = "कम मोशन (एक्सेसिबिलिटी)",
-            securityAudit = "सुरक्षा और ऑडिट लॉग"
+            securityAudit = "सुरक्षा और ऑडिट लॉग",
+            vectorDbTitle = "लोकल Room वेक्टर डेटाबेस",
+            motionSensorsTitle = "मोशन सेंसर और अवतार जेस्चर",
+            avatarStudioTitle = "अवतार स्टूडियो और जेस्चर प्लेग्राउंड",
+            schedulerTitle = "24×7 शेड्यूलर और ऑटो-रिज़्यूम",
+            modelRegistryTitle = "शेयर्ड लोकल मॉडल रजिस्ट्री",
+            encryptedBackupTitle = "एन्क्रिप्टेड बैकअप और रिस्टोर",
+            testKeyAction = "की टेस्ट करें",
+            addKeyAction = "की जोड़ें",
+            autoSwitchLabel = "सीमा पर ऑटो-स्विच",
+            wireInspectorTitle = "वायर इंस्पेक्टर",
+            taskPipelineTitle = "10-चरण टास्क रनटाइम",
+            multiCeoTitle = "मल्टी-CEO आर्बिट्रेशन",
+            computerUseTitle = "कंप्यूटर-यूज़ 8-स्टेप वेरिफायर"
         ),
         "es" to baseEnglish.copy(
             languageCode = "es",
@@ -174,7 +214,14 @@ object LocalizedStrings {
             send = "Enviar",
             approvalsTitle = "Centro de Aprobaciones",
             settingsTitle = "Configuración",
-            languageSetting = "Idioma (138 Idiomas)"
+            languageSetting = "Idioma (138 Idiomas)",
+            aiProvidersByok = "Pasarela BYOK Multi-Proveedor",
+            vectorDbTitle = "Base Vectorial Local",
+            motionSensorsTitle = "Sensores y Gestos de Avatar",
+            encryptedBackupTitle = "Copia Cifrada y Restauración",
+            testKeyAction = "Probar Clave",
+            addKeyAction = "Añadir Clave",
+            autoSwitchLabel = "Cambio Automático por Límite"
         ),
         "fr" to baseEnglish.copy(
             languageCode = "fr",
@@ -192,7 +239,14 @@ object LocalizedStrings {
             send = "Envoyer",
             approvalsTitle = "Centre d'Approbation",
             settingsTitle = "Paramètres",
-            languageSetting = "Langue (138 Langues)"
+            languageSetting = "Langue (138 Langues)",
+            aiProvidersByok = "Passerelle BYOK Multi-Fournisseurs",
+            vectorDbTitle = "Base Vectorielle Locale",
+            motionSensorsTitle = "Capteurs & Gestes d'Avatar",
+            encryptedBackupTitle = "Sauvegarde Chiffrée",
+            testKeyAction = "Tester Clé",
+            addKeyAction = "Ajouter Clé",
+            autoSwitchLabel = "Bascule Auto en Cas de Limite"
         ),
         "de" to baseEnglish.copy(
             languageCode = "de",
@@ -207,7 +261,14 @@ object LocalizedStrings {
             send = "Senden",
             approvalsTitle = "Genehmigungszentrum",
             settingsTitle = "Einstellungen",
-            languageSetting = "Sprache (138 Sprachen)"
+            languageSetting = "Sprache (138 Sprachen)",
+            aiProvidersByok = "BYOK Multi-Provider-Gateway",
+            vectorDbTitle = "Lokale Vektor-Datenbank",
+            motionSensorsTitle = "Bewegungssensoren & Gesten",
+            encryptedBackupTitle = "Verschlüsseltes Backup",
+            testKeyAction = "Schlüssel testen",
+            addKeyAction = "Schlüssel +",
+            autoSwitchLabel = "Automatischer Wechsel bei Limit"
         ),
         "ar" to baseEnglish.copy(
             languageCode = "ar",
@@ -226,7 +287,14 @@ object LocalizedStrings {
             send = "إرسال",
             approvalsTitle = "مركز الموافقات الموحد",
             settingsTitle = "إعدادات مساحة العمل",
-            languageSetting = "لغة التطبيق (138 لغة)"
+            languageSetting = "لغة التطبيق (138 لغة)",
+            aiProvidersByok = "بوابة BYOK متعددة المزودين",
+            vectorDbTitle = "قاعدة بيانات المتجهات المحلية",
+            motionSensorsTitle = "حساسات الحركة وإيماءات الأفاتار",
+            encryptedBackupTitle = "نسخ احتياطي مشفر واستعادة",
+            testKeyAction = "اختبار المفتاح",
+            addKeyAction = "إضافة مفتاح",
+            autoSwitchLabel = "التبديل التلقائي عند الحد"
         ),
         "zh-CN" to baseEnglish.copy(
             languageCode = "zh-CN",
@@ -245,7 +313,14 @@ object LocalizedStrings {
             send = "发送",
             approvalsTitle = "统一审批中心",
             settingsTitle = "工作区设置",
-            languageSetting = "应用语言 (138 种语言)"
+            languageSetting = "应用语言 (138 种语言)",
+            aiProvidersByok = "BYOK 多模型网关",
+            vectorDbTitle = "本地向量数据库",
+            motionSensorsTitle = "运动传感器与虚拟形象手势",
+            encryptedBackupTitle = "加密备份与恢复",
+            testKeyAction = "测试密钥",
+            addKeyAction = "添加密钥",
+            autoSwitchLabel = "限流时自动切换"
         ),
         "ja" to baseEnglish.copy(
             languageCode = "ja",
@@ -264,7 +339,14 @@ object LocalizedStrings {
             send = "送信",
             approvalsTitle = "統合承認センター",
             settingsTitle = "ワークスペース設定",
-            languageSetting = "言語設定 (138 言語)"
+            languageSetting = "言語設定 (138 言語)",
+            aiProvidersByok = "BYOK マルチプロバイダーゲートウェイ",
+            vectorDbTitle = "ローカルベクターDB",
+            motionSensorsTitle = "モーションセンサー & ジェスチャー",
+            encryptedBackupTitle = "暗号化バックアップと復元",
+            testKeyAction = "キーを検証",
+            addKeyAction = "キー追加",
+            autoSwitchLabel = "上限時に自動切替"
         ),
         "ko" to baseEnglish.copy(
             languageCode = "ko",
@@ -279,7 +361,11 @@ object LocalizedStrings {
             send = "전송",
             approvalsTitle = "통합 승인 센터",
             settingsTitle = "설정",
-            languageSetting = "언어 (138개 언어)"
+            languageSetting = "언어 (138개 언어)",
+            aiProvidersByok = "BYOK 멀티 프로바이더 게이트웨이",
+            encryptedBackupTitle = "암호화 백업 및 복원",
+            testKeyAction = "키 테스트",
+            addKeyAction = "키 추가"
         ),
         "pt" to baseEnglish.copy(
             languageCode = "pt",
@@ -292,7 +378,10 @@ object LocalizedStrings {
             addAgent = "Novo Agente",
             send = "Enviar",
             settingsTitle = "Configurações",
-            languageSetting = "Idioma (138 Idiomas)"
+            languageSetting = "Idioma (138 Idiomas)",
+            encryptedBackupTitle = "Backup Criptografado",
+            testKeyAction = "Testar Chave",
+            addKeyAction = "Adicionar Chave"
         ),
         "ru" to baseEnglish.copy(
             languageCode = "ru",
@@ -305,7 +394,10 @@ object LocalizedStrings {
             addAgent = "Агент +",
             send = "Отправить",
             settingsTitle = "Настройки",
-            languageSetting = "Язык (138 языков)"
+            languageSetting = "Язык (138 языков)",
+            encryptedBackupTitle = "Зашифрованный бэкап",
+            testKeyAction = "Проверить",
+            addKeyAction = "Добавить ключ"
         ),
         "mr" to baseEnglish.copy(
             languageCode = "mr",
@@ -318,7 +410,10 @@ object LocalizedStrings {
             addAgent = "एजंट जोडा",
             send = "पाठवा",
             settingsTitle = "सेटिंग्ज",
-            languageSetting = "भाषा (138 भाषा)"
+            languageSetting = "भाषा (138 भाषा)",
+            encryptedBackupTitle = "एनक्रिप्टेड बॅकअप आणि रिस्टोर",
+            testKeyAction = "की तपासा",
+            addKeyAction = "की जोडा"
         ),
         "bn" to baseEnglish.copy(
             languageCode = "bn",
@@ -331,7 +426,10 @@ object LocalizedStrings {
             addAgent = "এজেন্ট যোগ",
             send = "পাঠান",
             settingsTitle = "সেটিংস",
-            languageSetting = "ভাষা (138 ভাষা)"
+            languageSetting = "ভাষা (138 ভাষা)",
+            encryptedBackupTitle = "এনক্রিপ্টেড ব্যাকআপ",
+            testKeyAction = "কী পরীক্ষা",
+            addKeyAction = "কী যোগ করুন"
         ),
         "ta" to baseEnglish.copy(
             languageCode = "ta",
@@ -344,7 +442,10 @@ object LocalizedStrings {
             addAgent = "ஏஜென்ட் +",
             send = "அனுப்பு",
             settingsTitle = "அமைப்புகள்",
-            languageSetting = "மொழி (138 மொழிகள்)"
+            languageSetting = "மொழி (138 மொழிகள்)",
+            encryptedBackupTitle = "மறைகுறியாக்கப்பட்ட காப்பு",
+            testKeyAction = "விசையை சோதி",
+            addKeyAction = "விசை சேர்"
         ),
         "te" to baseEnglish.copy(
             languageCode = "te",
@@ -357,7 +458,10 @@ object LocalizedStrings {
             addAgent = "ఏజెంట్ +",
             send = "పంపండి",
             settingsTitle = "సెట్టింగ్స్",
-            languageSetting = "భాష (138 భాషలు)"
+            languageSetting = "భాష (138 భాషలు)",
+            encryptedBackupTitle = "ఎన్‌క్రిప్ట్ చేసిన బ్యాకప్",
+            testKeyAction = "కీ పరీక్షించు",
+            addKeyAction = "కీ జోడించు"
         ),
         "ur" to baseEnglish.copy(
             languageCode = "ur",
@@ -370,7 +474,96 @@ object LocalizedStrings {
             addAgent = "ایجنٹ شامل کریں",
             send = "بھیجیں",
             settingsTitle = "ترتیبات",
-            languageSetting = "زبان (138 زبانیں)"
+            languageSetting = "زبان (138 زبانیں)",
+            encryptedBackupTitle = "انکرپٹڈ بیک اپ اور بحالی",
+            testKeyAction = "کلید ٹیسٹ کریں",
+            addKeyAction = "کلید شامل کریں"
+        ),
+        "fa" to baseEnglish.copy(
+            languageCode = "fa",
+            languageNativeName = "فارسی",
+            tabGraph = "نمودار",
+            tabChats = "گفتگوها",
+            tabApprovals = "مجوزها",
+            tabMonitor = "پایش 3D",
+            tabSettings = "تنظیمات",
+            send = "ارسال",
+            settingsTitle = "تنظیمات",
+            languageSetting = "زبان (138 زبان)",
+            encryptedBackupTitle = "پشتیبان رمزنگاری‌شده"
+        ),
+        "he" to baseEnglish.copy(
+            languageCode = "he",
+            languageNativeName = "עברית",
+            tabGraph = "גרף",
+            tabChats = "צ'אטים",
+            tabApprovals = "אישורים",
+            tabMonitor = "ניטור 3D",
+            tabSettings = "הגדרות",
+            send = "שלח",
+            settingsTitle = "הגדרות",
+            languageSetting = "שפה (138 שפות)",
+            encryptedBackupTitle = "גיבוי מוצפן ושחזור"
+        ),
+        "pa" to baseEnglish.copy(
+            languageCode = "pa",
+            languageNativeName = "ਪੰਜਾਬੀ",
+            tabGraph = "ਗ੍ਰਾਫ਼",
+            tabChats = "ਚੈਟਸ",
+            tabApprovals = "ਮਨਜ਼ੂਰੀ",
+            tabMonitor = "3D ਲਾਈਵ",
+            tabSettings = "ਸੈਟਿੰਗਾਂ",
+            send = "ਭੇਜੋ",
+            settingsTitle = "ਸੈਟਿੰਗਾਂ",
+            languageSetting = "ਭਾਸ਼ਾ (138 ਭਾਸ਼ਾਵਾਂ)"
+        ),
+        "kn" to baseEnglish.copy(
+            languageCode = "kn",
+            languageNativeName = "ಕನ್ನಡ",
+            tabGraph = "ಗ್ರಾಫ್",
+            tabChats = "ಚಾಟ್‌ಗಳು",
+            tabApprovals = "ಅನುಮತಿ",
+            tabMonitor = "3D ಲೈವ್",
+            tabSettings = "ಸೆಟ್ಟಿಂಗ್‌ಗಳು",
+            send = "ಕಳುಹಿಸಿ",
+            settingsTitle = "ಸೆಟ್ಟಿಂಗ್‌ಗಳು",
+            languageSetting = "ಭಾಷೆ (138 ಭಾಷೆಗಳು)"
+        ),
+        "ml" to baseEnglish.copy(
+            languageCode = "ml",
+            languageNativeName = "മലയാളം",
+            tabGraph = "ഗ്രാഫ്",
+            tabChats = "ചാറ്റുകൾ",
+            tabApprovals = "അനുമതി",
+            tabMonitor = "3D ലൈവ്",
+            tabSettings = "ക്രമീകരണങ്ങൾ",
+            send = "അയയ്ക്കുക",
+            settingsTitle = "ക്രമീകരണങ്ങൾ",
+            languageSetting = "ഭാഷ (138 ഭാഷകൾ)"
+        ),
+        "vi" to baseEnglish.copy(
+            languageCode = "vi",
+            languageNativeName = "Tiếng Việt",
+            tabGraph = "Đồ thị",
+            tabChats = "Trò chuyện",
+            tabApprovals = "Quyền",
+            tabMonitor = "3D Trực tiếp",
+            tabSettings = "Cài đặt",
+            send = "Gửi",
+            settingsTitle = "Cài đặt",
+            languageSetting = "Ngôn ngữ (138 ngôn ngữ)"
+        ),
+        "th" to baseEnglish.copy(
+            languageCode = "th",
+            languageNativeName = "ไทย",
+            tabGraph = "กราฟ",
+            tabChats = "แชท",
+            tabApprovals = "สิทธิ์",
+            tabMonitor = "3D สด",
+            tabSettings = "ตั้งค่า",
+            send = "ส่ง",
+            settingsTitle = "ตั้งค่า",
+            languageSetting = "ภาษา (138 ภาษา)"
         ),
         "tr" to baseEnglish.copy(
             languageCode = "tr",

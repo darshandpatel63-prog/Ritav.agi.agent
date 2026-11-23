@@ -1,6 +1,7 @@
 package ai.ritav.agiagent.ui.theme
 
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
@@ -19,26 +20,30 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ai.ritav.agiagent.R
 
-// Obsidian Spatial Atelier Palette (Pro-Max Dark)
-val ObsidianCanvas = Color(0xFF050912)
-val ObsidianSurface = Color(0xFF0C1424)
-val ObsidianCard = Color(0xFF121D32)
-val ObsidianOutline = Color(0xFF233654)
-val ElectricCyan = Color(0xFF00F0D4)
-val SolarAmber = Color(0xFFFFBC4B)
-val BiolumCoral = Color(0xFFFF5A8A)
-val VerifiedMint = Color(0xFF2EF2A8)
-val IndigoAura = Color(0xFF5B7CFF)
-val IceInk = Color(0xFFF0F6FF)
-val SlateMuted = Color(0xFF8EA5C6)
+// Obsidian Spatial Atelier Palette (Pro-Max Dark — Neon Glow + Crisp Readability)
+val ObsidianCanvas = Color(0xFF060B16)
+val ObsidianSurface = Color(0xFF0E1729)
+val ObsidianCard = Color(0xFF15223B)
+val ObsidianOutline = Color(0xFF2A4166)
+val ElectricCyan = Color(0xFF18F7DE)
+val SolarAmber = Color(0xFFFFC457)
+val BiolumCoral = Color(0xFFFF6699)
+val VerifiedMint = Color(0xFF34F5B2)
+val IndigoAura = Color(0xFF7D97FF)
+val IceInk = Color(0xFFF3F8FF)
+val SlateMuted = Color(0xFFB3C5E0)
 
-// Architectural Ivory Light Palette (Pro-Max Light)
-val IvoryCanvas = Color(0xFFF1F5FB)
+// Architectural Ivory Light Palette (Pro-Max Light — High-Contrast Jewel-Neon + Crisp Ink)
+val IvoryCanvas = Color(0xFFF4F7FC)
 val IvorySurface = Color(0xFFFFFFFF)
-val IvoryCard = Color(0xFFE7EEF9)
-val DeepCyan = Color(0xFF008575)
-val DeepAmber = Color(0xFFC06E00)
-val DeepInk = Color(0xFF0A1424)
+val IvoryCard = Color(0xFFEAF1FB)
+val DeepCyan = Color(0xFF00796B)
+val DeepMint = Color(0xFF047857)
+val DeepAmber = Color(0xFFB45309)
+val DeepCoral = Color(0xFFBE123C)
+val DeepIndigo = Color(0xFF3730A3)
+val DeepInk = Color(0xFF0B1426)
+val LightSlateMuted = Color(0xFF3E5270)
 
 @Immutable
 data class RitavGlassTokens(
@@ -54,56 +59,91 @@ data class RitavGlassTokens(
     val dockFill: Color,
     val dockBorder: Color,
     val dockActivePill: Color,
-    val gridMicroDot: Color
+    val gridMicroDot: Color,
+    // Adaptive High-Contrast Neon Accents (always readable in BOTH Dark & Light Mode)
+    val neonCyan: Color,
+    val neonMint: Color,
+    val neonAmber: Color,
+    val neonCoral: Color,
+    val neonIndigo: Color
 )
 
 private val DarkGlassTokens = RitavGlassTokens(
     isDark = true,
     canvasDeep = ObsidianCanvas,
-    auroraCyan = Color(0xFF00E5CC).copy(alpha = 0.14f),
-    auroraAmber = Color(0xFFFFB547).copy(alpha = 0.09f),
-    auroraIndigo = Color(0xFF4F6BFF).copy(alpha = 0.12f),
-    glassTop = Color(0xFF182742).copy(alpha = 0.78f),
-    glassBottom = Color(0xFF0B1323).copy(alpha = 0.88f),
-    specularRimStart = Color(0xFF8CFBF0).copy(alpha = 0.34f),
-    specularRimEnd = Color(0xFF1F3352).copy(alpha = 0.28f),
-    dockFill = Color(0xFF0D1729).copy(alpha = 0.92f),
-    dockBorder = Color(0xFF3A5882).copy(alpha = 0.45f),
-    dockActivePill = Color(0xFF00F0D4).copy(alpha = 0.18f),
-    gridMicroDot = Color(0xFF47648E).copy(alpha = 0.22f)
+    auroraCyan = Color(0xFF00F0D4).copy(alpha = 0.16f),
+    auroraAmber = Color(0xFFFFBC4B).copy(alpha = 0.10f),
+    auroraIndigo = Color(0xFF6B85FF).copy(alpha = 0.14f),
+    glassTop = Color(0xFF182744).copy(alpha = 0.84f),
+    glassBottom = Color(0xFF0D1629).copy(alpha = 0.92f),
+    specularRimStart = Color(0xFF5CFCE8).copy(alpha = 0.42f),
+    specularRimEnd = Color(0xFF28426B).copy(alpha = 0.36f),
+    dockFill = Color(0xFF0E192E).copy(alpha = 0.94f),
+    dockBorder = Color(0xFF3E6294).copy(alpha = 0.55f),
+    dockActivePill = Color(0xFF18F7DE).copy(alpha = 0.20f),
+    gridMicroDot = Color(0xFF4F70A0).copy(alpha = 0.24f),
+    neonCyan = ElectricCyan,
+    neonMint = VerifiedMint,
+    neonAmber = SolarAmber,
+    neonCoral = BiolumCoral,
+    neonIndigo = IndigoAura
 )
 
 private val LightGlassTokens = RitavGlassTokens(
     isDark = false,
     canvasDeep = IvoryCanvas,
-    auroraCyan = Color(0xFF00C7B1).copy(alpha = 0.11f),
-    auroraAmber = Color(0xFFFFB547).copy(alpha = 0.09f),
-    auroraIndigo = Color(0xFF4F6BFF).copy(alpha = 0.08f),
-    glassTop = Color(0xFFFFFFFF).copy(alpha = 0.92f),
-    glassBottom = Color(0xFFEAF1FC).copy(alpha = 0.88f),
-    specularRimStart = Color(0xFFFFFFFF).copy(alpha = 0.95f),
-    specularRimEnd = Color(0xFFAEBED8).copy(alpha = 0.55f),
-    dockFill = Color(0xFFFFFFFF).copy(alpha = 0.94f),
-    dockBorder = Color(0xFFBACBE4).copy(alpha = 0.70f),
-    dockActivePill = Color(0xFF008575).copy(alpha = 0.14f),
-    gridMicroDot = Color(0xFF8FA5C4).copy(alpha = 0.22f)
+    auroraCyan = Color(0xFF00BFA5).copy(alpha = 0.12f),
+    auroraAmber = Color(0xFFFFA726).copy(alpha = 0.10f),
+    auroraIndigo = Color(0xFF5C6BC0).copy(alpha = 0.10f),
+    glassTop = Color(0xFFFFFFFF).copy(alpha = 0.96f),
+    glassBottom = Color(0xFFEDF3FC).copy(alpha = 0.94f),
+    specularRimStart = Color(0xFF00796B).copy(alpha = 0.28f),
+    specularRimEnd = Color(0xFF9FB4D4).copy(alpha = 0.55f),
+    dockFill = Color(0xFFFFFFFF).copy(alpha = 0.96f),
+    dockBorder = Color(0xFF9FB5D6).copy(alpha = 0.78f),
+    dockActivePill = Color(0xFF00796B).copy(alpha = 0.14f),
+    gridMicroDot = Color(0xFF8AA2C4).copy(alpha = 0.24f),
+    neonCyan = DeepCyan,
+    neonMint = DeepMint,
+    neonAmber = DeepAmber,
+    neonCoral = DeepCoral,
+    neonIndigo = DeepIndigo
 )
 
 val LocalRitavGlass = staticCompositionLocalOf { DarkGlassTokens }
 
+/**
+ * Automatically maps bright Dark-Mode neon accents to readable high-contrast jewel-neon tones
+ * in Light Mode so green/cyan/amber labels never wash out on white backgrounds.
+ */
+fun Color.adaptiveForTheme(isDark: Boolean): Color {
+    if (isDark) return this
+    return when (this) {
+        ElectricCyan -> DeepCyan
+        VerifiedMint -> DeepMint
+        SolarAmber -> DeepAmber
+        BiolumCoral -> DeepCoral
+        IndigoAura -> DeepIndigo
+        else -> this
+    }
+}
+
+@Composable
+fun Color.readableAccent(): Color = adaptiveForTheme(LocalRitavGlass.current.isDark)
+
 private val RitavDarkColorScheme = darkColorScheme(
     primary = ElectricCyan,
     onPrimary = Color(0xFF03211E),
-    primaryContainer = Color(0xFF0A3C3A),
-    onPrimaryContainer = Color(0xFF9EFFF4),
+    primaryContainer = Color(0xFF0C4642),
+    onPrimaryContainer = Color(0xFFB4FFF6),
     secondary = SolarAmber,
     onSecondary = Color(0xFF281700),
-    secondaryContainer = Color(0xFF3E2908),
-    onSecondaryContainer = Color(0xFFFFE1B0),
+    secondaryContainer = Color(0xFF472F0A),
+    onSecondaryContainer = Color(0xFFFFE5BA),
     tertiary = BiolumCoral,
     onTertiary = Color(0xFF2E0413),
-    tertiaryContainer = Color(0xFF481024),
-    onTertiaryContainer = Color(0xFFFFC4D6),
+    tertiaryContainer = Color(0xFF521329),
+    onTertiaryContainer = Color(0xFFFFD0DF),
     background = ObsidianCanvas,
     onBackground = IceInk,
     surface = ObsidianSurface,
@@ -111,7 +151,7 @@ private val RitavDarkColorScheme = darkColorScheme(
     surfaceVariant = ObsidianCard,
     onSurfaceVariant = SlateMuted,
     outline = ObsidianOutline,
-    outlineVariant = Color(0xFF1A2942),
+    outlineVariant = Color(0xFF223554),
     error = BiolumCoral,
     onError = Color(0xFF2E0413)
 )
@@ -119,25 +159,25 @@ private val RitavDarkColorScheme = darkColorScheme(
 private val RitavLightColorScheme = lightColorScheme(
     primary = DeepCyan,
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFC5F7EF),
-    onPrimaryContainer = Color(0xFF003731),
+    primaryContainer = Color(0xFFC2F3EC),
+    onPrimaryContainer = Color(0xFF003630),
     secondary = DeepAmber,
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFFFE4BA),
-    onSecondaryContainer = Color(0xFF351D00),
-    tertiary = Color(0xFFC42758),
+    secondaryContainer = Color(0xFFFFE2B5),
+    onSecondaryContainer = Color(0xFF381E00),
+    tertiary = DeepCoral,
     onTertiary = Color.White,
-    tertiaryContainer = Color(0xFFFFD8E4),
-    onTertiaryContainer = Color(0xFF3E0018),
+    tertiaryContainer = Color(0xFFFFD7E2),
+    onTertiaryContainer = Color(0xFF400018),
     background = IvoryCanvas,
     onBackground = DeepInk,
     surface = IvorySurface,
     onSurface = DeepInk,
     surfaceVariant = IvoryCard,
-    onSurfaceVariant = Color(0xFF43556F),
-    outline = Color(0xFFB8C7DF),
-    outlineVariant = Color(0xFFD5E0EF),
-    error = Color(0xFFBA1A3A),
+    onSurfaceVariant = LightSlateMuted,
+    outline = Color(0xFFA8BCD9),
+    outlineVariant = Color(0xFFCEDAEF),
+    error = DeepCoral,
     onError = Color.White
 )
 
@@ -246,12 +286,19 @@ fun RitavTheme(
     content: @Composable () -> Unit
 ) {
     val glass = if (darkTheme) DarkGlassTokens else LightGlassTokens
+    val colors = if (darkTheme) RitavDarkColorScheme else RitavLightColorScheme
     CompositionLocalProvider(LocalRitavGlass provides glass) {
         MaterialTheme(
-            colorScheme = if (darkTheme) RitavDarkColorScheme else RitavLightColorScheme,
+            colorScheme = colors,
             typography = RitavTypography,
-            shapes = RitavShapes,
-            content = content
-        )
+            shapes = RitavShapes
+        ) {
+            // CRITICAL: Provide LocalContentColor so Text inside non-Surface containers
+            // (Boxes, Columns, SpatialGlassCards) always has crisp contrast in Dark & Light modes!
+            CompositionLocalProvider(
+                LocalContentColor provides colors.onBackground,
+                content = content
+            )
+        }
     }
 }

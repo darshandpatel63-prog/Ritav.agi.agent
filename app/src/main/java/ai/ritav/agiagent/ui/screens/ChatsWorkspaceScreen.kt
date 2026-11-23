@@ -67,12 +67,12 @@ import ai.ritav.agiagent.ui.chat.ProMaxChatBubble
 import ai.ritav.agiagent.ui.chat.StreamingAgentBubble
 import ai.ritav.agiagent.ui.chat.TaskPipelineDialog
 import ai.ritav.agiagent.ui.components.AgentSpiritAvatar
+import ai.ritav.agiagent.ui.components.CuteProcessingAvatar
 import ai.ritav.agiagent.ui.components.LiveStatusBeacon
-import ai.ritav.agiagent.ui.theme.BiolumCoral
-import ai.ritav.agiagent.ui.theme.ElectricCyan
+import ai.ritav.agiagent.ui.components.processingStatusColor
 import ai.ritav.agiagent.ui.theme.LocalRitavGlass
-import ai.ritav.agiagent.ui.theme.SolarAmber
-import ai.ritav.agiagent.ui.theme.VerifiedMint
+import ai.ritav.agiagent.viewmodel.AgentAvatarStatusViewModel
+import ai.ritav.agiagent.viewmodel.AgentProcessingStatus
 import ai.ritav.agiagent.viewmodel.RitavUiState
 import ai.ritav.agiagent.viewmodel.RitavViewModel
 
@@ -148,7 +148,7 @@ fun ChatsWorkspaceScreen(
                     AssistChip(
                         onClick = { showCreateGroup = true },
                         label = { Text("+ Group", style = MaterialTheme.typography.labelMedium) },
-                        leadingIcon = { Icon(Icons.Default.Groups, null, modifier = Modifier.size(16.dp), tint = SolarAmber) },
+                        leadingIcon = { Icon(Icons.Default.Groups, null, modifier = Modifier.size(16.dp), tint = glass.neonAmber) },
                         modifier = Modifier.testTag("create_group_chip")
                     )
 
@@ -170,8 +170,8 @@ fun ChatsWorkspaceScreen(
                                 .clip(RoundedCornerShape(14.dp))
                                 .clickable { viewModel.openChatThread(ag.id, isGroup = false) }
                                 .testTag("chat_tab_${ag.id}"),
-                            color = if (selected) ElectricCyan.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
-                            border = BorderStroke(1.dp, if (selected) ElectricCyan else MaterialTheme.colorScheme.outline)
+                            color = if (selected) glass.neonCyan.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(1.dp, if (selected) glass.neonCyan else MaterialTheme.colorScheme.outline)
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -194,7 +194,22 @@ fun ChatsWorkspaceScreen(
                     }
                 }
 
-                // Active Thread Header + Quick Studio Chips
+                // Active Thread Header + Live Cute Processing Avatar (Idle / Thinking / Executing)
+                val activeProcessingStatus = remember(activeAgent?.status, isStreamingHere, uiState.streamingStageLabel) {
+                    if (isStreamingHere) {
+                        val lower = uiState.streamingStageLabel.lowercase()
+                        if ("recall" in lower || "vector" in lower || "think" in lower || "plan" in lower) {
+                            AgentProcessingStatus.THINKING
+                        } else {
+                            AgentProcessingStatus.EXECUTING
+                        }
+                    } else if (activeAgent != null) {
+                        AgentAvatarStatusViewModel.fromAgentStatus(activeAgent.status)
+                    } else {
+                        AgentProcessingStatus.IDLE
+                    }
+                }
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -202,13 +217,37 @@ fun ChatsWorkspaceScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = activeGroup?.name ?: (activeAgent?.let { "${it.name} • ${it.role}" } ?: "Select Thread"),
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                    if (activeAgent != null) {
+                        CuteProcessingAvatar(
+                            species = activeAgent.species,
+                            processingStatus = activeProcessingStatus,
+                            size = 40.dp,
+                            reducedMotion = uiState.settings.reducedMotion,
+                            enableSwipeGestures = false,
+                            modifier = Modifier.testTag("chat_header_processing_avatar")
                         )
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = activeGroup?.name ?: (activeAgent?.let { "${it.name} • ${it.role}" } ?: "Select Thread"),
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (activeAgent != null) {
+                                LiveStatusBeacon(
+                                    label = activeProcessingStatus.label.uppercase(),
+                                    tint = processingStatusColor(activeProcessingStatus),
+                                    reducedMotion = uiState.settings.reducedMotion
+                                )
+                            }
+                        }
                         Text(
                             text = if (activeGroup != null) {
                                 "War-Room • ${activeGroup.canPostAgentIds.size} Post / ${activeGroup.memberAgentIds.size} Members"
@@ -216,13 +255,13 @@ fun ChatsWorkspaceScreen(
                                 activeAgent?.modelLabel ?: "On-Device Local Runtime"
                             },
                             style = MaterialTheme.typography.labelSmall,
-                            color = ElectricCyan,
+                            color = glass.neonCyan,
                             maxLines = 1
                         )
                     }
                     if (activeAgent != null) {
                         IconButton(onClick = { showAgentInspector = true }, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Default.Info, contentDescription = "Agent Mind Inspector", tint = SolarAmber)
+                            Icon(Icons.Default.Info, contentDescription = "Agent Mind Inspector", tint = glass.neonAmber)
                         }
                     }
                 }
@@ -239,20 +278,20 @@ fun ChatsWorkspaceScreen(
                     AssistChip(
                         onClick = { showTaskPipeline = true },
                         label = { Text("Tasks (${projectTasks.size})", style = MaterialTheme.typography.labelSmall) },
-                        leadingIcon = { Icon(Icons.Default.FastForward, null, tint = ElectricCyan, modifier = Modifier.size(15.dp)) },
+                        leadingIcon = { Icon(Icons.Default.FastForward, null, tint = glass.neonCyan, modifier = Modifier.size(15.dp)) },
                         modifier = Modifier.testTag("chat_open_tasks_chip")
                     )
                     AssistChip(
                         onClick = { showVectorStudio = true },
                         label = { Text("VecDB (${uiState.vectorStats.totalVectors})", style = MaterialTheme.typography.labelSmall) },
-                        leadingIcon = { Icon(Icons.Default.Memory, null, tint = VerifiedMint, modifier = Modifier.size(15.dp)) },
+                        leadingIcon = { Icon(Icons.Default.Memory, null, tint = glass.neonMint, modifier = Modifier.size(15.dp)) },
                         modifier = Modifier.testTag("chat_open_vector_studio_chip")
                     )
                     if (activeGroup != null) {
                         AssistChip(
                             onClick = { showWarRoomPermissions = true },
                             label = { Text("War-Room Matrix", style = MaterialTheme.typography.labelSmall) },
-                            leadingIcon = { Icon(Icons.Default.AdminPanelSettings, null, tint = SolarAmber, modifier = Modifier.size(15.dp)) },
+                            leadingIcon = { Icon(Icons.Default.AdminPanelSettings, null, tint = glass.neonAmber, modifier = Modifier.size(15.dp)) },
                             modifier = Modifier.testTag("open_war_room_matrix_chip")
                         )
                     }
@@ -272,7 +311,7 @@ fun ChatsWorkspaceScreen(
         if (highlightTask != null) {
             val isWaiting = highlightTask.state == TaskLifecycleState.WAITING_PERMISSION ||
                 highlightTask.state == TaskLifecycleState.WAITING_DEPENDENCY
-            val stripAccent = if (isWaiting) SolarAmber else ElectricCyan
+            val stripAccent = if (isWaiting) glass.neonAmber else glass.neonCyan
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = stripAccent.copy(alpha = 0.10f),
@@ -321,13 +360,13 @@ fun ChatsWorkspaceScreen(
             ) {
                 LiveStatusBeacon(
                     label = "LOCAL ENGINE • ₹0/$0 CLOUD",
-                    tint = VerifiedMint,
+                    tint = glass.neonMint,
                     reducedMotion = uiState.settings.reducedMotion
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Security, null, tint = VerifiedMint, modifier = Modifier.size(14.dp))
+                    Icon(Icons.Default.Security, null, tint = glass.neonMint, modifier = Modifier.size(14.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("OTP & Card Firewall Active", style = MaterialTheme.typography.labelSmall, color = VerifiedMint)
+                    Text("OTP & Card Firewall Active", style = MaterialTheme.typography.labelSmall, color = glass.neonMint)
                 }
             }
         }
@@ -389,7 +428,7 @@ fun ChatsWorkspaceScreen(
                             Text(
                                 text = if (canPost) mentionTag else "$mentionTag (RO)",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (canPost) SolarAmber else MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (canPost) glass.neonAmber else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         },
                         modifier = Modifier.testTag("mention_chip_${ag.id}")
@@ -596,6 +635,7 @@ private fun MidChatModelSwitchDialog(
     onSelect: (ProviderType, String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val glass = LocalRitavGlass.current
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Mid-Chat Model Switch (BYOK §6)") },
@@ -616,6 +656,7 @@ private fun MidChatModelSwitchDialog(
                 }
                 val options = listOf(
                     ProviderType.ON_DEVICE_LOCAL to "On-Device Ritav Core (CPU/GPU/NPU • Offline)",
+                    ProviderType.GEMINI to "★ BYOK Google Gemini API (gemini-2.5-flash)",
                     ProviderType.LOCAL_SERVER to "Local Ollama / llama.cpp (127.0.0.1)",
                     ProviderType.OPENAI_COMPAT to "BYOK OpenAI-Compatible ($byokKeyCount keys in Vault)",
                     ProviderType.ANTHROPIC to "BYOK Anthropic Claude",
@@ -627,12 +668,12 @@ private fun MidChatModelSwitchDialog(
                     Surface(
                         modifier = Modifier.fillMaxWidth().clickable(enabled = !blocked) { onSelect(provider, label) },
                         shape = RoundedCornerShape(12.dp),
-                        color = if (agent.providerType == provider) ElectricCyan.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant
+                        color = if (agent.providerType == provider) glass.neonCyan.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant
                     ) {
                         Column(modifier = Modifier.padding(10.dp)) {
                             Text(label, style = MaterialTheme.typography.labelLarge, color = if (blocked) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
                             if (blocked) {
-                                Text("Blocked by LOCAL-ONLY project isolation", style = MaterialTheme.typography.labelSmall, color = BiolumCoral)
+                                Text("Blocked by LOCAL-ONLY project isolation", style = MaterialTheme.typography.labelSmall, color = glass.neonCoral)
                             }
                         }
                     }
@@ -653,6 +694,7 @@ private fun AgentMindInspectorDialog(
     onSetSleepTimer: (Int) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val glass = LocalRitavGlass.current
     var editedInstructions by remember(agent.id) { mutableStateOf(agent.personalInstructions) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -666,7 +708,7 @@ private fun AgentMindInspectorDialog(
                     AgentSpiritAvatar(species = agent.species, status = agent.status, size = 54.dp, enableSwipeGestures = true)
                     Spacer(modifier = Modifier.width(10.dp))
                     Column {
-                        Text(agent.role, style = MaterialTheme.typography.titleSmall, color = ElectricCyan)
+                        Text(agent.role, style = MaterialTheme.typography.titleSmall, color = glass.neonCyan)
                         Text("Status: ${agent.status.label}", style = MaterialTheme.typography.bodySmall)
                         Text("Scope: ${agent.memoryScope}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -708,7 +750,7 @@ private fun AgentMindInspectorDialog(
                 memories.forEach { m ->
                     Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
                         Row(modifier = Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Memory, null, tint = VerifiedMint, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Default.Memory, null, tint = glass.neonMint, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Column {
                                 Text("${m.title} (${m.memoryClass.label})", style = MaterialTheme.typography.labelMedium)

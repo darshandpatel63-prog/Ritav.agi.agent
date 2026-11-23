@@ -95,12 +95,20 @@ pub fn validate_endpoint_url(url: &str, marked_local_server: bool) -> FirewallDe
     let host_port = without_scheme.split('/').next().unwrap_or("");
     let host = host_port.split(':').next().unwrap_or("");
 
+    let is_rfc1918_172 = host
+        .strip_prefix("172.")
+        .and_then(|rest| rest.split('.').next())
+        .and_then(|octet| octet.parse::<u8>().ok())
+        .map(|o| (16..=31).contains(&o))
+        .unwrap_or(false);
+
     let is_private = host == "localhost"
         || host == "127.0.0.1"
+        || host == "0.0.0.0"
         || host.starts_with("10.")
         || host.starts_with("192.168.")
         || host.starts_with("169.254.")
-        || host.starts_with("172.16.");
+        || is_rfc1918_172;
 
     if is_private && !marked_local_server {
         return FirewallDecision {

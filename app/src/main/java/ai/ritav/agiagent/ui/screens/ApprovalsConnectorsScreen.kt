@@ -49,9 +49,7 @@ import ai.ritav.agiagent.ui.governance.ConnectorMatrixCard
 import ai.ritav.agiagent.ui.governance.GovernanceStudioDialog
 import ai.ritav.agiagent.ui.governance.ProMaxApprovalCard
 import ai.ritav.agiagent.ui.governance.RealAndroidAppRow
-import ai.ritav.agiagent.ui.theme.ElectricCyan
-import ai.ritav.agiagent.ui.theme.SolarAmber
-import ai.ritav.agiagent.ui.theme.VerifiedMint
+import ai.ritav.agiagent.ui.theme.LocalRitavGlass
 import ai.ritav.agiagent.viewmodel.RitavUiState
 import ai.ritav.agiagent.viewmodel.RitavViewModel
 
@@ -61,6 +59,7 @@ fun ApprovalsConnectorsScreen(
     viewModel: RitavViewModel
 ) {
     val strings = LocalAppStrings.current
+    val glass = LocalRitavGlass.current
     var appQuery by remember { mutableStateOf("") }
     var approvalFilter by remember { mutableStateOf("ALL") } // ALL, PENDING, RESOLVED
     var showGovernanceStudio by remember { mutableStateOf(false) }
@@ -105,7 +104,7 @@ fun ApprovalsConnectorsScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 SpatialGlassCard(
-                    accentColor = SolarAmber,
+                    accentColor = glass.neonAmber,
                     onClick = {
                         governanceInitialTab = 0
                         showGovernanceStudio = true
@@ -113,7 +112,7 @@ fun ApprovalsConnectorsScreen(
                     modifier = Modifier.weight(1f).testTag("open_multi_ceo_card")
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Gavel, null, tint = SolarAmber, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Default.Gavel, null, tint = glass.neonAmber, modifier = Modifier.size(20.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Multi-CEO", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     }
@@ -124,7 +123,7 @@ fun ApprovalsConnectorsScreen(
                     )
                 }
                 SpatialGlassCard(
-                    accentColor = ElectricCyan,
+                    accentColor = glass.neonCyan,
                     onClick = {
                         governanceInitialTab = 1
                         showGovernanceStudio = true
@@ -132,7 +131,7 @@ fun ApprovalsConnectorsScreen(
                     modifier = Modifier.weight(1f).testTag("open_agent_factory_card")
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.AutoAwesome, null, tint = ElectricCyan, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Default.AutoAwesome, null, tint = glass.neonCyan, modifier = Modifier.size(20.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Factory v2", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     }
@@ -151,11 +150,11 @@ fun ApprovalsConnectorsScreen(
                 icon = Icons.Default.GppGood,
                 title = strings.approvalsTitle,
                 subtitle = "Risk meters, selectable 12-capability scopes & all 5 Blueprint §22 choices.",
-                tint = SolarAmber,
+                tint = glass.neonAmber,
                 trailing = {
                     LiveStatusBeacon(
                         label = "${uiState.pendingApprovalCount} PENDING",
-                        tint = if (uiState.pendingApprovalCount > 0) SolarAmber else VerifiedMint,
+                        tint = if (uiState.pendingApprovalCount > 0) glass.neonAmber else glass.neonMint,
                         reducedMotion = uiState.settings.reducedMotion
                     )
                 }
@@ -178,9 +177,9 @@ fun ApprovalsConnectorsScreen(
 
         if (filteredApprovals.isEmpty()) {
             item {
-                SpatialGlassCard(accentColor = VerifiedMint, modifier = Modifier.fillMaxWidth()) {
+                SpatialGlassCard(accentColor = glass.neonMint, modifier = Modifier.fillMaxWidth()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.CheckCircle, null, tint = VerifiedMint)
+                        Icon(Icons.Default.CheckCircle, null, tint = glass.neonMint)
                         Spacer(modifier = Modifier.width(10.dp))
                         Text("All Zero-Trust approval boundaries satisfied.", style = MaterialTheme.typography.bodyMedium)
                     }
@@ -203,7 +202,7 @@ fun ApprovalsConnectorsScreen(
                 icon = Icons.Default.Language,
                 title = strings.connectorsTitle,
                 subtitle = "Browser → Website Origin Tree • Toggle all 12 capabilities per origin & run live diagnostics.",
-                tint = ElectricCyan
+                tint = glass.neonCyan
             )
         }
 
@@ -267,7 +266,7 @@ fun ApprovalsConnectorsScreen(
                 icon = Icons.Default.Apps,
                 title = "OS-Permitted App Discovery Pro (§19)",
                 subtitle = "Real Android icons from PackageManager launcher visibility (zero fabricated inventory).",
-                tint = VerifiedMint
+                tint = glass.neonMint
             )
             Spacer(modifier = Modifier.height(8.dp))
             OutlinedTextField(

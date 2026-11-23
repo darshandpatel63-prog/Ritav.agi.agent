@@ -147,7 +147,7 @@ fun ProMaxChatBubble(
             color = if (msg.isUser) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.90f) else glass.glassTop,
             border = BorderStroke(
                 1.dp,
-                if (msg.isUser) ElectricCyan.copy(alpha = 0.45f) else glass.specularRimStart
+                if (msg.isUser) glass.neonCyan.copy(alpha = 0.45f) else glass.specularRimStart
             ),
             modifier = Modifier.weight(1f, fill = false)
         ) {
@@ -159,7 +159,7 @@ fun ProMaxChatBubble(
                     Text(
                         text = "${msg.senderName} • ${msg.senderRole}",
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (msg.isUser) MaterialTheme.colorScheme.onPrimaryContainer else ElectricCyan,
+                        color = if (msg.isUser) MaterialTheme.colorScheme.onPrimaryContainer else glass.neonCyan,
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -176,8 +176,8 @@ fun ProMaxChatBubble(
                     Spacer(modifier = Modifier.height(8.dp))
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = VerifiedMint.copy(alpha = 0.09f),
-                        border = BorderStroke(1.dp, VerifiedMint.copy(alpha = 0.35f)),
+                        color = glass.neonMint.copy(alpha = 0.09f),
+                        border = BorderStroke(1.dp, glass.neonMint.copy(alpha = 0.35f)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable(enabled = onOpenVectorStudio != null) { onOpenVectorStudio?.invoke() }
@@ -187,12 +187,12 @@ fun ProMaxChatBubble(
                             verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Memory, null, tint = VerifiedMint, modifier = Modifier.size(13.dp))
+                                Icon(Icons.Default.Memory, null, tint = glass.neonMint, modifier = Modifier.size(13.dp))
                                 Spacer(modifier = Modifier.width(5.dp))
                                 Text(
                                     text = "Local Room Vector Recall (${msg.citedMemories.size})",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = VerifiedMint,
+                                    color = glass.neonMint,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
@@ -225,7 +225,7 @@ fun ProMaxChatBubble(
                         Text(
                             text = "+ Save Skill",
                             style = MaterialTheme.typography.labelSmall,
-                            color = VerifiedMint,
+                            color = glass.neonMint,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
@@ -250,6 +250,7 @@ fun WrongTaskRerouteCard(
     reducedMotion: Boolean,
     onRerouteTask: ((messageId: String, targetAgentId: String) -> Unit)?
 ) {
+    val glass = LocalRitavGlass.current
     val candidates = remember(availableAgents, msg.senderId) {
         availableAgents.filter { it.category == NodeCategory.AGENT && it.id != msg.senderId }
     }
@@ -260,8 +261,8 @@ fun WrongTaskRerouteCard(
 
     Surface(
         shape = RoundedCornerShape(18.dp),
-        color = BiolumCoral.copy(alpha = 0.11f),
-        border = BorderStroke(1.2.dp, if (msg.reroutedDone) VerifiedMint.copy(alpha = 0.7f) else BiolumCoral.copy(alpha = 0.78f)),
+        color = glass.neonCoral.copy(alpha = 0.11f),
+        border = BorderStroke(1.2.dp, if (msg.reroutedDone) glass.neonMint.copy(alpha = 0.7f) else glass.neonCoral.copy(alpha = 0.78f)),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("wrong_task_reroute_card_${msg.id}")
@@ -283,14 +284,14 @@ fun WrongTaskRerouteCard(
                         Icon(
                             imageVector = if (msg.reroutedDone) Icons.Default.CheckCircle else Icons.Default.Warning,
                             contentDescription = null,
-                            tint = if (msg.reroutedDone) VerifiedMint else BiolumCoral,
+                            tint = if (msg.reroutedDone) glass.neonMint else glass.neonCoral,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(5.dp))
                         Text(
                             text = if (msg.reroutedDone) "Task Safely Rerouted (§14)" else "Wrong-Agent Mismatch Caught (§14)",
                             style = MaterialTheme.typography.labelLarge,
-                            color = if (msg.reroutedDone) VerifiedMint else BiolumCoral,
+                            color = if (msg.reroutedDone) glass.neonMint else glass.neonCoral,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -307,11 +308,11 @@ fun WrongTaskRerouteCard(
                 style = MaterialTheme.typography.bodySmall
             )
 
-            // Preserved Task Payload Box
+            // Preserved Task Payload Box (always dark-surface contrast)
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = ObsidianCanvas.copy(alpha = 0.65f),
-                border = BorderStroke(1.dp, SolarAmber.copy(alpha = 0.45f)),
+                color = ObsidianCanvas.copy(alpha = 0.88f),
+                border = BorderStroke(1.dp, SolarAmber.copy(alpha = 0.50f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
@@ -359,7 +360,10 @@ fun WrongTaskRerouteCard(
                 if (selectedTarget != null && onRerouteTask != null) {
                     Button(
                         onClick = { onRerouteTask(msg.id, selectedTarget.id) },
-                        colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = ObsidianCanvas),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -374,7 +378,7 @@ fun WrongTaskRerouteCard(
                 Text(
                     text = "Transferred cleanly to ${msg.suggestedAgentName ?: "specialist"} without losing context.",
                     style = MaterialTheme.typography.labelMedium,
-                    color = VerifiedMint
+                    color = glass.neonMint
                 )
             }
         }
@@ -419,7 +423,7 @@ fun StreamingAgentBubble(
         Surface(
             shape = RoundedCornerShape(topStart = 6.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 20.dp),
             color = glass.glassTop,
-            border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.65f)),
+            border = BorderStroke(1.dp, glass.neonCyan.copy(alpha = 0.65f)),
             modifier = Modifier.weight(1f)
         ) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -431,19 +435,19 @@ fun StreamingAgentBubble(
                     Text(
                         text = "$agentName • $agentRole",
                         style = MaterialTheme.typography.labelMedium,
-                        color = ElectricCyan,
+                        color = glass.neonCyan,
                         fontWeight = FontWeight.Bold
                     )
                     LiveStatusBeacon(
                         label = "STREAMING",
-                        tint = ElectricCyan,
+                        tint = glass.neonCyan,
                         reducedMotion = reducedMotion
                     )
                 }
                 Text(
                     text = stageLabel.ifBlank { "Thinking locally on-device..." },
                     style = MaterialTheme.typography.labelSmall,
-                    color = SolarAmber
+                    color = glass.neonAmber
                 )
                 if (partialText.isNotBlank()) {
                     Row(verticalAlignment = Alignment.Bottom) {
@@ -457,7 +461,7 @@ fun StreamingAgentBubble(
                                 .padding(start = 3.dp, bottom = 3.dp)
                                 .size(width = 7.dp, height = 14.dp)
                                 .alpha(if (reducedMotion) 1f else cursorAlpha)
-                                .background(ElectricCyan, RoundedCornerShape(2.dp))
+                                .background(glass.neonCyan, RoundedCornerShape(2.dp))
                         )
                     }
                 }
@@ -474,6 +478,7 @@ private fun RichMessageContent(
     content: String,
     textColor: Color
 ) {
+    val glass = LocalRitavGlass.current
     val segments = remember(content) { parseRichSegments(content) }
     val clipboard = LocalClipboardManager.current
 
@@ -483,7 +488,7 @@ private fun RichMessageContent(
                 is RichSegment.CodeBlock -> {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = ObsidianCanvas.copy(alpha = 0.92f),
+                        color = ObsidianCanvas.copy(alpha = 0.94f),
                         border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.35f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -530,11 +535,11 @@ private fun RichMessageContent(
                         Icon(
                             imageVector = if (seg.checked) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
                             contentDescription = null,
-                            tint = if (seg.checked) VerifiedMint else SolarAmber,
+                            tint = if (seg.checked) glass.neonMint else glass.neonAmber,
                             modifier = Modifier.padding(top = 2.dp).size(15.dp)
                         )
                         Text(
-                            text = highlightMentions(seg.text),
+                            text = highlightMentions(seg.text, glass.neonAmber),
                             style = MaterialTheme.typography.bodyMedium,
                             color = textColor
                         )
@@ -542,7 +547,7 @@ private fun RichMessageContent(
                 }
                 is RichSegment.Paragraph -> {
                     Text(
-                        text = highlightMentions(seg.text),
+                        text = highlightMentions(seg.text, glass.neonAmber),
                         style = MaterialTheme.typography.bodyMedium,
                         color = textColor
                     )
@@ -602,14 +607,14 @@ private fun parseRichSegments(raw: String): List<RichSegment> {
     return result
 }
 
-private fun highlightMentions(text: String): AnnotatedString = buildAnnotatedString {
+private fun highlightMentions(text: String, mentionColor: Color): AnnotatedString = buildAnnotatedString {
     val regex = Regex("""@[A-Za-z0-9_\-]+""")
     var lastEnd = 0
     for (m in regex.findAll(text)) {
         if (m.range.first > lastEnd) {
             append(text.substring(lastEnd, m.range.first))
         }
-        withStyle(SpanStyle(color = SolarAmber, fontWeight = FontWeight.Bold)) {
+        withStyle(SpanStyle(color = mentionColor, fontWeight = FontWeight.Bold)) {
             append(m.value)
         }
         lastEnd = m.range.last + 1

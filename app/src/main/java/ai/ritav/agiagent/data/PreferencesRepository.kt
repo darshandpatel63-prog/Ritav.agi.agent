@@ -12,8 +12,20 @@ import kotlinx.coroutines.flow.map
 
 private val Context.ritavPrefsDataStore by preferencesDataStore(name = "ritav_user_prefs")
 
+enum class AppThemeMode(val label: String) {
+    SYSTEM("System"),
+    DARK("Dark"),
+    LIGHT("Light");
+
+    companion object {
+        fun fromName(name: String?): AppThemeMode =
+            entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: SYSTEM
+    }
+}
+
 data class UserSettingsState(
     val languageCode: String = "en",
+    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val darkTheme: Boolean = true,
     val reducedMotion: Boolean = false,
     val governorMode: GovernorMode = GovernorMode.BALANCED,
@@ -28,6 +40,7 @@ data class UserSettingsState(
 class PreferencesRepository(private val context: Context) {
     private object Keys {
         val LANGUAGE = stringPreferencesKey("language_code")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
         val DARK_THEME = booleanPreferencesKey("dark_theme")
         val REDUCED_MOTION = booleanPreferencesKey("reduced_motion")
         val GOVERNOR_MODE = stringPreferencesKey("governor_mode")
@@ -40,9 +53,16 @@ class PreferencesRepository(private val context: Context) {
     }
 
     val settingsFlow: Flow<UserSettingsState> = context.ritavPrefsDataStore.data.map { prefs ->
+        // Default strictly follows user's mobile system theme (SYSTEM) unless explicitly set!
+        val mode = prefs[Keys.THEME_MODE]?.let { AppThemeMode.fromName(it) } ?: AppThemeMode.SYSTEM
         UserSettingsState(
             languageCode = prefs[Keys.LANGUAGE] ?: "en",
-            darkTheme = prefs[Keys.DARK_THEME] ?: true,
+            themeMode = mode,
+            darkTheme = when (mode) {
+                AppThemeMode.DARK -> true
+                AppThemeMode.LIGHT -> false
+                AppThemeMode.SYSTEM -> prefs[Keys.DARK_THEME] ?: true
+            },
             reducedMotion = prefs[Keys.REDUCED_MOTION] ?: false,
             governorMode = prefs[Keys.GOVERNOR_MODE]?.let {
                 runCatching { GovernorMode.valueOf(it) }.getOrNull()
@@ -60,8 +80,16 @@ class PreferencesRepository(private val context: Context) {
         context.ritavPrefsDataStore.edit { it[Keys.LANGUAGE] = code }
     }
 
+    suspend fun setThemeMode(mode: AppThemeMode) {
+        context.ritavPrefsDataStore.edit {
+            it[Keys.THEME_MODE] = mode.name
+            if (mode == AppThemeMode.DARK) it[Keys.DARK_THEME] = true
+            if (mode == AppThemeMode.LIGHT) it[Keys.DARK_THEME] = false
+        }
+    }
+
     suspend fun setDarkTheme(enabled: Boolean) {
-        context.ritavPrefsDataStore.edit { it[Keys.DARK_THEME] = enabled }
+        setThemeMode(if (enabled) AppThemeMode.DARK else AppThemeMode.LIGHT)
     }
 
     suspend fun setReducedMotion(enabled: Boolean) {

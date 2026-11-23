@@ -1181,15 +1181,19 @@ fun BlueprintGraphScreen(
     }
 }
 
-fun statusColor(status: AgentStatus): Color = when (status) {
-    AgentStatus.READY -> ElectricCyan
-    AgentStatus.WORKING -> VerifiedMint
-    AgentStatus.WAITING_PERMISSION -> SolarAmber
-    AgentStatus.WAITING_DEPENDENCY -> Color(0xFFA78BFA)
-    AgentStatus.PAUSED -> Color(0xFF94A3B8)
-    AgentStatus.SLEEPING -> Color(0xFF60A5FA)
-    AgentStatus.RECOVERING -> SolarAmber
-    AgentStatus.COMPLETED -> VerifiedMint
-    AgentStatus.ERROR -> BiolumCoral
-    AgentStatus.OFFLINE -> Color(0xFF64748B)
+@Composable
+fun statusColor(status: AgentStatus): Color {
+    val glass = LocalRitavGlass.current
+    return when (status) {
+        AgentStatus.READY -> glass.neonCyan
+        AgentStatus.WORKING -> glass.neonMint
+        AgentStatus.WAITING_PERMISSION -> glass.neonAmber
+        AgentStatus.WAITING_DEPENDENCY -> glass.neonIndigo
+        AgentStatus.PAUSED -> if (glass.isDark) Color(0xFF94A3B8) else Color(0xFF475569)
+        AgentStatus.SLEEPING -> if (glass.isDark) Color(0xFF60A5FA) else Color(0xFF1D4ED8)
+        AgentStatus.RECOVERING -> glass.neonAmber
+        AgentStatus.COMPLETED -> glass.neonMint
+        AgentStatus.ERROR -> glass.neonCoral
+        AgentStatus.OFFLINE -> if (glass.isDark) Color(0xFF64748B) else Color(0xFF475569)
+    }
 }

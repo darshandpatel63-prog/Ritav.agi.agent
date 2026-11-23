@@ -71,11 +71,8 @@ import ai.ritav.agiagent.domain.WebsiteCapability
 import ai.ritav.agiagent.domain.WebsitePermissionChoice
 import ai.ritav.agiagent.ui.components.LiveStatusBeacon
 import ai.ritav.agiagent.ui.components.SpatialGlassCard
-import ai.ritav.agiagent.ui.theme.BiolumCoral
-import ai.ritav.agiagent.ui.theme.ElectricCyan
+import ai.ritav.agiagent.ui.theme.LocalRitavGlass
 import ai.ritav.agiagent.ui.theme.ObsidianCanvas
-import ai.ritav.agiagent.ui.theme.SolarAmber
-import ai.ritav.agiagent.ui.theme.VerifiedMint
 
 /**
  * Pro-Max Approval Card featuring visual Risk Meter, selectable 12-capability scope chips,
@@ -87,6 +84,7 @@ fun ProMaxApprovalCard(
     reducedMotion: Boolean,
     onResolve: (WebsitePermissionChoice, List<WebsiteCapability>) -> Unit
 ) {
+    val glass = LocalRitavGlass.current
     val resolved = req.resolvedChoice != null
     var selectedCaps by remember(req.id, req.requestedCapabilities) {
         mutableStateOf(req.requestedCapabilities.ifEmpty { listOf(WebsiteCapability.READ) }.toSet())
@@ -98,13 +96,13 @@ fun ProMaxApprovalCard(
         else -> 0.25f
     }
     val riskColor = when (req.riskLevel.lowercase()) {
-        "high", "critical" -> BiolumCoral
-        "medium" -> SolarAmber
-        else -> VerifiedMint
+        "high", "critical" -> glass.neonCoral
+        "medium" -> glass.neonAmber
+        else -> glass.neonMint
     }
 
     SpatialGlassCard(
-        accentColor = if (resolved) VerifiedMint else riskColor,
+        accentColor = if (resolved) glass.neonMint else riskColor,
         modifier = Modifier.fillMaxWidth().testTag("approval_card_${req.id}")
     ) {
         Row(
@@ -116,7 +114,7 @@ fun ProMaxApprovalCard(
                 Icon(
                     imageVector = if (resolved) Icons.Default.Security else Icons.Default.Warning,
                     contentDescription = null,
-                    tint = if (resolved) VerifiedMint else riskColor,
+                    tint = if (resolved) glass.neonMint else riskColor,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
@@ -124,7 +122,7 @@ fun ProMaxApprovalCard(
             }
             LiveStatusBeacon(
                 label = if (resolved) "RESOLVED" else "${req.riskLevel.uppercase()} RISK",
-                tint = if (resolved) VerifiedMint else riskColor,
+                tint = if (resolved) glass.neonMint else riskColor,
                 reducedMotion = reducedMotion
             )
         }
@@ -134,10 +132,10 @@ fun ProMaxApprovalCard(
             progress = { riskFraction },
             modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
             color = riskColor,
-            trackColor = ObsidianCanvas.copy(alpha = 0.6f)
+            trackColor = if (glass.isDark) ObsidianCanvas.copy(alpha = 0.6f) else MaterialTheme.colorScheme.surfaceVariant
         )
 
-        Text("Project: ${req.projectName} • Task: ${req.taskTitle}", style = MaterialTheme.typography.labelMedium, color = ElectricCyan)
+        Text("Project: ${req.projectName} • Task: ${req.taskTitle}", style = MaterialTheme.typography.labelMedium, color = glass.neonCyan)
         Text("Action: ${req.requestedAction}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
         Text("Reason: ${req.reason}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
@@ -159,7 +157,7 @@ fun ProMaxApprovalCard(
                             Text(
                                 text = if (cap.highRisk) "⚠ ${cap.label}" else cap.label,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (chosen && cap.highRisk) BiolumCoral else Color.Unspecified
+                                color = if (chosen && cap.highRisk) glass.neonCoral else Color.Unspecified
                             )
                         }
                     )
@@ -168,14 +166,14 @@ fun ProMaxApprovalCard(
         }
 
         if (resolved) {
-            Surface(shape = RoundedCornerShape(10.dp), color = VerifiedMint.copy(alpha = 0.14f)) {
+            Surface(shape = RoundedCornerShape(10.dp), color = glass.neonMint.copy(alpha = 0.14f)) {
                 Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.CheckCircle, null, tint = VerifiedMint, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Default.CheckCircle, null, tint = glass.neonMint, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = "${req.resolvedChoice?.label} • Caps: ${req.requestedCapabilities.joinToString { it.label }}",
                         style = MaterialTheme.typography.labelMedium,
-                        color = VerifiedMint
+                        color = glass.neonMint
                     )
                 }
             }
@@ -190,7 +188,7 @@ fun ProMaxApprovalCard(
                     }
                     OutlinedButton(
                         onClick = { onResolve(WebsitePermissionChoice.DENY, selectedCaps.toList()) },
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = BiolumCoral),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = glass.neonCoral),
                         modifier = Modifier.weight(1f).testTag("deny_approval_${req.id}")
                     ) {
                         Text("Deny", style = MaterialTheme.typography.labelMedium)
@@ -233,12 +231,13 @@ fun ConnectorMatrixCard(
     onRestore: () -> Unit,
     onAddChildSite: (() -> Unit)? = null
 ) {
+    val glass = LocalRitavGlass.current
     var expandedMatrix by remember { mutableStateOf(false) }
     val statusColor = when (conn.status) {
-        ConnectorStatus.CONNECTED -> VerifiedMint
-        ConnectorStatus.PENDING_CONSENT -> SolarAmber
-        ConnectorStatus.REVOKED, ConnectorStatus.ERROR -> BiolumCoral
-        else -> ElectricCyan
+        ConnectorStatus.CONNECTED -> glass.neonMint
+        ConnectorStatus.PENDING_CONSENT -> glass.neonAmber
+        ConnectorStatus.REVOKED, ConnectorStatus.ERROR -> glass.neonCoral
+        else -> glass.neonCyan
     }
 
     Row(
@@ -251,7 +250,7 @@ fun ConnectorMatrixCard(
             Icon(
                 imageVector = Icons.Default.SubdirectoryArrowRight,
                 contentDescription = "Scoped under browser",
-                tint = ElectricCyan.copy(alpha = 0.75f),
+                tint = glass.neonCyan.copy(alpha = 0.80f),
                 modifier = Modifier.padding(top = 14.dp, end = 4.dp).size(18.dp)
             )
         }
@@ -269,7 +268,7 @@ fun ConnectorMatrixCard(
             }
 
             if (conn.lastDiagnosticNote.isNotBlank()) {
-                Text(conn.lastDiagnosticNote, style = MaterialTheme.typography.labelSmall, color = ElectricCyan)
+                Text(conn.lastDiagnosticNote, style = MaterialTheme.typography.labelSmall, color = glass.neonCyan)
             }
 
             // Summary / Expandable 12-Capability Matrix
@@ -281,13 +280,13 @@ fun ConnectorMatrixCard(
                 Text(
                     text = "${conn.capabilities.size}/12 Capabilities Active",
                     style = MaterialTheme.typography.labelSmall,
-                    color = VerifiedMint,
+                    color = glass.neonMint,
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
                     text = if (expandedMatrix) "Hide 12-Cap Matrix ▲" else "Edit 12-Cap Matrix ▼",
                     style = MaterialTheme.typography.labelSmall,
-                    color = SolarAmber,
+                    color = glass.neonAmber,
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .clickable { expandedMatrix = !expandedMatrix }
@@ -352,7 +351,7 @@ fun ConnectorMatrixCard(
                 } else {
                     OutlinedButton(
                         onClick = onRevoke,
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = BiolumCoral),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = glass.neonCoral),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                     ) {
                         Text("Revoke", style = MaterialTheme.typography.labelSmall)
@@ -374,6 +373,7 @@ fun RealAndroidAppRow(
     onToggleCheck: () -> Unit,
     onQuickConnect: () -> Unit
 ) {
+    val glass = LocalRitavGlass.current
     val context = LocalContext.current
     val iconBitmap: ImageBitmap? = remember(app.packageName) {
         runCatching {
@@ -390,8 +390,8 @@ fun RealAndroidAppRow(
 
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = if (isChecked) ElectricCyan.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, if (isChecked) ElectricCyan else MaterialTheme.colorScheme.outlineVariant),
+        color = if (isChecked) glass.neonCyan.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, if (isChecked) glass.neonCyan else MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onToggleCheck() }
@@ -412,10 +412,10 @@ fun RealAndroidAppRow(
                     modifier = Modifier
                         .size(34.dp)
                         .clip(RoundedCornerShape(9.dp))
-                        .background(ElectricCyan.copy(alpha = 0.16f)),
+                        .background(glass.neonCyan.copy(alpha = 0.16f)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Default.Android, null, tint = ElectricCyan, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Default.Android, null, tint = glass.neonCyan, modifier = Modifier.size(20.dp))
                 }
             }
             Spacer(modifier = Modifier.width(10.dp))
@@ -429,7 +429,7 @@ fun RealAndroidAppRow(
                 )
             }
             if (isAlreadyConnected) {
-                Text("Linked", style = MaterialTheme.typography.labelSmall, color = VerifiedMint, fontWeight = FontWeight.Bold)
+                Text("Linked", style = MaterialTheme.typography.labelSmall, color = glass.neonMint, fontWeight = FontWeight.Bold)
             } else {
                 Button(
                     onClick = onQuickConnect,
@@ -463,11 +463,12 @@ fun ComputerUseVerifierCard(
     onRunNormal: () -> Unit,
     onRunUiShiftAbort: () -> Unit
 ) {
+    val glass = LocalRitavGlass.current
     val accent = when {
-        state.uiShiftAborted -> BiolumCoral
-        state.verifiedComplete -> VerifiedMint
-        state.isRunning -> SolarAmber
-        else -> ElectricCyan
+        state.uiShiftAborted -> glass.neonCoral
+        state.verifiedComplete -> glass.neonMint
+        state.isRunning -> glass.neonAmber
+        else -> glass.neonCyan
     }
     SpatialGlassCard(
         accentColor = accent,
@@ -503,9 +504,9 @@ fun ComputerUseVerifierCard(
                 val active = idx == state.activeStepIndex
                 val passed = idx < state.activeStepIndex || state.verifiedComplete
                 val color = when {
-                    active && state.uiShiftAborted -> BiolumCoral
-                    active -> SolarAmber
-                    passed -> VerifiedMint
+                    active && state.uiShiftAborted -> glass.neonCoral
+                    active -> glass.neonAmber
+                    passed -> glass.neonMint
                     else -> MaterialTheme.colorScheme.outlineVariant
                 }
                 Row(
@@ -523,7 +524,7 @@ fun ComputerUseVerifierCard(
             }
         }
 
-        Text(state.statusNote, style = MaterialTheme.typography.bodySmall, color = if (state.uiShiftAborted) BiolumCoral else MaterialTheme.colorScheme.onSurface)
+        Text(state.statusNote, style = MaterialTheme.typography.bodySmall, color = if (state.uiShiftAborted) glass.neonCoral else MaterialTheme.colorScheme.onSurface)
         Text(
             text = "Strictly enforces Re-Observe before Verify (no blind replay on external UI shifts) and respects OS auth, DRM, and anti-cheat boundaries.",
             style = MaterialTheme.typography.labelSmall,
@@ -543,7 +544,7 @@ fun ComputerUseVerifierCard(
             OutlinedButton(
                 onClick = onRunUiShiftAbort,
                 enabled = !state.isRunning,
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = SolarAmber),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = glass.neonAmber),
                 modifier = Modifier.weight(1f).testTag("test_ui_shift_abort_btn")
             ) {
                 Text("Test UI-Shift Abort", style = MaterialTheme.typography.labelSmall)
@@ -558,6 +559,7 @@ fun AddScopedWebsiteDialog(
     onAdd: (String, String, List<WebsiteCapability>) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val glass = LocalRitavGlass.current
     var name by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("https://") }
     var caps by remember { mutableStateOf(setOf(WebsiteCapability.READ, WebsiteCapability.SEARCH)) }
@@ -566,7 +568,7 @@ fun AddScopedWebsiteDialog(
         onDismissRequest = onDismiss,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Language, null, tint = ElectricCyan, modifier = Modifier.size(20.dp))
+                Icon(Icons.Default.Language, null, tint = glass.neonCyan, modifier = Modifier.size(20.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("Add Origin under $browserName")
             }

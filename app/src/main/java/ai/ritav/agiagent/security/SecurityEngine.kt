@@ -97,16 +97,18 @@ object SecurityEngine {
             return FirewallVerdict(false, "Endpoint host is required.", "MISSING_HOST")
         }
 
+        val isRfc1918ClassB = Regex("""^172\.(1[6-9]|2\d|3[0-1])\.""").containsMatchIn(host)
         val isLoopbackOrPrivate = host == "localhost" ||
             host == "127.0.0.1" ||
+            host == "0.0.0.0" ||
             host == "::1" ||
             host.startsWith("10.") ||
             host.startsWith("192.168.") ||
-            host.startsWith("172.16.") ||
+            isRfc1918ClassB ||
             host.startsWith("169.254.") ||
             runCatching {
                 val addr = InetAddress.getByName(host)
-                addr.isLoopbackAddress || addr.isSiteLocalAddress || addr.isLinkLocalAddress
+                addr.isLoopbackAddress || addr.isSiteLocalAddress || addr.isLinkLocalAddress || addr.isAnyLocalAddress
             }.getOrDefault(false)
 
         if (isLoopbackOrPrivate && !markedAsLocalServer) {
@@ -367,5 +369,102 @@ class KeystoreSecretVault(context: Context) {
 
     fun wipeSecret(opaqueKeyId: String) {
         prefs.edit().remove("sec_$opaqueKeyId").apply()
+    }
+}
+
+/**
+ * Passphrase-Encrypted Portable Workspace Backup Envelope (PBKDF2WithHmacSHA256 + AES-256-GCM).
+ * Uses pure-Kotlin RFC-4648 Base64 so it works identically on Android API 24+ and JVM unit tests.
+ * Never includes raw API keys; provides authenticated integrity against tampering.
+ */
+object WorkspaceCryptoEnvelope {
+    private const val HEADER = "RITAV_ENC_V1"
+    private const val PBKDF2_ITERATIONS = 120_000
+    private const val SALT_BYTES = 16
+    private const val IV_BYTES = 12
+    private const val KEY_BITS = 256
+    private const val GCM_TAG_BITS = 128
+
+    fun encryptJson(plainJson: String, passphrase: String): Result<String> = runCatching {
+        require(passphrase.length >= 8) { "Passphrase must be at least 8 characters." }
+        val rng = java.security.SecureRandom()
+        val salt = ByteArray(SALT_BYTES).also { rng.nextBytes(it) }
+        val iv = ByteArray(IV_BYTES).also { rng.nextBytes(it) }
+        val secretKey = deriveAesKey(passphrase, salt)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey, GCMParameterSpec(GCM_TAG_BITS, iv))
+        val cipherBytes = cipher.doFinal(plainJson.toByteArray(Charsets.UTF_8))
+        "$HEADER:${encodeBase64(salt)}:${encodeBase64(iv)}:${encodeBase64(cipherBytes)}"
+    }
+
+    fun decryptJson(envelope: String, passphrase: String): Result<String> = runCatching {
+        require(passphrase.isNotEmpty()) { "Passphrase is required." }
+        val parts = envelope.trim().split(":")
+        require(parts.size == 4 && parts[0] == HEADER) { "Invalid Ritav encrypted backup format." }
+        val salt = decodeBase64(parts[1])
+        val iv = decodeBase64(parts[2])
+        val cipherBytes = decodeBase64(parts[3])
+        require(salt.size == SALT_BYTES && iv.size == IV_BYTES && cipherBytes.size > 16) {
+            "Corrupted encrypted backup parameters."
+        }
+        val secretKey = deriveAesKey(passphrase, salt)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(GCM_TAG_BITS, iv))
+        String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
+    }
+
+    private fun deriveAesKey(passphrase: String, salt: ByteArray): SecretKey {
+        val factory = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        val spec = javax.crypto.spec.PBEKeySpec(passphrase.toCharArray(), salt, PBKDF2_ITERATIONS, KEY_BITS)
+        val keyBytes = factory.generateSecret(spec).encoded
+        return javax.crypto.spec.SecretKeySpec(keyBytes, "AES")
+    }
+
+    private const val B64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+    internal fun encodeBase64(input: ByteArray): String {
+        val out = StringBuilder(((input.size + 2) / 3) * 4)
+        var i = 0
+        while (i < input.size) {
+            val b0 = input[i++].toInt() and 0xFF
+            val hasB1 = i < input.size
+            val b1 = if (hasB1) input[i++].toInt() and 0xFF else 0
+            val hasB2 = i < input.size
+            val b2 = if (hasB2) input[i++].toInt() and 0xFF else 0
+            val triple = (b0 shl 16) or (b1 shl 8) or b2
+            out.append(B64_ALPHABET[(triple ushr 18) and 0x3F])
+            out.append(B64_ALPHABET[(triple ushr 12) and 0x3F])
+            out.append(if (hasB1) B64_ALPHABET[(triple ushr 6) and 0x3F] else '=')
+            out.append(if (hasB2) B64_ALPHABET[triple and 0x3F] else '=')
+        }
+        return out.toString()
+    }
+
+    internal fun decodeBase64(encoded: String): ByteArray {
+        val clean = encoded.filterNot { it.isWhitespace() }
+        require(clean.length % 4 == 0) { "Invalid Base64 length." }
+        val table = IntArray(128) { -1 }
+        B64_ALPHABET.forEachIndexed { idx, ch -> table[ch.code] = idx }
+        val out = java.io.ByteArrayOutputStream((clean.length / 4) * 3)
+        var i = 0
+        while (i < clean.length) {
+            val c0 = clean[i++].code
+            val c1 = clean[i++].code
+            val c2 = clean[i++].code
+            val c3 = clean[i++].code
+            val v0 = if (c0 < 128) table[c0] else -1
+            val v1 = if (c1 < 128) table[c1] else -1
+            require(v0 >= 0 && v1 >= 0) { "Invalid Base64 characters." }
+            val p2 = c2 == '='.code
+            val p3 = c3 == '='.code
+            val v2 = if (p2) 0 else if (c2 < 128) table[c2] else -1
+            val v3 = if (p3) 0 else if (c3 < 128) table[c3] else -1
+            require(v2 >= 0 && v3 >= 0) { "Invalid Base64 characters." }
+            val triple = (v0 shl 18) or (v1 shl 12) or (v2 shl 6) or v3
+            out.write((triple ushr 16) and 0xFF)
+            if (!p2) out.write((triple ushr 8) and 0xFF)
+            if (!p3) out.write(triple and 0xFF)
+        }
+        return out.toByteArray()
     }
 }

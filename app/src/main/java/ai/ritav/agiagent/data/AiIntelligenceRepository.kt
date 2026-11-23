@@ -29,6 +29,13 @@ data class AgentReplyResult(
     val updatedKeyState: KeyState? = null
 )
 
+data class KeyTestOutcome(
+    val success: Boolean,
+    val latencyMs: Long,
+    val suggestedState: KeyState,
+    val message: String
+)
+
 /**
  * Single provider-neutral AI Intelligence gateway.
  * - Default mode runs 100% locally on-device (zero developer server cost, works offline).
@@ -49,6 +56,8 @@ interface AiIntelligenceRepository {
         userPreferences: List<UserPreferenceContextEntity> = emptyList(),
         vectorLatencyMs: Float = 0f
     ): AgentReplyResult
+
+    suspend fun testByokKey(record: ApiKeyRecord): KeyTestOutcome
 }
 
 class LocalAndByokIntelligenceRepository(
@@ -59,6 +68,16 @@ class LocalAndByokIntelligenceRepository(
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(35, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
+    private val pingClient = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .writeTimeout(8, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -359,5 +378,91 @@ class LocalAndByokIntelligenceRepository(
             replyText = prefix + structuredPlan,
             provenance = reasonNote
         )
+    }
+
+    override suspend fun testByokKey(record: ApiKeyRecord): KeyTestOutcome = withContext(Dispatchers.IO) {
+        val baseUrl = record.customBaseUrl.ifBlank { record.providerType.defaultBaseUrl }.trimEnd('/')
+        val urlCheck = SecurityEngine.validateEndpointUrl(
+            baseUrl,
+            markedAsLocalServer = record.isLocalServer || record.providerType == ProviderType.LOCAL_SERVER
+        )
+        if (!urlCheck.allowed) {
+            return@withContext KeyTestOutcome(
+                success = false,
+                latencyMs = 0L,
+                suggestedState = KeyState.INVALID,
+                message = urlCheck.reason
+            )
+        }
+
+        val secret = if (record.providerType.requiresKey) vault.readSecret(record.id) else ""
+        if (record.providerType.requiresKey && secret.isNullOrBlank()) {
+            return@withContext KeyTestOutcome(
+                success = false,
+                latencyMs = 0L,
+                suggestedState = KeyState.INVALID,
+                message = "No encrypted secret found in Android Keystore for this key."
+            )
+        }
+
+        val pingUrl = "$baseUrl/models"
+        val reqBuilder = Request.Builder()
+            .url(pingUrl)
+            .get()
+            .header("Accept", "application/json")
+
+        if (record.providerType == ProviderType.ANTHROPIC) {
+            reqBuilder.header("x-api-key", secret.orEmpty())
+            reqBuilder.header("anthropic-version", "2023-06-01")
+        } else if (record.providerType.requiresKey && !secret.isNullOrBlank()) {
+            reqBuilder.header("Authorization", "Bearer $secret")
+        }
+
+        val startNs = System.nanoTime()
+        return@withContext runCatching {
+            pingClient.newCall(reqBuilder.build()).execute().use { resp ->
+                val ms = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+                when (resp.code) {
+                    in 200..299 -> KeyTestOutcome(
+                        success = true,
+                        latencyMs = ms,
+                        suggestedState = KeyState.ACTIVE,
+                        message = "HTTP ${resp.code} OK • ${ms}ms • Endpoint & key verified"
+                    )
+                    401, 403 -> KeyTestOutcome(
+                        success = false,
+                        latencyMs = ms,
+                        suggestedState = KeyState.INVALID,
+                        message = "HTTP ${resp.code} Unauthorized (${ms}ms) — check API key"
+                    )
+                    402 -> KeyTestOutcome(
+                        success = false,
+                        latencyMs = ms,
+                        suggestedState = KeyState.EXHAUSTED,
+                        message = "HTTP 402 Quota Exhausted (${ms}ms) — circuit breaker tripped"
+                    )
+                    429 -> KeyTestOutcome(
+                        success = false,
+                        latencyMs = ms,
+                        suggestedState = KeyState.COOLING,
+                        message = "HTTP 429 Rate Limited (${ms}ms) — key placed in COOLING"
+                    )
+                    else -> KeyTestOutcome(
+                        success = false,
+                        latencyMs = ms,
+                        suggestedState = record.state,
+                        message = "HTTP ${resp.code} (${ms}ms) from ${record.providerType.displayName}"
+                    )
+                }
+            }
+        }.getOrElse { err ->
+            val ms = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+            KeyTestOutcome(
+                success = false,
+                latencyMs = ms,
+                suggestedState = if (record.isLocalServer) KeyState.DISABLED else KeyState.COOLING,
+                message = "Unreachable (${ms}ms): ${err.javaClass.simpleName} — ${err.message?.take(64) ?: "check host/network"}"
+            )
+        }
     }
 }
