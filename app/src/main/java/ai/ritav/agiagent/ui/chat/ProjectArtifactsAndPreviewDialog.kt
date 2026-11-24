@@ -39,10 +39,12 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Web
 import androidx.compose.material3.Button
@@ -52,6 +54,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -106,6 +109,7 @@ fun ProjectArtifactsAndPreviewDialog(
     reducedMotion: Boolean = false,
     onBuildZipBytes: () -> ByteArray?,
     onCreateShareableZip: () -> File?,
+    onSaveEditedArtifact: ((artifactId: String, newContent: String) -> Unit)? = null,
     onDeleteArtifact: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -119,6 +123,8 @@ fun ProjectArtifactsAndPreviewDialog(
     var reloadNonce by remember { mutableIntStateOf(0) }
     var exportStatus by remember { mutableStateOf<String?>(null) }
     var copiedFileNotice by remember { mutableStateOf(false) }
+    var isEditingCode by remember(selectedFileId) { mutableStateOf(false) }
+    var draftCodeContent by remember(selectedFileId) { mutableStateOf("") }
 
     val selectedFile = remember(artifacts, selectedFileId) {
         artifacts.firstOrNull { it.id == selectedFileId } ?: artifacts.firstOrNull()
@@ -406,7 +412,38 @@ fun ProjectArtifactsAndPreviewDialog(
                                             )
                                         }
                                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            if (file.isPreviewableWeb) {
+                                            if (onSaveEditedArtifact != null) {
+                                                if (isEditingCode) {
+                                                    Button(
+                                                        onClick = {
+                                                            onSaveEditedArtifact(file.id, draftCodeContent)
+                                                            isEditingCode = false
+                                                            reloadNonce++
+                                                            if (file.isPreviewableWeb) activeTab = WorkspaceStudioTab.LIVE_PREVIEW
+                                                        },
+                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                        modifier = Modifier.testTag("save_edited_artifact_btn")
+                                                    ) {
+                                                        Icon(Icons.Default.Save, null, modifier = Modifier.size(14.dp))
+                                                        Spacer(modifier = Modifier.width(3.dp))
+                                                        Text(if (file.isPreviewableWeb) "Save & Run" else "Save", style = MaterialTheme.typography.labelSmall)
+                                                    }
+                                                } else {
+                                                    FilledTonalButton(
+                                                        onClick = {
+                                                            draftCodeContent = file.content
+                                                            isEditingCode = true
+                                                        },
+                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                        modifier = Modifier.testTag("edit_artifact_code_btn")
+                                                    ) {
+                                                        Icon(Icons.Default.Edit, null, modifier = Modifier.size(14.dp))
+                                                        Spacer(modifier = Modifier.width(3.dp))
+                                                        Text("Edit", style = MaterialTheme.typography.labelSmall)
+                                                    }
+                                                }
+                                            }
+                                            if (file.isPreviewableWeb && !isEditingCode) {
                                                 FilledTonalButton(
                                                     onClick = { activeTab = WorkspaceStudioTab.LIVE_PREVIEW },
                                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
@@ -416,16 +453,18 @@ fun ProjectArtifactsAndPreviewDialog(
                                                     Text("Preview", style = MaterialTheme.typography.labelSmall)
                                                 }
                                             }
-                                            FilledTonalButton(
-                                                onClick = {
-                                                    clipboard.setText(AnnotatedString(file.content))
-                                                    copiedFileNotice = true
-                                                },
-                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                            ) {
-                                                Icon(Icons.Default.ContentCopy, null, modifier = Modifier.size(14.dp))
-                                                Spacer(modifier = Modifier.width(4.dp))
-                                                Text(if (copiedFileNotice) "Copied ✓" else "Copy", style = MaterialTheme.typography.labelSmall)
+                                            if (!isEditingCode) {
+                                                FilledTonalButton(
+                                                    onClick = {
+                                                        clipboard.setText(AnnotatedString(file.content))
+                                                        copiedFileNotice = true
+                                                    },
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                                ) {
+                                                    Icon(Icons.Default.ContentCopy, null, modifier = Modifier.size(14.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text(if (copiedFileNotice) "Copied ✓" else "Copy", style = MaterialTheme.typography.labelSmall)
+                                                }
                                             }
                                             IconButton(
                                                 onClick = { onDeleteArtifact(file.id) },
@@ -436,35 +475,47 @@ fun ProjectArtifactsAndPreviewDialog(
                                         }
                                     }
 
-                                    // High-Contrast Code Viewer with Line Numbers
-                                    Surface(
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = ObsidianCanvas,
-                                        border = BorderStroke(1.dp, glass.neonCyan.copy(alpha = 0.4f)),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxWidth()
-                                    ) {
-                                        val lines = remember(file.content) { file.content.lines() }
-                                        Column(
+                                    // Inline Live Code Editor (Canvas/Artifact style) OR Line-Numbered Code Viewer
+                                    if (isEditingCode) {
+                                        OutlinedTextField(
+                                            value = draftCodeContent,
+                                            onValueChange = { draftCodeContent = it },
+                                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                                             modifier = Modifier
-                                                .fillMaxSize()
-                                                .verticalScroll(rememberScrollState())
-                                                .horizontalScroll(rememberScrollState())
-                                                .padding(12.dp)
+                                                .weight(1f)
+                                                .fillMaxWidth()
+                                                .testTag("artifact_code_editor_field")
+                                        )
+                                    } else {
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = ObsidianCanvas,
+                                            border = BorderStroke(1.dp, glass.neonCyan.copy(alpha = 0.4f)),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxWidth()
                                         ) {
-                                            lines.forEachIndexed { idx, lineText ->
-                                                Row {
-                                                    Text(
-                                                        text = String.format("%3d  ", idx + 1),
-                                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                                        color = Color(0xFF64748B)
-                                                    )
-                                                    Text(
-                                                        text = lineText,
-                                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                                        color = Color(0xFFE6F4FF)
-                                                    )
+                                            val lines = remember(file.content) { file.content.lines() }
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .verticalScroll(rememberScrollState())
+                                                    .horizontalScroll(rememberScrollState())
+                                                    .padding(12.dp)
+                                            ) {
+                                                lines.forEachIndexed { idx, lineText ->
+                                                    Row {
+                                                        Text(
+                                                            text = String.format("%3d  ", idx + 1),
+                                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                                            color = Color(0xFF64748B)
+                                                        )
+                                                        Text(
+                                                            text = lineText,
+                                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                                            color = Color(0xFFE6F4FF)
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }

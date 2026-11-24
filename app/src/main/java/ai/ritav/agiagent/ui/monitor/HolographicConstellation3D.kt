@@ -66,10 +66,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import ai.ritav.agiagent.domain.ActiveWirePacket
 import ai.ritav.agiagent.domain.AgentNode
 import ai.ritav.agiagent.domain.AgentStatus
 import ai.ritav.agiagent.domain.GovernorMode
 import ai.ritav.agiagent.domain.GraphWire
+import ai.ritav.agiagent.domain.WireFlowDirection
 import ai.ritav.agiagent.sensors.LocalDeviceMotionState
 import ai.ritav.agiagent.ui.components.AgentSpiritAvatar
 import ai.ritav.agiagent.ui.components.SpatialGlassCard
@@ -117,6 +119,7 @@ private data class ProjectedOrb(
 fun HolographicConstellation3D(
     agents: List<AgentNode>,
     wires: List<GraphWire>,
+    activeWirePackets: Map<String, ActiveWirePacket> = emptyMap(),
     governorMode: GovernorMode,
     isHysteresisThrottled: Boolean,
     reducedMotion: Boolean,
@@ -137,12 +140,6 @@ fun HolographicConstellation3D(
         targetValue = (2 * PI).toFloat(),
         animationSpec = infiniteRepeatable(tween(18_000, easing = LinearEasing)),
         label = "autoSpin"
-    )
-    val packetPhase by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(2_400, easing = LinearEasing)),
-        label = "packetPhase"
     )
     val reticlePulse by infinite.animateFloat(
         initialValue = 0.88f,
@@ -325,27 +322,41 @@ fun HolographicConstellation3D(
                         )
                     }
 
-                    // 5. Draw 3D inter-agent Blueprint wire beams + live data packet pulses
-                    wires.forEachIndexed { idx, wire ->
+                    // 5. Draw 3D inter-agent Blueprint wire beams + REAL event-driven directional packets only
+                    wires.forEach { wire ->
                         val src = orbById[wire.sourceNodeId]
                         val dst = orbById[wire.targetNodeId]
                         if (src != null && dst != null) {
-                            val wireColor = Color(wire.portType.colorHex)
+                            val activePacket = activeWirePackets[wire.id]
+                            val wireColor = when {
+                                activePacket?.direction == WireFlowDirection.REVERSE -> SolarAmber
+                                activePacket != null -> VerifiedMint
+                                else -> Color(wire.portType.colorHex)
+                            }
                             val avgScale = (src.scale + dst.scale) * 0.5f
                             drawLine(
-                                color = wireColor.copy(alpha = (0.34f * avgScale).coerceIn(0.14f, 0.72f)),
+                                color = wireColor.copy(alpha = (if (activePacket != null) 0.85f else 0.30f) * avgScale.coerceIn(0.45f, 1f)),
                                 start = Offset(src.x, src.y),
                                 end = Offset(dst.x, dst.y),
-                                strokeWidth = 2.4f * avgScale,
+                                strokeWidth = (if (activePacket != null) 3.4f else 2.2f) * avgScale,
                                 cap = StrokeCap.Round
                             )
-                            if (!reducedMotion && wire.isActivePulse) {
-                                val t = (packetPhase + idx * 0.23f) % 1f
+                            if (activePacket != null) {
+                                val t = if (activePacket.direction == WireFlowDirection.FORWARD) {
+                                    activePacket.progress.coerceIn(0f, 1f)
+                                } else {
+                                    (1f - activePacket.progress).coerceIn(0f, 1f)
+                                }
                                 val px = src.x + (dst.x - src.x) * t
                                 val py = src.y + (dst.y - src.y) * t
                                 drawCircle(
-                                    color = Color.White.copy(alpha = 0.92f),
-                                    radius = (3.4f * avgScale).coerceIn(2f, 5.5f),
+                                    color = wireColor.copy(alpha = 0.55f),
+                                    radius = (7.2f * avgScale).coerceIn(4f, 10f),
+                                    center = Offset(px, py)
+                                )
+                                drawCircle(
+                                    color = Color.White.copy(alpha = 0.96f),
+                                    radius = (3.6f * avgScale).coerceIn(2f, 5.5f),
                                     center = Offset(px, py)
                                 )
                             }

@@ -21,9 +21,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountTree
@@ -42,6 +45,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -217,9 +221,16 @@ private fun RitavWorkspaceShell(
     AuroraAmbientBackground(reducedMotion = uiState.settings.reducedMotion) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val useGlassRail = maxWidth >= 600.dp
+            val density = LocalDensity.current
+            val isImeVisible = WindowInsets.ime.getBottom(density) > 0
 
             if (useGlassRail) {
-                Row(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .imePadding()
+                ) {
                     SpatialGlassRail(
                         items = dockItems,
                         selectedKey = activeTab,
@@ -237,7 +248,12 @@ private fun RitavWorkspaceShell(
                     )
                 }
             } else {
-                Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .imePadding()
+                ) {
                     WorkspaceContentColumn(
                         activeTab = activeTab,
                         uiState = uiState,
@@ -248,11 +264,13 @@ private fun RitavWorkspaceShell(
                         },
                         modifier = Modifier.weight(1f).fillMaxWidth()
                     )
-                    FloatingGlassDock(
-                        items = dockItems,
-                        selectedKey = activeTab,
-                        onSelect = { activeTab = it }
-                    )
+                    if (!isImeVisible) {
+                        FloatingGlassDock(
+                            items = dockItems,
+                            selectedKey = activeTab,
+                            onSelect = { activeTab = it }
+                        )
+                    }
                 }
             }
         }

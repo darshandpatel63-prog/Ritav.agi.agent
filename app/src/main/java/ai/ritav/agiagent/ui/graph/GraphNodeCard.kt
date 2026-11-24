@@ -23,11 +23,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Http
 import androidx.compose.material.icons.filled.Input
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.Outbox
@@ -36,6 +39,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Transform
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -555,6 +559,10 @@ private fun categoryAccentColor(node: AgentNode): Color = when (node.category) {
     NodeCategory.WEBSITE_ORIGIN -> Color(0xFF60A5FA)
     NodeCategory.APPROVAL_GATE -> BiolumCoral
     NodeCategory.SCHEDULE_TRIGGER -> Color(0xFFA78BFA)
+    NodeCategory.HTTP_REQUEST -> Color(0xFF38BDF8)
+    NodeCategory.DATA_TRANSFORM -> SolarAmber
+    NodeCategory.CONDITION_IF -> Color(0xFFF472B6)
+    NodeCategory.KNOWLEDGE_RAG -> VerifiedMint
     NodeCategory.GROUP_FRAME -> SolarAmber
 }
 
@@ -566,6 +574,10 @@ private fun categoryIcon(cat: NodeCategory): ImageVector = when (cat) {
     NodeCategory.WEBSITE_ORIGIN -> Icons.Default.Public
     NodeCategory.APPROVAL_GATE -> Icons.Default.Shield
     NodeCategory.SCHEDULE_TRIGGER -> Icons.Default.Schedule
+    NodeCategory.HTTP_REQUEST -> Icons.Default.Http
+    NodeCategory.DATA_TRANSFORM -> Icons.Default.Transform
+    NodeCategory.CONDITION_IF -> Icons.Default.AccountTree
+    NodeCategory.KNOWLEDGE_RAG -> Icons.Default.Memory
     else -> Icons.Default.Apps
 }
 
@@ -578,5 +590,9 @@ private fun categorySubtitle(node: AgentNode): String = when (node.category) {
     NodeCategory.WEBSITE_ORIGIN -> "WEBSITE ORIGIN • ${node.role}"
     NodeCategory.APPROVAL_GATE -> "APPROVAL GATE • ${node.role}"
     NodeCategory.SCHEDULE_TRIGGER -> "24×7 SCHEDULE • ${node.role}"
+    NodeCategory.HTTP_REQUEST -> "HTTP ${node.nodeConfig["method"] ?: "GET"} • ${node.nodeConfig["url"]?.take(22)?.ifBlank { node.role } ?: node.role}"
+    NodeCategory.DATA_TRANSFORM -> "TRANSFORM • ${node.role}"
+    NodeCategory.CONDITION_IF -> "IF (${node.nodeConfig["operator"] ?: "contains"}) • ${node.role}"
+    NodeCategory.KNOWLEDGE_RAG -> "LOCAL RAG • ${node.role}"
     NodeCategory.GROUP_FRAME -> node.role
 }

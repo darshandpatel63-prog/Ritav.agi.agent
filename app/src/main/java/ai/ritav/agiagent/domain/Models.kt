@@ -59,7 +59,11 @@ enum class NodeCategory {
     INPUT,
     OUTPUT,
     APPROVAL_GATE,
-    SCHEDULE_TRIGGER
+    SCHEDULE_TRIGGER,
+    HTTP_REQUEST,
+    DATA_TRANSFORM,
+    CONDITION_IF,
+    KNOWLEDGE_RAG
 }
 
 @Serializable
@@ -170,7 +174,13 @@ enum class ProviderType(
         requiresKey = true,
         modelsPageUrl = "https://ai.google.dev/gemini-api/docs/models",
         apiKeyPageUrl = "https://aistudio.google.com/apikey",
-        suggestedModels = listOf("gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash")
+        suggestedModels = listOf(
+            "gemini-3-flash-preview",
+            "gemini-3.1-pro-preview",
+            "gemini-3.1-flash-lite",
+            "gemini-3-pro-preview",
+            "gemini-4-neon"
+        )
     ),
     OPENAI_COMPAT(
         displayName = "OpenAI Compatible",
@@ -186,7 +196,7 @@ enum class ProviderType(
         requiresKey = true,
         modelsPageUrl = "https://docs.anthropic.com/en/docs/about-claude/models/overview",
         apiKeyPageUrl = "https://console.anthropic.com/settings/keys",
-        suggestedModels = listOf("claude-3-7-sonnet-latest", "claude-3-5-haiku-latest", "claude-3-5-sonnet-latest")
+        suggestedModels = listOf("claude-sonnet-4-20250514", "claude-3-7-sonnet-latest", "claude-3-5-haiku-latest")
     ),
     GROQ(
         displayName = "Groq",
@@ -210,7 +220,7 @@ enum class ProviderType(
         requiresKey = true,
         modelsPageUrl = "https://openrouter.ai/models",
         apiKeyPageUrl = "https://openrouter.ai/keys",
-        suggestedModels = listOf("google/gemini-2.5-flash", "anthropic/claude-3.7-sonnet", "deepseek/deepseek-chat-v3-0324")
+        suggestedModels = listOf("google/gemini-3-flash-preview", "anthropic/claude-sonnet-4", "deepseek/deepseek-chat-v3-0324")
     ),
     CUSTOM_HTTPS(
         displayName = "Custom HTTPS Endpoint",
@@ -267,7 +277,8 @@ data class AgentNode(
     val sleepMinutesRemaining: Int? = null,
     val autoResumeEnabled: Boolean = true,
     val isCeo: Boolean = false,
-    val ceoScopeDomain: String = ""
+    val ceoScopeDomain: String = "",
+    val nodeConfig: Map<String, String> = emptyMap()
 )
 
 fun defaultInputPorts(): List<AgentPort> = listOf(
@@ -293,8 +304,60 @@ data class GraphWire(
     val portType: PortType,
     val label: String = "",
     val filterRule: String = "All verified messages",
-    val isActivePulse: Boolean = true,
+    val isActivePulse: Boolean = false,
+    val isBidirectional: Boolean = true,
     val bridgeId: String? = null
+)
+
+@Serializable
+enum class WireFlowDirection {
+    FORWARD, // source -> target (delegating task/data/message)
+    REVERSE  // target -> source (returning completed result / review back up to parent/supervisor)
+}
+
+data class ActiveWirePacket(
+    val wireId: String,
+    val direction: WireFlowDirection,
+    val label: String,
+    val progress: Float, // 0f..1f along travel direction
+    val portType: PortType,
+    val startedAtMs: Long = System.currentTimeMillis()
+)
+
+@Serializable
+enum class WorkflowRunStatus(val label: String) {
+    RUNNING("Running"),
+    PAUSED_APPROVAL("Waiting Approval"),
+    COMPLETED("Completed"),
+    FAILED("Failed"),
+    CANCELLED("Cancelled")
+}
+
+@Serializable
+data class WorkflowStepRecord(
+    val stepIndex: Int,
+    val nodeId: String,
+    val nodeName: String,
+    val categoryLabel: String,
+    val direction: String = "FORWARD", // FORWARD | REVERSE_REVIEW
+    val status: String, // OK | WAITING_APPROVAL | SKIPPED | ERROR
+    val inputPreview: String,
+    val outputPreview: String,
+    val executionLocation: String,
+    val durationMs: Long,
+    val errorMessage: String? = null
+)
+
+@Serializable
+data class WorkflowExecutionRun(
+    val id: String,
+    val projectId: String,
+    val triggerLabel: String,
+    val status: WorkflowRunStatus,
+    val startedAtMs: Long,
+    val finishedAtMs: Long? = null,
+    val executionLocationSummary: String = "This Device (Local)",
+    val steps: List<WorkflowStepRecord> = emptyList()
 )
 
 @Serializable
@@ -544,6 +607,25 @@ data class ComputerUseRunState(
 )
 
 @Serializable
+enum class RemoteOsPlatform(val label: String, val defaultAppHint: String) {
+    WINDOWS("Windows", "notepad"),
+    MACOS("macOS", "Safari"),
+    LINUX("Linux", "firefox"),
+    IOS("iOS", "Shortcuts")
+}
+
+@Serializable
+data class RemoteDeviceBridgeConfig(
+    val id: String,
+    val name: String,
+    val platform: RemoteOsPlatform,
+    val hostUrl: String,
+    val pairingToken: String,
+    val isConnected: Boolean = false,
+    val lastStatusNote: String = "Pair with Ritav Desktop Companion (port 7742)"
+)
+
+@Serializable
 data class WorkspaceSnapshot(
     val schemaVersion: Int = 1,
     val projects: List<Project> = emptyList(),
@@ -564,7 +646,9 @@ data class WorkspaceSnapshot(
     val accountProfile: UserAccountProfile = UserAccountProfile(),
     val ceoConflicts: List<CeoConflictProposal> = emptyList(),
     val factoryProposals: List<FactoryBlueprintProposal> = emptyList(),
-    val artifacts: List<ProjectArtifactFile> = emptyList()
+    val artifacts: List<ProjectArtifactFile> = emptyList(),
+    val remoteDevices: List<RemoteDeviceBridgeConfig> = emptyList(),
+    val workflowRuns: List<WorkflowExecutionRun> = emptyList()
 )
 
 data class DeviceCapabilityProfile(

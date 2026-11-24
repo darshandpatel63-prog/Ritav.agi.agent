@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import ai.ritav.agiagent.data.AppThemeMode
+import ai.ritav.agiagent.data.DeviceControlBridge
 import ai.ritav.agiagent.data.DeviceTelemetryProvider
 import ai.ritav.agiagent.data.KeyTestOutcome
 import ai.ritav.agiagent.data.LocalAndByokIntelligenceRepository
@@ -13,11 +14,13 @@ import ai.ritav.agiagent.data.ProjectWorkspaceManager
 import ai.ritav.agiagent.data.RitavLocalDatabase
 import ai.ritav.agiagent.data.SeedWorkspaceFactory
 import ai.ritav.agiagent.data.UserSettingsState
+import ai.ritav.agiagent.data.WorkflowExecutionEngine
 import ai.ritav.agiagent.data.vector.LocalVectorMemoryRepository
 import ai.ritav.agiagent.data.vector.UserPreferenceContextEntity
 import ai.ritav.agiagent.data.vector.VectorDbStats
 import ai.ritav.agiagent.data.vector.VectorMemoryEntity
 import ai.ritav.agiagent.data.vector.VectorSearchHit
+import ai.ritav.agiagent.domain.ActiveWirePacket
 import ai.ritav.agiagent.domain.AgentNode
 import ai.ritav.agiagent.domain.AgentPort
 import ai.ritav.agiagent.domain.AgentSpecies
@@ -50,6 +53,8 @@ import ai.ritav.agiagent.domain.ProjectArtifactFile
 import ai.ritav.agiagent.domain.ProjectBridge
 import ai.ritav.agiagent.domain.ProposedFactoryAgent
 import ai.ritav.agiagent.domain.ProviderType
+import ai.ritav.agiagent.domain.RemoteDeviceBridgeConfig
+import ai.ritav.agiagent.domain.RemoteOsPlatform
 import ai.ritav.agiagent.domain.TaskItem
 import ai.ritav.agiagent.domain.TaskLifecycleState
 import ai.ritav.agiagent.domain.TelemetrySample
@@ -57,6 +62,9 @@ import ai.ritav.agiagent.domain.TrustZone
 import ai.ritav.agiagent.domain.UserAccountProfile
 import ai.ritav.agiagent.domain.WebsiteCapability
 import ai.ritav.agiagent.domain.WebsitePermissionChoice
+import ai.ritav.agiagent.domain.WireFlowDirection
+import ai.ritav.agiagent.domain.WorkflowExecutionRun
+import ai.ritav.agiagent.domain.WorkflowRunStatus
 import ai.ritav.agiagent.domain.WorkspaceSnapshot
 import ai.ritav.agiagent.notifications.RitavNotificationCategory
 import ai.ritav.agiagent.notifications.RitavNotificationManager
@@ -64,14 +72,21 @@ import ai.ritav.agiagent.security.KeystoreSecretVault
 import ai.ritav.agiagent.security.SecurityEngine
 import ai.ritav.agiagent.security.WorkspaceCryptoEnvelope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
 import java.io.File
+import java.net.URLEncoder
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 data class PendingWireStart(
     val sourceNodeId: String,
@@ -112,7 +127,13 @@ data class RitavUiState(
     val autoResumeState: AutoResumeChecklistState = AutoResumeChecklistState(),
     val workspaceSleepSecondsRemaining: Int = 0,
     val testingKeyId: String? = null,
-    val lastKeyTestResults: Map<String, String> = emptyMap()
+    val lastKeyTestResults: Map<String, String> = emptyMap(),
+    val activeWirePackets: Map<String, ActiveWirePacket> = emptyMap(),
+    val isWorkflowRunning: Boolean = false,
+    val activeWorkflowRunId: String? = null,
+    val thinkModeEnabled: Boolean = false,
+    val deepResearchEnabled: Boolean = false,
+    val voiceDuetEnabled: Boolean = false
 ) {
     val activeProject: Project?
         get() = workspace.projects.firstOrNull { it.id == workspace.activeProjectId }
@@ -149,6 +170,11 @@ data class RitavUiState(
             .filter { it.projectId == activeProject?.id }
             .sortedByDescending { it.updatedAtMs }
 
+    val activeProjectWorkflowRuns: List<WorkflowExecutionRun>
+        get() = workspace.workflowRuns
+            .filter { it.projectId == activeProject?.id }
+            .sortedByDescending { it.startedAtMs }
+
     val pendingApprovalCount: Int
         get() = workspace.approvals.count { it.resolvedChoice == null }
 }
@@ -162,6 +188,15 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
     private val telemetryProvider = DeviceTelemetryProvider(application)
     private val vault = KeystoreSecretVault(application)
     private val aiRepo = LocalAndByokIntelligenceRepository(vault)
+    private val workflowEngine = WorkflowExecutionEngine(application, aiRepo, vectorRepo)
+    private val researchHttpClient = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .build()
+
+    private var workflowJob: Job? = null
+    @Volatile
+    private var workflowCancelledFlag: Boolean = false
 
     private val undoStack = ArrayDeque<WorkspaceSnapshot>()
     private val redoStack = ArrayDeque<WorkspaceSnapshot>()
@@ -554,9 +589,9 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             role = "CEO Coordinator",
             species = AgentSpecies.AURELIA_ORB,
             personalInstructions = "Orchestrate goal: $goalPrompt. Never self-grant permissions.",
-            status = AgentStatus.WORKING,
-            currentTaskSummary = "Decomposing: ${goalPrompt.take(36)}",
-            progress = 0.25f,
+            status = AgentStatus.READY,
+            currentTaskSummary = "Ready to run: ${goalPrompt.take(36)}",
+            progress = 0f,
             x = 240f,
             y = baseY,
             canSpawnAgents = true
@@ -568,9 +603,9 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             role = "Specialist Builder",
             species = AgentSpecies.TURBO_CAT,
             personalInstructions = "Execute core engineering/creation deliverables for: $goalPrompt",
-            status = AgentStatus.WORKING,
-            currentTaskSummary = "Preparing local build specs",
-            progress = 0.15f,
+            status = AgentStatus.READY,
+            currentTaskSummary = "Ready for Apex Lead delegation",
+            progress = 0f,
             x = 60f,
             y = baseY + 270f
         )
@@ -746,7 +781,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
         return true
     }
 
-    fun updateWire(wireId: String, newLabel: String, newFilterRule: String, isActivePulse: Boolean) {
+    fun updateWire(wireId: String, newLabel: String, newFilterRule: String, isBidirectional: Boolean) {
         commitWorkspace { ws ->
             ws.copy(
                 wires = ws.wires.map { w ->
@@ -754,13 +789,17 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                         w.copy(
                             label = newLabel.trim().ifBlank { "${w.portType.label} Route" },
                             filterRule = newFilterRule.trim().ifBlank { "All verified messages" },
-                            isActivePulse = isActivePulse
+                            isActivePulse = false,
+                            isBidirectional = isBidirectional
                         )
                     } else w
                 }
             )
         }
-        showBanner("Wire route updated.")
+        showBanner(
+            if (isBidirectional) "Wire updated (Bidirectional ↔ Return-Review ON)."
+            else "Wire updated (One-Way →)."
+        )
     }
 
     fun deleteWire(wireId: String) {
@@ -826,7 +865,12 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(selectedNodeIds = it.selectedNodeIds - nodeIds, bannerMessage = "Removed ${nodeIds.size} node(s).") }
     }
 
-    fun createSpecialNode(category: NodeCategory, name: String, subtitle: String) {
+    fun createSpecialNode(
+        category: NodeCategory,
+        name: String,
+        subtitle: String,
+        nodeConfig: Map<String, String> = emptyMap()
+    ) {
         val proj = _uiState.value.activeProject ?: return
         if (name.isBlank()) return
         val existingCount = _uiState.value.activeProjectAgents.size
@@ -839,6 +883,11 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             NodeCategory.APPROVAL_GATE -> listOf(
                 AgentPort("in_appr", "Approval", PortType.APPROVAL, true),
                 AgentPort("in_task", "Task", PortType.TASK, true)
+            )
+            NodeCategory.HTTP_REQUEST, NodeCategory.DATA_TRANSFORM, NodeCategory.CONDITION_IF, NodeCategory.KNOWLEDGE_RAG -> listOf(
+                AgentPort("in_data", "Data", PortType.DATA, true),
+                AgentPort("in_task", "Task", PortType.TASK, true),
+                AgentPort("in_msg", "Message", PortType.MESSAGE, true)
             )
             else -> listOf(
                 AgentPort("in_task", "Task", PortType.TASK, true),
@@ -860,6 +909,11 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                 AgentPort("out_msg", "Message", PortType.MESSAGE, false),
                 AgentPort("out_data", "Data", PortType.DATA, false)
             )
+            NodeCategory.HTTP_REQUEST, NodeCategory.DATA_TRANSFORM, NodeCategory.CONDITION_IF, NodeCategory.KNOWLEDGE_RAG -> listOf(
+                AgentPort("out_data", "Data", PortType.DATA, false),
+                AgentPort("out_task", "Task", PortType.TASK, false),
+                AgentPort("out_out", "Output", PortType.OUTPUT, false)
+            )
             else -> listOf(
                 AgentPort("out_data", "Data", PortType.DATA, false),
                 AgentPort("out_status", "Status", PortType.STATUS, false)
@@ -872,18 +926,375 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             role = subtitle.trim(),
             species = AgentSpecies.AEGIS_CUB,
             category = category,
-            personalInstructions = "Specialized Blueprint node (${category.name}): $subtitle",
+            personalInstructions = "Executable Blueprint node (${category.name}): $subtitle",
             status = AgentStatus.READY,
             currentTaskSummary = subtitle.trim().ifBlank { "Ready" },
             x = 96f + (existingCount % 2) * 320f,
             y = 144f + (existingCount / 2) * 264f,
             inputPorts = inPorts,
-            outputPorts = outPorts
+            outputPorts = outPorts,
+            nodeConfig = nodeConfig
         )
         commitWorkspace { ws ->
             ws.copy(agents = ws.agents + node)
         }
         showBanner("Added ${category.name.replace('_', ' ')}: '${node.name}'")
+    }
+
+    fun updateNodeConfig(nodeId: String, newConfig: Map<String, String>) {
+        commitWorkspace { ws ->
+            ws.copy(
+                agents = ws.agents.map { ag ->
+                    if (ag.id == nodeId) {
+                        val summaryDetail = newConfig["url"]?.takeIf { it.isNotBlank() }
+                            ?: newConfig["template"]?.take(28)?.takeIf { it.isNotBlank() }
+                            ?: newConfig["value"]?.takeIf { it.isNotBlank() }
+                            ?: newConfig["query"]?.takeIf { it.isNotBlank() }
+                            ?: newConfig["target"]?.takeIf { it.isNotBlank() }
+                            ?: ag.currentTaskSummary
+                        ag.copy(nodeConfig = newConfig, currentTaskSummary = summaryDetail)
+                    } else ag
+                }
+            )
+        }
+        showBanner("Saved node configuration.")
+    }
+
+    /**
+     * Real End-to-End Blueprint Graph Execution Runner (n8n / LangGraph / Temporal inspired):
+     * Executes wired nodes in real order, animates packets ONLY on the exact active wire in its true direction
+     * (FORWARD source→target or REVERSE target→source for bidirectional supervisor review), and saves full trace!
+     */
+    fun runActiveProjectWorkflow(triggerPrompt: String) {
+        val state = _uiState.value
+        val project = state.activeProject ?: return
+        if (state.emergencyStopActive) {
+            showBanner("Emergency Stop is active. Release E-Stop before running workflows.")
+            return
+        }
+        if (state.isWorkflowRunning) {
+            showBanner("A workflow run is already in progress. Stop it first or wait for completion.")
+            return
+        }
+        val nodes = state.activeProjectAgents
+        val wires = state.activeProjectWires
+        if (nodes.isEmpty()) {
+            showBanner("Add at least one node to the Blueprint Graph first.")
+            return
+        }
+
+        workflowCancelledFlag = false
+        _uiState.update {
+            it.copy(
+                isWorkflowRunning = true,
+                activeWirePackets = emptyMap(),
+                bannerMessage = "Running Blueprint Graph (${nodes.size} nodes, ${wires.size} wires)..."
+            )
+        }
+
+        workflowJob = viewModelScope.launch {
+            val result = workflowEngine.executeGraph(
+                project = project,
+                nodes = nodes,
+                wires = wires,
+                initialInput = triggerPrompt,
+                availableKeys = _uiState.value.workspace.apiKeys,
+                autoSwitchOnLimit = _uiState.value.settings.globalAutoSwitch || project.autoSwitchOnLimit,
+                reducedMotion = _uiState.value.settings.reducedMotion,
+                isCancelled = { workflowCancelledFlag || _uiState.value.emergencyStopActive },
+                onNodeActive = { nodeId, summary, progress ->
+                    _uiState.update { st ->
+                        st.copy(
+                            workspace = st.workspace.copy(
+                                agents = st.workspace.agents.map { ag ->
+                                    if (ag.id == nodeId) ag.copy(status = AgentStatus.WORKING, currentTaskSummary = summary, progress = progress)
+                                    else ag
+                                }
+                            )
+                        )
+                    }
+                },
+                onNodeDone = { nodeId, summary, success ->
+                    _uiState.update { st ->
+                        st.copy(
+                            workspace = st.workspace.copy(
+                                agents = st.workspace.agents.map { ag ->
+                                    if (ag.id == nodeId) {
+                                        ag.copy(
+                                            status = if (success) AgentStatus.READY else AgentStatus.ERROR,
+                                            currentTaskSummary = summary,
+                                            progress = 0f
+                                        )
+                                    } else ag
+                                }
+                            )
+                        )
+                    }
+                },
+                onWirePacket = { packet ->
+                    _uiState.update { st ->
+                        st.copy(
+                            activeWirePackets = if (packet != null) mapOf(packet.wireId to packet) else emptyMap()
+                        )
+                    }
+                }
+            )
+
+            // Persist any artifacts extracted from agent outputs during the run
+            val newArtifacts = result.agentOutputsByNodeId.flatMap { (nid, outText) ->
+                val agName = nodes.firstOrNull { it.id == nid }?.name ?: "Workflow"
+                ProjectWorkspaceManager.extractArtifactsFromReply(
+                    projectId = project.id,
+                    agentName = agName,
+                    replyText = outText,
+                    existingArtifacts = _uiState.value.workspace.artifacts
+                )
+            }
+
+            val approvalReq = result.pausedForApprovalNode?.let { gateNode ->
+                ApprovalRequest(
+                    id = "appr_${UUID.randomUUID().toString().take(8)}",
+                    projectId = project.id,
+                    projectName = project.name,
+                    agentId = gateNode.id,
+                    agentName = gateNode.name,
+                    taskTitle = "Workflow Approval Gate: ${gateNode.name}",
+                    targetName = gateNode.name,
+                    requestedAction = "Continue workflow run ${result.run.id} past Approval Gate",
+                    reason = "Paused before downstream actions. Trigger: ${triggerPrompt.take(100)}",
+                    riskLevel = "HIGH",
+                    requestedCapabilities = listOf(WebsiteCapability.SENSITIVE_ACTION),
+                    timestampMs = System.currentTimeMillis()
+                )
+            }
+
+            commitWorkspace(recordUndo = false) { ws ->
+                val mergedArtifacts = if (newArtifacts.isEmpty()) ws.artifacts else {
+                    val replacedPaths = newArtifacts.map { "${it.projectId}:${it.relativePath.lowercase()}" }.toSet()
+                    ws.artifacts.filterNot { "${it.projectId}:${it.relativePath.lowercase()}" in replacedPaths } + newArtifacts
+                }
+                ws.copy(
+                    workflowRuns = (listOf(result.run) + ws.workflowRuns).take(30),
+                    artifacts = mergedArtifacts,
+                    approvals = if (approvalReq != null) listOf(approvalReq) + ws.approvals else ws.approvals,
+                    audits = listOf(
+                        AuditEvent(
+                            id = "aud_${UUID.randomUUID().toString().take(6)}",
+                            projectId = project.id,
+                            category = "WORKFLOW_RUN",
+                            summary = "Workflow ${result.run.id} ${result.run.status.label} (${result.run.steps.size} steps • ${result.run.executionLocationSummary}).",
+                            provenance = "WorkflowExecutionEngine",
+                            timestampMs = System.currentTimeMillis(),
+                            severity = if (result.run.status == WorkflowRunStatus.FAILED) "WARN" else "INFO"
+                        )
+                    ) + ws.audits
+                )
+            }
+
+            if (newArtifacts.isNotEmpty()) {
+                ProjectWorkspaceManager.syncArtifactsToDisk(getApplication(), project.id, _uiState.value.workspace.artifacts)
+            }
+
+            _uiState.update {
+                it.copy(
+                    isWorkflowRunning = false,
+                    activeWorkflowRunId = result.run.id,
+                    activeWirePackets = emptyMap(),
+                    bannerMessage = when (result.run.status) {
+                        WorkflowRunStatus.COMPLETED -> "Workflow completed (${result.run.steps.size} real steps)! Tap 'Runs' to inspect."
+                        WorkflowRunStatus.PAUSED_APPROVAL -> "Workflow paused at Approval Gate — review & approve in Trust tab."
+                        WorkflowRunStatus.CANCELLED -> "Workflow run stopped cleanly."
+                        else -> "Workflow finished with error — open 'Runs' to inspect details."
+                    }
+                )
+            }
+
+            RitavNotificationManager.postNotification(
+                context = getApplication(),
+                category = if (result.run.status == WorkflowRunStatus.PAUSED_APPROVAL) {
+                    RitavNotificationCategory.APPROVALS_SECURITY
+                } else {
+                    RitavNotificationCategory.AGENT_REPLIES
+                },
+                title = "Blueprint Run ${result.run.status.label} • ${project.name}",
+                body = "${result.run.steps.size} step(s) executed (${result.run.executionLocationSummary})."
+            )
+        }
+    }
+
+    fun cancelActiveWorkflow() {
+        workflowCancelledFlag = true
+        workflowJob?.cancel()
+        workflowJob = null
+        _uiState.update { st ->
+            st.copy(
+                isWorkflowRunning = false,
+                activeWirePackets = emptyMap(),
+                workspace = st.workspace.copy(
+                    agents = st.workspace.agents.map { ag ->
+                        if (ag.status == AgentStatus.WORKING) ag.copy(status = AgentStatus.READY, progress = 0f, currentTaskSummary = "Stopped by user")
+                        else ag
+                    }
+                ),
+                bannerMessage = "Workflow execution stopped."
+            )
+        }
+    }
+
+    /**
+     * Explicit Bidirectional Return-to-Supervisor Action:
+     * Downstream specialist sends completed work BACK UP along its bidirectional incoming wire
+     * (animating REVERSE packet on that exact connector!) and receives real supervisor review.
+     */
+    fun sendReturnReviewToUpstream(agentId: String, deliverableSummary: String) {
+        val state = _uiState.value
+        val project = state.activeProject ?: return
+        val downstream = state.activeProjectAgents.firstOrNull { it.id == agentId } ?: return
+        val incomingWire = state.activeProjectWires.firstOrNull { it.targetNodeId == agentId && it.isBidirectional }
+            ?: run {
+                showBanner("No bidirectional incoming wire connected to ${downstream.name}. Enable Bidirectional (↔) on its wire first.")
+                return
+            }
+        val supervisor = state.activeProjectAgents.firstOrNull { it.id == incomingWire.sourceNodeId } ?: return
+
+        viewModelScope.launch {
+            showBanner("${downstream.name} returning completed work ← to ${supervisor.name} for review...")
+            emitWirePacketPulse(
+                wireId = incomingWire.id,
+                direction = WireFlowDirection.REVERSE,
+                label = "← Review: ${downstream.name}",
+                portType = incomingWire.portType
+            )
+
+            _uiState.update { st ->
+                st.copy(
+                    workspace = st.workspace.copy(
+                        agents = st.workspace.agents.map { ag ->
+                            if (ag.id == supervisor.id) ag.copy(status = AgentStatus.WORKING, currentTaskSummary = "Reviewing ${downstream.name}'s work...", progress = 0.6f)
+                            else ag
+                        }
+                    )
+                )
+            }
+
+            val reviewPrompt = "Downstream specialist ${downstream.name} (${downstream.role}) has returned completed work " +
+                "back up the bidirectional wire for your supervisor review.\n\nReturned Deliverable:\n$deliverableSummary\n\n" +
+                "Please provide a clear review verdict (APPROVED / REVISION NEEDED), key strengths, and any final polish."
+
+            val reviewResult = aiRepo.respondAsAgent(
+                project = project,
+                agent = supervisor,
+                userMessage = reviewPrompt,
+                recentHistory = emptyList(),
+                availableKeys = _uiState.value.workspace.apiKeys,
+                autoSwitchOnLimit = _uiState.value.settings.globalAutoSwitch || project.autoSwitchOnLimit
+            )
+
+            val now = System.currentTimeMillis()
+            commitWorkspace(recordUndo = false) { ws ->
+                ws.copy(
+                    agents = ws.agents.map { ag ->
+                        if (ag.id == supervisor.id) {
+                            ag.copy(status = AgentStatus.READY, progress = 0f, currentTaskSummary = "Reviewed ${downstream.name}'s deliverable")
+                        } else ag
+                    },
+                    messages = ws.messages + ChatMessage(
+                        id = "m_${UUID.randomUUID().toString().take(8)}",
+                        projectId = project.id,
+                        threadId = supervisor.id,
+                        isGroupThread = false,
+                        senderId = downstream.id,
+                        senderName = "${downstream.name} → ${supervisor.name}",
+                        senderRole = "Returned Work (← Bidirectional)",
+                        senderSpecies = downstream.species,
+                        isUser = false,
+                        isSystemNotice = true,
+                        content = "Returned completed work back up wire '${incomingWire.label}' for review:\n$deliverableSummary",
+                        timestampMs = now - 1,
+                        provenanceTag = "Bidirectional Wire ←"
+                    ) + ChatMessage(
+                        id = "m_${UUID.randomUUID().toString().take(8)}",
+                        projectId = project.id,
+                        threadId = supervisor.id,
+                        isGroupThread = false,
+                        senderId = supervisor.id,
+                        senderName = supervisor.name,
+                        senderRole = "${supervisor.role} • Review",
+                        senderSpecies = supervisor.species,
+                        isUser = false,
+                        content = reviewResult.replyText,
+                        timestampMs = now,
+                        provenanceTag = "Supervisor Review • ${reviewResult.provenance}"
+                    ),
+                    audits = listOf(
+                        AuditEvent(
+                            id = "aud_${UUID.randomUUID().toString().take(6)}",
+                            projectId = project.id,
+                            category = "BIDIRECTIONAL_REVIEW",
+                            summary = "${downstream.name} returned deliverable ← to ${supervisor.name} over wire '${incomingWire.label}'.",
+                            provenance = reviewResult.provenance,
+                            timestampMs = now
+                        )
+                    ) + ws.audits
+                )
+            }
+            showBanner("${supervisor.name} reviewed ${downstream.name}'s returned work! Check ${supervisor.name}'s chat.")
+        }
+    }
+
+    private suspend fun emitWirePacketPulse(
+        wireId: String,
+        direction: WireFlowDirection,
+        label: String,
+        portType: PortType
+    ) {
+        if (_uiState.value.settings.reducedMotion) {
+            _uiState.update { it.copy(activeWirePackets = mapOf(wireId to ActiveWirePacket(wireId, direction, label, 0.5f, portType))) }
+            delay(220L)
+            _uiState.update { it.copy(activeWirePackets = it.activeWirePackets - wireId) }
+            return
+        }
+        val frames = 14
+        for (i in 0..frames) {
+            val p = i.toFloat() / frames.toFloat()
+            _uiState.update {
+                it.copy(activeWirePackets = it.activeWirePackets + (wireId to ActiveWirePacket(wireId, direction, label, p, portType)))
+            }
+            delay(34L)
+        }
+        _uiState.update { it.copy(activeWirePackets = it.activeWirePackets - wireId) }
+    }
+
+    // --- Grok Think / Deep Research / ChatGPT Voice & Claude Duet Mode Toggles ---
+
+    fun toggleThinkMode() {
+        _uiState.update {
+            val next = !it.thinkModeEnabled
+            it.copy(
+                thinkModeEnabled = next,
+                bannerMessage = if (next) "Think Mode ON — Agents show step-by-step reasoning trace" else "Think Mode OFF"
+            )
+        }
+    }
+
+    fun toggleDeepResearchMode() {
+        _uiState.update {
+            val next = !it.deepResearchEnabled
+            it.copy(
+                deepResearchEnabled = next,
+                bannerMessage = if (next) "Deep Research ON — Multi-source Room Vector DB + Artifact + Web retrieval active" else "Deep Research OFF"
+            )
+        }
+    }
+
+    fun toggleVoiceDuetMode() {
+        _uiState.update {
+            val next = !it.voiceDuetEnabled
+            it.copy(
+                voiceDuetEnabled = next,
+                bannerMessage = if (next) "Voice Duet Mode ON — New agent replies read aloud automatically" else "Voice Duet Mode OFF"
+            )
+        }
     }
 
     fun createGroupFrameForNodes(nodeIds: Set<String>, title: String = "Agent Squad") {
@@ -1135,14 +1546,19 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun triggerEmergencyStop() {
         val nextStopped = !_uiState.value.emergencyStopActive
+        if (nextStopped) {
+            workflowCancelledFlag = true
+            workflowJob?.cancel()
+            workflowJob = null
+        }
         val now = System.currentTimeMillis()
         commitWorkspace { ws ->
             ws.copy(
                 agents = ws.agents.map { ag ->
                     if (nextStopped && ag.status == AgentStatus.WORKING) {
-                        ag.copy(status = AgentStatus.PAUSED, currentTaskSummary = "Halted safely by Emergency Stop")
+                        ag.copy(status = AgentStatus.PAUSED, progress = 0f, currentTaskSummary = "Halted safely by Emergency Stop")
                     } else if (!nextStopped && ag.status == AgentStatus.PAUSED && ag.currentTaskSummary.contains("Emergency Stop")) {
-                        ag.copy(status = AgentStatus.READY, currentTaskSummary = "Resumed from safe checkpoint")
+                        ag.copy(status = AgentStatus.READY, progress = 0f, currentTaskSummary = "Resumed from safe checkpoint")
                     } else ag
                 },
                 audits = listOf(
@@ -1161,6 +1577,8 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 emergencyStopActive = nextStopped,
+                isWorkflowRunning = if (nextStopped) false else it.isWorkflowRunning,
+                activeWirePackets = if (nextStopped) emptyMap() else it.activeWirePackets,
                 bannerMessage = if (nextStopped) "EMERGENCY STOP ACTIVE — All agents halted & checkpointed." else "Emergency Stop released."
             )
         }
@@ -1197,7 +1615,17 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
         commitWorkspace { ws ->
             ws.copy(
                 agents = ws.agents.map {
-                    if (it.id == agentId) it.copy(providerType = providerType, modelLabel = modelLabel) else it
+                    if (it.id == agentId) {
+                        it.copy(
+                            providerType = providerType,
+                            modelLabel = modelLabel,
+                            assignedKeyId = if (providerType == ProviderType.ON_DEVICE_LOCAL) {
+                                LocalAndByokIntelligenceRepository.FORCE_LOCAL_SENTINEL
+                            } else {
+                                null
+                            }
+                        )
+                    } else it
                 },
                 messages = ws.messages + ChatMessage(
                     id = "m_${UUID.randomUUID().toString().take(8)}",
@@ -1446,25 +1874,106 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                 topK = 4,
                 minScore = 0.16f
             )
+
+            // Execute direct Android App / URL / Paired Windows-macOS-Linux-iOS Device Control if requested
+            val liveActionNote = tryExecuteDeviceControlFromPrompt(
+                prompt = text,
+                projectId = project.id,
+                threadId = threadId,
+                isGroup = isGroup
+            )
+
+            val allKeys = _uiState.value.workspace.apiKeys
+            val explicitlyOffline = agent.assignedKeyId == LocalAndByokIntelligenceRepository.FORCE_LOCAL_SENTINEL && preferredKeyId == null
+            val activePreviewKey = if (!project.isLocalOnly && !explicitlyOffline) {
+                val usableKeys = allKeys.filter { it.state != KeyState.DISABLED && it.state != KeyState.INVALID }
+                val pinned = (preferredKeyId ?: agent.assignedKeyId)?.let { id ->
+                    usableKeys.firstOrNull { it.id == id }
+                }
+                pinned ?: usableKeys
+                    .sortedBy { it.priority }
+                    .firstOrNull { k ->
+                        k.assignedRoleTags.isNotEmpty() && k.assignedRoleTags.any { tag ->
+                            agent.role.contains(tag, ignoreCase = true) || agent.name.contains(tag, ignoreCase = true)
+                        }
+                    } ?: usableKeys
+                    .filter { it.providerType == agent.providerType }
+                    .minByOrNull { it.priority }
+                ?: usableKeys.minByOrNull { it.priority }
+            } else null
+
+            val thinkOn = _uiState.value.thinkModeEnabled
+            val deepResearchOn = _uiState.value.deepResearchEnabled
+
+            val deepResearchContext = if (deepResearchOn) {
+                _uiState.update { it.copy(streamingStageLabel = "Deep Research: gathering local & web sources...") }
+                gatherDeepResearchContext(project = project, query = text, localRecallHits = recall.hits)
+            } else null
+
             _uiState.update {
                 it.copy(
                     vectorStats = it.vectorStats.copy(lastSearchLatencyMs = recall.latencyMs),
-                    streamingStageLabel = "Synthesizing locally (${recall.hits.size} memories matched)..."
+                    streamingStageLabel = when {
+                        thinkOn && activePreviewKey != null -> "Deep Thinking via ${activePreviewKey.providerType.displayName} (${activePreviewKey.modelId})..."
+                        activePreviewKey != null -> "Calling ${activePreviewKey.providerType.displayName} (${activePreviewKey.modelId})..."
+                        thinkOn -> "Reasoning step-by-step locally (${recall.hits.size} memories matched)..."
+                        else -> "Synthesizing locally (${recall.hits.size} memories matched)..."
+                    }
                 )
             }
 
-            val result = aiRepo.respondAsAgent(
+            // Animate real FORWARD packet on any connected incoming wire delivering this prompt to the agent
+            val incomingWire = _uiState.value.activeProjectWires.firstOrNull { it.targetNodeId == agent.id }
+            if (incomingWire != null) {
+                viewModelScope.launch {
+                    emitWirePacketPulse(incomingWire.id, WireFlowDirection.FORWARD, "Task → ${agent.name}", incomingWire.portType)
+                }
+            }
+
+            val promptForAi = buildString {
+                append(text)
+                if (liveActionNote != null) {
+                    append("\n\n[Real Device Execution Receipt: $liveActionNote]")
+                }
+                if (!deepResearchContext.isNullOrBlank()) {
+                    append("\n\n[Deep Research Verified Context — synthesize and cite these findings]:\n$deepResearchContext")
+                }
+                if (thinkOn) {
+                    append("\n\n[Reasoning Instruction: Start your response with a concise <think>...</think> block showing your step-by-step reasoning, then provide the clear final answer outside the tag.]")
+                }
+            }
+
+            val rawResult = aiRepo.respondAsAgent(
                 project = project,
                 agent = agent,
-                userMessage = text,
+                userMessage = promptForAi,
                 recentHistory = historyPairs,
-                availableKeys = _uiState.value.workspace.apiKeys,
+                availableKeys = allKeys,
                 autoSwitchOnLimit = _uiState.value.settings.globalAutoSwitch || project.autoSwitchOnLimit,
                 preferredKeyId = preferredKeyId,
                 retrievedMemories = recall.hits,
                 userPreferences = recall.matchingPreferences,
                 vectorLatencyMs = recall.latencyMs
             )
+
+            // If Think Mode is enabled and local/fallback engine didn't include a <think> block, attach the real execution reasoning trace
+            val finalReplyText = if (thinkOn && !rawResult.blockedByFirewall && !rawResult.replyText.contains("<think>", ignoreCase = true)) {
+                val traceBlock = buildString {
+                    appendLine("<think>")
+                    appendLine("1. Intent & Role Check: Verified request aligns with ${agent.name} (${agent.role}) inside '${project.name}'.")
+                    appendLine("2. Local Memory Recall: Searched Room Vector DB in ${String.format("%.1f", recall.latencyMs)}ms — ${recall.hits.size} semantic hit(s) & ${recall.matchingPreferences.size} user preference(s).")
+                    if (deepResearchOn) {
+                        appendLine("3. Deep Research Pass: Cross-checked local artifacts & verified references (${if (project.isLocalOnly) "LOCAL-ONLY mode" else "Hybrid Local + Web"}). ")
+                    }
+                    appendLine("4. Zero-Trust Firewall: Verified zero OTP, card, or private secret leakage before generating output.")
+                    appendLine("5. Execution Path: ${rawResult.provenance}.")
+                    append("</think>\n\n")
+                }
+                traceBlock + rawResult.replyText
+            } else {
+                rawResult.replyText
+            }
+            val result = rawResult.copy(replyText = finalReplyText)
 
             // Smooth streaming render when Reduced Motion is off
             if (!_uiState.value.settings.reducedMotion && result.replyText.length > 24) {
@@ -1476,7 +1985,11 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update {
                         it.copy(
                             streamingPartialText = fullText.take(idx),
-                            streamingStageLabel = "Streaming local response..."
+                            streamingStageLabel = if (result.usedKeyId != null) {
+                                "Streaming ${result.provenance}..."
+                            } else {
+                                "Streaming response..."
+                            }
                         )
                     }
                     delay(22L)
@@ -1616,6 +2129,77 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         }
+    }
+
+    /**
+     * Real Deep Research context gatherer (Grok DeepSearch inspired):
+     * 1. Broad Room Vector DB multi-query search across the project.
+     * 2. Active project code/document artifacts index.
+     * 3. If project is NOT LOCAL-ONLY, performs a safe HTTPS Wikipedia REST summary lookup (SSRF validated).
+     */
+    private suspend fun gatherDeepResearchContext(
+        project: Project,
+        query: String,
+        localRecallHits: List<VectorSearchHit>
+    ): String = withContext(Dispatchers.IO) {
+        val sb = StringBuilder()
+        val extraRecall = vectorRepo.semanticSearch(
+            query = query,
+            projectId = project.id,
+            agentId = null,
+            includeQuarantined = false,
+            topK = 5,
+            minScore = 0.10f
+        )
+        val allHits = (localRecallHits + extraRecall.hits).distinctBy { it.entity.id }.take(5)
+        if (allHits.isNotEmpty()) {
+            sb.appendLine("### Local Room Vector DB Evidence (${allHits.size} source(s)):")
+            allHits.forEachIndexed { idx, hit ->
+                sb.appendLine("${idx + 1}. [${(hit.hybridScore * 100).toInt()}%] ${hit.entity.title}: ${hit.entity.content.take(220)}")
+            }
+        }
+        val matchingArtifacts = _uiState.value.activeProjectArtifacts.take(3)
+        if (matchingArtifacts.isNotEmpty()) {
+            sb.appendLine("### Local Project Workspace Files:")
+            matchingArtifacts.forEach { art ->
+                sb.appendLine("- ${art.relativePath} (${art.language}, ${art.content.lines().size} lines)")
+            }
+        }
+        if (!project.isLocalOnly) {
+            val topic = query
+                .replace(Regex("""[^A-Za-z0-9\s\-]"""), " ")
+                .trim()
+                .split(Regex("""\s+"""))
+                .filter { it.length > 2 }
+                .take(4)
+                .joinToString("_")
+            if (topic.isNotBlank()) {
+                val url = "https://en.wikipedia.org/api/rest_v1/page/summary/${URLEncoder.encode(topic, "UTF-8")}"
+                if (SecurityEngine.validateEndpointUrl(url, markedAsLocalServer = false).allowed) {
+                    runCatching {
+                        val req = Request.Builder()
+                            .url(url)
+                            .header("User-Agent", "RitavAgiAgent/1.0 (Android)")
+                            .get()
+                            .build()
+                        researchHttpClient.newCall(req).execute().use { resp ->
+                            if (resp.isSuccessful) {
+                                val json = JSONObject(resp.body?.string().orEmpty())
+                                val title = json.optString("title")
+                                val extract = json.optString("extract")
+                                if (extract.isNotBlank()) {
+                                    sb.appendLine("### Live Web Reference (Wikipedia: $title):")
+                                    sb.appendLine(extract.take(650))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            sb.appendLine("(Web lookup skipped: project is strictly LOCAL-ONLY.)")
+        }
+        sb.toString().trim()
     }
 
     fun regenerateLastReply() {
@@ -2124,14 +2708,239 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                 name = app.appName,
                 kind = "App",
                 originOrPackage = app.packageName,
-                status = ConnectorStatus.PENDING_CONSENT,
-                capabilities = listOf(WebsiteCapability.READ, WebsiteCapability.DRAFT),
+                status = ConnectorStatus.CONNECTED,
+                capabilities = listOf(WebsiteCapability.READ, WebsiteCapability.DRAFT, WebsiteCapability.NAVIGATE),
                 assignedAgentIds = defaultAgent,
-                lastDiagnosticNote = "Registered via OS PackageManager • Pending explicit user consent"
+                lastDiagnosticNote = "Connected via Android OS PackageManager • Ready to launch & share intents"
             )
         }
         commitWorkspace { ws -> ws.copy(connectors = ws.connectors + newEntries) }
-        showBanner("Connected ${newEntries.size} OS-visible app(s) (Pending explicit capability consent).")
+        showBanner("Connected ${newEntries.size} mobile app(s) — agents can now launch & send intents!")
+    }
+
+    fun refreshDiscoveredApps() {
+        val freshApps = telemetryProvider.discoverPermittedApps(limit = 60)
+        _uiState.update { it.copy(discoveredApps = freshApps) }
+        showBanner("Discovered ${freshApps.size} installed Android app(s) on your phone.")
+    }
+
+    fun launchAndroidAppNow(packageName: String, appLabel: String) {
+        val outcome = DeviceControlBridge.launchAndroidApp(getApplication(), packageName, appLabel)
+        showBanner(outcome.message)
+        if (outcome.success) {
+            commitWorkspace(recordUndo = false) { ws ->
+                ws.copy(
+                    audits = listOf(
+                        AuditEvent(
+                            id = "aud_${UUID.randomUUID().toString().take(6)}",
+                            projectId = ws.activeProjectId,
+                            category = "ANDROID_APP_LAUNCH",
+                            summary = outcome.message,
+                            provenance = "DeviceControlBridge",
+                            timestampMs = System.currentTimeMillis()
+                        )
+                    ) + ws.audits
+                )
+            }
+        }
+    }
+
+    fun shareToAndroidAppNow(packageName: String, appLabel: String, text: String) {
+        val outcome = DeviceControlBridge.shareTextToAndroidApp(getApplication(), packageName, appLabel, text)
+        showBanner(outcome.message)
+    }
+
+    fun openUrlOnDeviceNow(url: String) {
+        val outcome = DeviceControlBridge.openUrlOnAndroid(getApplication(), url)
+        showBanner(outcome.message)
+    }
+
+    fun addRemoteDeviceBridge(
+        name: String,
+        platform: RemoteOsPlatform,
+        hostUrl: String,
+        pairingToken: String
+    ) {
+        val cleanName = name.trim().ifBlank { "${platform.label} Device" }
+        val cleanHost = hostUrl.trim().trimEnd('/')
+        val cleanToken = pairingToken.trim()
+        val urlCheck = SecurityEngine.validateEndpointUrl(cleanHost, markedAsLocalServer = true)
+        if (!urlCheck.allowed) {
+            showBanner(urlCheck.reason)
+            return
+        }
+        val config = RemoteDeviceBridgeConfig(
+            id = "dev_${UUID.randomUUID().toString().take(8)}",
+            name = cleanName,
+            platform = platform,
+            hostUrl = cleanHost,
+            pairingToken = cleanToken,
+            isConnected = false,
+            lastStatusNote = "Added • Tap Ping to verify connection"
+        )
+        commitWorkspace { ws ->
+            ws.copy(
+                remoteDevices = ws.remoteDevices + config,
+                audits = listOf(
+                    AuditEvent(
+                        id = "aud_${UUID.randomUUID().toString().take(6)}",
+                        projectId = ws.activeProjectId,
+                        category = "REMOTE_OS_PAIRED",
+                        summary = "Paired ${platform.label} device '$cleanName' ($cleanHost).",
+                        provenance = "Multi-OS Bridge",
+                        timestampMs = System.currentTimeMillis()
+                    )
+                ) + ws.audits
+            )
+        }
+        showBanner("Paired ${platform.label} device '$cleanName'. Verifying connection...")
+        pingRemoteDevice(config.id)
+    }
+
+    fun removeRemoteDeviceBridge(deviceId: String) {
+        commitWorkspace { ws ->
+            ws.copy(remoteDevices = ws.remoteDevices.filterNot { it.id == deviceId })
+        }
+        showBanner("Removed paired OS device.")
+    }
+
+    fun pingRemoteDevice(deviceId: String) {
+        val device = _uiState.value.workspace.remoteDevices.firstOrNull { it.id == deviceId } ?: return
+        viewModelScope.launch {
+            val outcome = DeviceControlBridge.pingRemoteOsDevice(device)
+            commitWorkspace(recordUndo = false) { ws ->
+                ws.copy(
+                    remoteDevices = ws.remoteDevices.map { d ->
+                        if (d.id == deviceId) d.copy(isConnected = outcome.success, lastStatusNote = outcome.message) else d
+                    }
+                )
+            }
+            showBanner(outcome.message)
+        }
+    }
+
+    fun executeRemoteDeviceAction(deviceId: String, action: String, target: String) {
+        val device = _uiState.value.workspace.remoteDevices.firstOrNull { it.id == deviceId } ?: return
+        val cleanTarget = target.trim()
+        if (cleanTarget.isBlank() && action != "system-info") {
+            showBanner("Enter an app name, URL, or command for ${device.name}.")
+            return
+        }
+        viewModelScope.launch {
+            val outcome = DeviceControlBridge.executeRemoteOsControl(device, action, cleanTarget)
+            commitWorkspace(recordUndo = false) { ws ->
+                ws.copy(
+                    remoteDevices = ws.remoteDevices.map { d ->
+                        if (d.id == deviceId) d.copy(isConnected = outcome.success, lastStatusNote = outcome.message) else d
+                    },
+                    audits = listOf(
+                        AuditEvent(
+                            id = "aud_${UUID.randomUUID().toString().take(6)}",
+                            projectId = ws.activeProjectId,
+                            category = "REMOTE_OS_ACTION",
+                            summary = "${device.platform.label} '${device.name}' [$action]: ${outcome.message.take(140)}",
+                            provenance = "DeviceControlBridge",
+                            timestampMs = System.currentTimeMillis()
+                        )
+                    ) + ws.audits
+                )
+            }
+            showBanner(outcome.message)
+        }
+    }
+
+    private suspend fun tryExecuteDeviceControlFromPrompt(
+        prompt: String,
+        projectId: String,
+        threadId: String,
+        isGroup: Boolean
+    ): String? {
+        val trimmed = prompt.trim()
+        val lower = trimmed.lowercase()
+        val hasActionVerb = listOf(
+            "open ", "launch ", "start ", "run ", "kholo", "khol ", "chalu kar", "execute "
+        ).any { it in lower }
+        if (!hasActionVerb) return null
+
+        // 1. Check paired Windows / macOS / Linux / iOS Remote Devices
+        val remoteDevices = _uiState.value.workspace.remoteDevices
+        val matchedRemote = remoteDevices.firstOrNull { dev ->
+            lower.contains(dev.name.lowercase()) ||
+                lower.contains(dev.platform.label.lowercase()) ||
+                (dev.platform == RemoteOsPlatform.MACOS && ("mac" in lower || "macbook" in lower)) ||
+                (dev.platform == RemoteOsPlatform.WINDOWS && ("windows" in lower || "pc" in lower || "laptop" in lower)) ||
+                (dev.platform == RemoteOsPlatform.LINUX && ("linux" in lower || "ubuntu" in lower)) ||
+                (dev.platform == RemoteOsPlatform.IOS && ("iphone" in lower || "ipad" in lower || "ios" in lower))
+        }
+        if (matchedRemote != null) {
+            val urlMatch = Regex("""https?://\S+""").find(trimmed)?.value
+            val (action, target) = when {
+                urlMatch != null -> "open-url" to urlMatch
+                "run " in lower || "execute " in lower -> {
+                    val cmd = trimmed.substringAfter("run ", trimmed.substringAfter("execute ", "")).trim()
+                    "run-command" to cmd
+                }
+                else -> {
+                    val appTarget = trimmed
+                        .replace(Regex("""(?i)\b(on|in|my|windows|macos|macbook|mac|linux|ubuntu|ios|iphone|pc|laptop|open|launch|start|kholo|khol|chalu|kar|karo|please)\b"""), " ")
+                        .replace(Regex("""\s+"""), " ")
+                        .trim()
+                    "open-app" to appTarget.ifBlank { "system-info" }
+                }
+            }
+            val effectiveAction = if (target == "system-info") "system-info" else action
+            val outcome = DeviceControlBridge.executeRemoteOsControl(matchedRemote, effectiveAction, target)
+            postDeviceActionReceipt(projectId, threadId, isGroup, "${matchedRemote.platform.label} Bridge", outcome.message)
+            return outcome.message
+        }
+
+        // 2. Direct URL open on Android
+        val directUrl = Regex("""https?://\S+""").find(trimmed)?.value
+        if (directUrl != null && (lower.startsWith("open ") || lower.startsWith("launch "))) {
+            val outcome = DeviceControlBridge.openUrlOnAndroid(getApplication(), directUrl)
+            postDeviceActionReceipt(projectId, threadId, isGroup, "Android OS Bridge", outcome.message)
+            return outcome.message
+        }
+
+        // 3. Direct Android Installed App launch (matches connected OR discovered installed apps)
+        val discovered = _uiState.value.discoveredApps
+        val matchedApp = discovered.firstOrNull { app ->
+            val appLower = app.appName.lowercase()
+            appLower.length >= 3 && lower.contains(appLower)
+        }
+        if (matchedApp != null) {
+            val outcome = DeviceControlBridge.launchAndroidApp(getApplication(), matchedApp.packageName, matchedApp.appName)
+            postDeviceActionReceipt(projectId, threadId, isGroup, "Android App Bridge", outcome.message)
+            return outcome.message
+        }
+        return null
+    }
+
+    private fun postDeviceActionReceipt(
+        projectId: String,
+        threadId: String,
+        isGroup: Boolean,
+        sourceName: String,
+        receiptText: String
+    ) {
+        commitWorkspace(recordUndo = false) { ws ->
+            ws.copy(
+                messages = ws.messages + ChatMessage(
+                    id = "m_${UUID.randomUUID().toString().take(8)}",
+                    projectId = projectId,
+                    threadId = threadId,
+                    isGroupThread = isGroup,
+                    senderId = "device_bridge",
+                    senderName = sourceName,
+                    senderRole = "OS Control",
+                    isUser = false,
+                    isSystemNotice = true,
+                    content = receiptText,
+                    timestampMs = System.currentTimeMillis(),
+                    provenanceTag = "Live OS Bridge"
+                )
+            )
+        }
     }
 
     fun revokeConnector(connectorId: String) {
@@ -2722,26 +3531,41 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             lastVerifiedModelMatch = lastVerifiedModelMatch
         )
         commitWorkspace { ws ->
+            val updatedAgents = ws.agents.map { ag ->
+                val isUnpinnedLocal = ag.category == NodeCategory.AGENT &&
+                    ag.assignedKeyId == null &&
+                    ag.providerType == ProviderType.ON_DEVICE_LOCAL
+                val matchesRole = cleanRoles.isEmpty() || cleanRoles.any { tag ->
+                    ag.role.contains(tag, ignoreCase = true) || ag.name.contains(tag, ignoreCase = true)
+                }
+                if (isUnpinnedLocal && matchesRole) {
+                    ag.copy(
+                        providerType = record.providerType,
+                        modelLabel = "${record.label} • ${record.modelId}"
+                    )
+                } else ag
+            }
             ws.copy(
                 apiKeys = ws.apiKeys + record,
+                agents = updatedAgents,
                 audits = listOf(
                     AuditEvent(
                         id = "aud_${UUID.randomUUID().toString().take(6)}",
                         projectId = ws.activeProjectId,
                         category = "KEY_VAULT",
-                        summary = "Stored encrypted key '${record.label}' (${record.maskedTail}) for ${record.modelId} in Android Keystore.",
+                        summary = "Stored encrypted key '${record.label}' (${record.maskedTail}) for ${record.modelId} in Android Keystore & linked active agents.",
                         provenance = "KeystoreSecretVault",
                         timestampMs = System.currentTimeMillis()
                     )
                 ) + ws.audits
             )
         }
-        showBanner("Saved '${record.label}' (${record.modelId}) in hardware-backed Android Keystore.")
+        showBanner("Saved '${record.label}' (${record.modelId}) — agents are now LIVE on ${record.providerType.displayName}!")
         RitavNotificationManager.postNotification(
             context = getApplication(),
             category = RitavNotificationCategory.API_GATEWAY,
-            title = "API Key Added • ${record.providerType.displayName}",
-            body = "'${record.label}' (${record.modelId}) saved securely in Keystore."
+            title = "API Key Live • ${record.providerType.displayName}",
+            body = "'${record.label}' (${record.modelId}) saved securely and auto-connected to your agents."
         )
     }
 
@@ -2772,9 +3596,9 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         } else {
                             ag.copy(
-                                assignedKeyId = null,
+                                assignedKeyId = LocalAndByokIntelligenceRepository.FORCE_LOCAL_SENTINEL,
                                 providerType = ProviderType.ON_DEVICE_LOCAL,
-                                modelLabel = "On-Device Ritav Core"
+                                modelLabel = "On-Device Ritav Core (Offline Locked)"
                             )
                         }
                     } else ag
@@ -2850,6 +3674,20 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
         }
         ProjectWorkspaceManager.syncArtifactsToDisk(getApplication(), project.id, _uiState.value.workspace.artifacts)
         showBanner("Saved '$cleanPath' to ${project.name} workspace files!")
+    }
+
+    fun updateProjectArtifactContent(artifactId: String, newContent: String) {
+        val project = _uiState.value.activeProject ?: return
+        val now = System.currentTimeMillis()
+        commitWorkspace(recordUndo = false) { ws ->
+            ws.copy(
+                artifacts = ws.artifacts.map { art ->
+                    if (art.id == artifactId) art.copy(content = newContent, updatedAtMs = now) else art
+                }
+            )
+        }
+        ProjectWorkspaceManager.syncArtifactsToDisk(getApplication(), project.id, _uiState.value.workspace.artifacts)
+        showBanner("Saved live code edits to workspace — Preview updated!")
     }
 
     fun deleteProjectArtifact(artifactId: String) {

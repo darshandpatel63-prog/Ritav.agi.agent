@@ -21,10 +21,12 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.GppGood
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -47,6 +49,7 @@ import ai.ritav.agiagent.ui.governance.AddScopedWebsiteDialog
 import ai.ritav.agiagent.ui.governance.ComputerUseVerifierCard
 import ai.ritav.agiagent.ui.governance.ConnectorMatrixCard
 import ai.ritav.agiagent.ui.governance.GovernanceStudioDialog
+import ai.ritav.agiagent.ui.governance.MultiOsRemoteControlSection
 import ai.ritav.agiagent.ui.governance.ProMaxApprovalCard
 import ai.ritav.agiagent.ui.governance.RealAndroidAppRow
 import ai.ritav.agiagent.ui.theme.LocalRitavGlass
@@ -85,11 +88,11 @@ fun ApprovalsConnectorsScreen(
     val connectedPackages = remember(connectors) { connectors.map { it.originOrPackage }.toSet() }
 
     val filteredApps = remember(uiState.discoveredApps, appQuery) {
-        if (appQuery.isBlank()) uiState.discoveredApps.take(10)
+        if (appQuery.isBlank()) uiState.discoveredApps.take(30)
         else uiState.discoveredApps.filter {
             it.appName.contains(appQuery, ignoreCase = true) ||
                 it.packageName.contains(appQuery, ignoreCase = true)
-        }.take(16)
+        }.take(40)
     }
 
     LazyColumn(
@@ -259,20 +262,47 @@ fun ApprovalsConnectorsScreen(
             )
         }
 
-        // Section 3: Honest Android App Discovery Pro (Real App Icons + Multi-Select Batch Connect)
+        // Section 2.5: Multi-OS Full Device Control (Windows, macOS, Linux, iOS)
+        item {
+            Spacer(modifier = Modifier.height(4.dp))
+            MultiOsRemoteControlSection(
+                devices = uiState.workspace.remoteDevices,
+                reducedMotion = uiState.settings.reducedMotion,
+                onAddDevice = { name, platform, url, token ->
+                    viewModel.addRemoteDeviceBridge(name, platform, url, token)
+                },
+                onRemoveDevice = { viewModel.removeRemoteDeviceBridge(it) },
+                onPingDevice = { viewModel.pingRemoteDevice(it) },
+                onExecuteAction = { id, action, target ->
+                    viewModel.executeRemoteDeviceAction(id, action, target)
+                }
+            )
+        }
+
+        // Section 3: Honest Android App Discovery Pro (Real App Icons + Multi-Select Batch Connect + Direct Launch)
         item {
             Spacer(modifier = Modifier.height(4.dp))
             ProMaxSectionHeader(
                 icon = Icons.Default.Apps,
-                title = "OS-Permitted App Discovery Pro (§19)",
-                subtitle = "Real Android icons from PackageManager launcher visibility (zero fabricated inventory).",
-                tint = glass.neonMint
+                title = "Connected Mobile Apps (${uiState.discoveredApps.size} Installed)",
+                subtitle = "Launch installed Android apps directly or let agents open them via Chat (e.g. 'open YouTube').",
+                tint = glass.neonMint,
+                trailing = {
+                    OutlinedButton(
+                        onClick = { viewModel.refreshDiscoveredApps() },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Icon(Icons.Default.Refresh, null, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Rescan", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
             )
             Spacer(modifier = Modifier.height(8.dp))
             OutlinedTextField(
                 value = appQuery,
                 onValueChange = { appQuery = it },
-                placeholder = { Text("Search OS-visible apps...") },
+                placeholder = { Text("Search installed mobile apps (WhatsApp, Chrome, YouTube)...") },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth().testTag("app_discovery_search")
@@ -306,7 +336,8 @@ fun ApprovalsConnectorsScreen(
                         selectedAppPkgs + app.packageName
                     }
                 },
-                onQuickConnect = { viewModel.connectDiscoveredApp(app) }
+                onQuickConnect = { viewModel.connectDiscoveredApp(app) },
+                onLaunchApp = { viewModel.launchAndroidAppNow(app.packageName, app.appName) }
             )
         }
 

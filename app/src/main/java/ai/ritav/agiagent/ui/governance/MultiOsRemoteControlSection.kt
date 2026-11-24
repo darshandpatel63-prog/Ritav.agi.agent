@@ -1,0 +1,344 @@
+package ai.ritav.agiagent.ui.governance
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Launch
+import androidx.compose.material.icons.filled.PhoneIphone
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import ai.ritav.agiagent.domain.RemoteDeviceBridgeConfig
+import ai.ritav.agiagent.domain.RemoteOsPlatform
+import ai.ritav.agiagent.ui.components.LiveStatusBeacon
+import ai.ritav.agiagent.ui.components.ProMaxSectionHeader
+import ai.ritav.agiagent.ui.components.SpatialGlassCard
+import ai.ritav.agiagent.ui.theme.LocalRitavGlass
+
+/**
+ * Full Multi-OS Control Hub (Windows, macOS, Linux, iOS) secured by Zero-Trust Pairing Token.
+ * Lets users pair their desktop/laptop/iOS devices running the Ritav Companion app and run real
+ * OS actions directly from Android or via Agent Chat commands.
+ */
+@Composable
+fun MultiOsRemoteControlSection(
+    devices: List<RemoteDeviceBridgeConfig>,
+    reducedMotion: Boolean,
+    onAddDevice: (name: String, platform: RemoteOsPlatform, hostUrl: String, token: String) -> Unit,
+    onRemoveDevice: (String) -> Unit,
+    onPingDevice: (String) -> Unit,
+    onExecuteAction: (deviceId: String, action: String, target: String) -> Unit
+) {
+    val glass = LocalRitavGlass.current
+    var showAddDialog by remember { mutableStateOf(false) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        ProMaxSectionHeader(
+            icon = Icons.Default.Devices,
+            title = "Multi-OS Full Device Control",
+            subtitle = "Pair & control Windows, macOS, Linux & iOS from Ritav agents (Launch apps, open URLs, run OS commands).",
+            tint = glass.neonCyan,
+            trailing = {
+                Button(
+                    onClick = { showAddDialog = true },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.testTag("pair_remote_os_btn")
+                ) {
+                    Icon(Icons.Default.Add, null, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Pair OS", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        )
+
+        if (devices.isEmpty()) {
+            SpatialGlassCard(accentColor = glass.neonCyan, modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Control Windows, macOS, Linux & iOS from one agent workspace",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "1. Run Ritav Agi-Agent Desktop (.exe on Windows, .app on macOS, or Linux binary) on your computer on the same Wi-Fi.\n" +
+                            "2. Copy the LAN URL & Pairing Token shown inside the Desktop app.\n" +
+                            "3. Tap 'Pair OS' above — then tell any agent in Chat: \"on Windows open notepad\" or \"on Mac open Safari\"!",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        } else {
+            devices.forEach { device ->
+                RemoteOsDeviceCard(
+                    device = device,
+                    reducedMotion = reducedMotion,
+                    onPing = { onPingDevice(device.id) },
+                    onRemove = { onRemoveDevice(device.id) },
+                    onExecute = { action, target -> onExecuteAction(device.id, action, target) }
+                )
+            }
+        }
+    }
+
+    if (showAddDialog) {
+        PairRemoteOsDeviceDialog(
+            onPair = { name, platform, url, token ->
+                onAddDevice(name, platform, url, token)
+                showAddDialog = false
+            },
+            onDismiss = { showAddDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun RemoteOsDeviceCard(
+    device: RemoteDeviceBridgeConfig,
+    reducedMotion: Boolean,
+    onPing: () -> Unit,
+    onRemove: () -> Unit,
+    onExecute: (action: String, target: String) -> Unit
+) {
+    val glass = LocalRitavGlass.current
+    var commandInput by remember(device.id) { mutableStateOf("") }
+    val statusColor = if (device.isConnected) glass.neonMint else glass.neonAmber
+
+    SpatialGlassCard(
+        accentColor = statusColor,
+        modifier = Modifier.fillMaxWidth().testTag("remote_device_card_${device.id}")
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = if (device.platform == RemoteOsPlatform.IOS) Icons.Default.PhoneIphone else Icons.Default.Computer,
+                        contentDescription = device.platform.label,
+                        tint = glass.neonCyan,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column {
+                        Text(
+                            text = "${device.name} • ${device.platform.label}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = device.hostUrl,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                LiveStatusBeacon(
+                    label = if (device.isConnected) "ONLINE" else "STANDBY",
+                    tint = statusColor,
+                    reducedMotion = reducedMotion
+                )
+                IconButton(onClick = onRemove, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Default.Delete, contentDescription = "Unpair device", tint = glass.neonCoral, modifier = Modifier.size(18.dp))
+                }
+            }
+
+            if (device.lastStatusNote.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, statusColor.copy(alpha = 0.35f))
+                ) {
+                    Text(
+                        text = device.lastStatusNote,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.fillMaxWidth().padding(8.dp)
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = commandInput,
+                onValueChange = { commandInput = it },
+                placeholder = {
+                    Text(
+                        when (device.platform) {
+                            RemoteOsPlatform.WINDOWS -> "App (notepad, calc), URL, or PowerShell command..."
+                            RemoteOsPlatform.MACOS -> "App (Safari, Notes), URL, or zsh/osascript command..."
+                            RemoteOsPlatform.LINUX -> "App (firefox, code), URL, or bash command..."
+                            RemoteOsPlatform.IOS -> "Shortcut name, URL scheme, or iOS Bridge action..."
+                        },
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onPing,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Icon(Icons.Default.Refresh, null, modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Ping", style = MaterialTheme.typography.labelSmall)
+                }
+                Button(
+                    onClick = { onExecute("open-app", commandInput) },
+                    enabled = commandInput.isNotBlank(),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Icon(Icons.Default.Launch, null, modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Open App", style = MaterialTheme.typography.labelSmall)
+                }
+                OutlinedButton(
+                    onClick = { onExecute("open-url", commandInput) },
+                    enabled = commandInput.isNotBlank(),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text("Open URL", style = MaterialTheme.typography.labelSmall)
+                }
+                OutlinedButton(
+                    onClick = { onExecute("run-command", commandInput) },
+                    enabled = commandInput.isNotBlank(),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Icon(Icons.Default.Terminal, null, modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Run Cmd", style = MaterialTheme.typography.labelSmall)
+                }
+                OutlinedButton(
+                    onClick = { onExecute("system-info", "") },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text("OS Info", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PairRemoteOsDeviceDialog(
+    onPair: (name: String, platform: RemoteOsPlatform, hostUrl: String, token: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var platform by remember { mutableStateOf(RemoteOsPlatform.WINDOWS) }
+    var name by remember { mutableStateOf("My Windows PC") }
+    var hostUrl by remember { mutableStateOf("http://192.168.1.10:7742") }
+    var token by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Pair Windows / macOS / Linux / iOS") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Select the target operating system and enter the LAN URL + Pairing Token displayed by Ritav Agi-Agent Companion.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    RemoteOsPlatform.entries.forEach { os ->
+                        FilterChip(
+                            selected = platform == os,
+                            onClick = {
+                                platform = os
+                                if (name.startsWith("My ")) {
+                                    name = "My ${os.label}"
+                                }
+                            },
+                            label = { Text(os.label, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Device Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = hostUrl,
+                    onValueChange = { hostUrl = it },
+                    label = { Text("LAN / Tailscale URL *") },
+                    placeholder = { Text("http://192.168.1.10:7742") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = token,
+                    onValueChange = { token = it },
+                    label = { Text("Pairing Token (X-Ritav-Token) *") },
+                    placeholder = { Text("Shown in Desktop / iOS Companion app") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onPair(name, platform, hostUrl, token) },
+                enabled = hostUrl.isNotBlank() && token.isNotBlank()
+            ) {
+                Text("Pair & Verify")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}

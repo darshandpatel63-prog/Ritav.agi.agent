@@ -91,7 +91,7 @@ class DeviceTelemetryProvider(private val context: Context) {
     /**
      * Honest Android OS-permitted app discovery using PackageManager launcher query.
      */
-    fun discoverPermittedApps(limit: Int = 24): List<DiscoveredAndroidApp> {
+    fun discoverPermittedApps(limit: Int = 60): List<DiscoveredAndroidApp> {
         val pm = context.packageManager
         val intent = Intent(Intent.ACTION_MAIN, null).addCategory(Intent.CATEGORY_LAUNCHER)
         val resolved = runCatching { pm.queryIntentActivities(intent, 0) }.getOrDefault(emptyList())

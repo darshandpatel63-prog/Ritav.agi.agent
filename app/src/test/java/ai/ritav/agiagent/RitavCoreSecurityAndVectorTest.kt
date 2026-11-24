@@ -1,15 +1,33 @@
 package ai.ritav.agiagent
 
+import ai.ritav.agiagent.data.AgentReplyResult
+import ai.ritav.agiagent.data.AiIntelligenceRepository
 import ai.ritav.agiagent.data.AppThemeMode
+import ai.ritav.agiagent.data.KeyTestOutcome
 import ai.ritav.agiagent.data.ProjectWorkspaceManager
+import ai.ritav.agiagent.data.SeedWorkspaceFactory
 import ai.ritav.agiagent.data.UserSettingsState
+import ai.ritav.agiagent.data.WorkflowExecutionEngine
+import ai.ritav.agiagent.data.vector.LocalVectorMemoryRepository
 import ai.ritav.agiagent.data.vector.OnDeviceEmbedder
+import ai.ritav.agiagent.data.vector.UserPreferenceContextEntity
+import ai.ritav.agiagent.data.vector.VectorMemoryDao
+import ai.ritav.agiagent.data.vector.VectorMemoryEntity
+import ai.ritav.agiagent.data.vector.VectorSearchHit
+import ai.ritav.agiagent.domain.ActiveWirePacket
 import ai.ritav.agiagent.domain.AgentNode
 import ai.ritav.agiagent.domain.AgentSpecies
+import ai.ritav.agiagent.domain.AgentStatus
+import ai.ritav.agiagent.domain.ApiKeyRecord
+import ai.ritav.agiagent.domain.GraphWire
+import ai.ritav.agiagent.domain.KeyState
+import ai.ritav.agiagent.domain.NodeCategory
 import ai.ritav.agiagent.domain.PortType
 import ai.ritav.agiagent.domain.Project
 import ai.ritav.agiagent.domain.ProviderType
 import ai.ritav.agiagent.domain.WebsiteCapability
+import ai.ritav.agiagent.domain.WireFlowDirection
+import ai.ritav.agiagent.domain.WorkflowRunStatus
 import java.io.ByteArrayInputStream
 import java.util.zip.ZipInputStream
 import ai.ritav.agiagent.i18n.LocalizedStrings
@@ -18,9 +36,13 @@ import ai.ritav.agiagent.security.SecurityEngine
 import ai.ritav.agiagent.security.WorkspaceCryptoEnvelope
 import ai.ritav.agiagent.viewmodel.AgentAvatarStatusViewModel
 import ai.ritav.agiagent.viewmodel.AgentProcessingStatus
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
@@ -329,5 +351,172 @@ class RitavCoreSecurityAndVectorTest {
             assertTrue("Missing official apiKeyPageUrl for ${pt.name}", pt.apiKeyPageUrl.startsWith("https://"))
             assertTrue("Expected suggestedModels for ${pt.name}", pt.suggestedModels.isNotEmpty())
         }
+    }
+
+    @Test
+    fun wiresDefaultToBidirectionalWithZeroIdlePulseAndSeededWorkspaceIsHonest() {
+        val w = GraphWire("w1", "p1", "a1", "out_task", "a2", "in_task", PortType.TASK, "Delegate")
+        assertFalse("Wires must never animate while idle", w.isActivePulse)
+        assertTrue("Wires must support bidirectional return-review by default", w.isBidirectional)
+
+        val seed = SeedWorkspaceFactory.createInitialWorkspace()
+        assertTrue("Seeded wires must not have idle pulses", seed.wires.none { it.isActivePulse })
+        assertTrue("Seeded agents must not pretend to be WORKING when idle", seed.agents.none { it.status == AgentStatus.WORKING })
+    }
+
+    @Test
+    fun workflowEngineExecutesTransformConditionBranchingAndBidirectionalReview() = runBlocking {
+        val fakeAi = object : AiIntelligenceRepository {
+            override suspend fun respondAsAgent(
+                project: Project,
+                agent: AgentNode,
+                userMessage: String,
+                recentHistory: List<Pair<String, String>>,
+                availableKeys: List<ApiKeyRecord>,
+                autoSwitchOnLimit: Boolean,
+                preferredKeyId: String?,
+                retrievedMemories: List<VectorSearchHit>,
+                userPreferences: List<UserPreferenceContextEntity>,
+                vectorLatencyMs: Float
+            ): AgentReplyResult = AgentReplyResult(
+                replyText = "[${agent.name}] Done: ${userMessage.take(40)}",
+                provenance = "Test Engine"
+            )
+
+            override suspend fun testByokKey(record: ApiKeyRecord) = KeyTestOutcome(
+                success = true,
+                latencyMs = 1L,
+                suggestedState = KeyState.ACTIVE,
+                message = "OK"
+            )
+
+            override suspend fun testRawConnectionAndModel(
+                providerType: ProviderType,
+                baseUrl: String,
+                rawSecret: String,
+                modelId: String,
+                isLocalServer: Boolean
+            ) = KeyTestOutcome(
+                success = true,
+                latencyMs = 1L,
+                suggestedState = KeyState.ACTIVE,
+                message = "OK"
+            )
+        }
+        val emptyDao = object : VectorMemoryDao {
+            override fun observeAllMemories(): Flow<List<VectorMemoryEntity>> = flowOf(emptyList())
+            override fun observeProjectMemories(projectId: String): Flow<List<VectorMemoryEntity>> = flowOf(emptyList())
+            override suspend fun getScopedCandidates(
+                projectId: String,
+                agentId: String?,
+                includeQuarantined: Boolean
+            ): List<VectorMemoryEntity> = emptyList()
+            override suspend fun getAllCandidates(includeQuarantined: Boolean): List<VectorMemoryEntity> = emptyList()
+            override suspend fun countMemories(): Int = 0
+            override suspend fun upsertMemory(entity: VectorMemoryEntity) {}
+            override suspend fun upsertMemories(entities: List<VectorMemoryEntity>) {}
+            override suspend fun setPinned(id: String, pinned: Boolean) {}
+            override suspend fun setQuarantined(id: String, quarantined: Boolean) {}
+            override suspend fun updateTrustZone(id: String, trustZone: String, confidence: Float) {}
+            override suspend fun markAccessed(ids: List<String>, nowMs: Long) {}
+            override suspend fun deleteMemoryById(id: String) {}
+            override suspend fun purgeExpired(nowMs: Long): Int = 0
+            override fun observePreferences(): Flow<List<UserPreferenceContextEntity>> = flowOf(emptyList())
+            override suspend fun getAllPreferences(): List<UserPreferenceContextEntity> = emptyList()
+            override suspend fun countPreferences(): Int = 0
+            override suspend fun upsertPreference(entity: UserPreferenceContextEntity) {}
+            override suspend fun upsertPreferences(entities: List<UserPreferenceContextEntity>) {}
+            override suspend fun deletePreferenceById(id: String) {}
+        }
+        val engine = WorkflowExecutionEngine(
+            context = null,
+            aiRepo = fakeAi,
+            vectorRepo = LocalVectorMemoryRepository(emptyDao)
+        )
+
+        val proj = Project("p_wf", "Workflow Test", "Test", "Run cleanly", isLocalOnly = true, createdAtMs = 1L)
+        val inputNode = AgentNode("n_in", proj.id, "Start", "Trigger", AgentSpecies.AEGIS_CUB, NodeCategory.INPUT, "", x = 0f, y = 0f)
+        val transformNode = AgentNode(
+            "n_tr", proj.id, "Transform", "Format", AgentSpecies.AEGIS_CUB, NodeCategory.DATA_TRANSFORM, "", x = 0f, y = 0f,
+            nodeConfig = mapOf("mode" to "uppercase", "template" to "READY:{{input}}")
+        )
+        val ifNode = AgentNode(
+            "n_if", proj.id, "Check Ready", "Branch", AgentSpecies.AEGIS_CUB, NodeCategory.CONDITION_IF, "", x = 0f, y = 0f,
+            nodeConfig = mapOf("operator" to "contains", "value" to "READY:LAUNCH")
+        )
+        val supervisor = AgentNode("n_sup", proj.id, "Lead", "Coordinator", AgentSpecies.AURELIA_ORB, NodeCategory.AGENT, "", x = 0f, y = 0f)
+        val specialist = AgentNode("n_dev", proj.id, "Coder", "Developer", AgentSpecies.TURBO_CAT, NodeCategory.AGENT, "", x = 0f, y = 0f)
+        val falseSink = AgentNode("n_false", proj.id, "False Sink", "Unused", AgentSpecies.AEGIS_CUB, NodeCategory.OUTPUT, "", x = 0f, y = 0f)
+
+        val wires = listOf(
+            GraphWire("w1", proj.id, "n_in", "out_data", "n_tr", "in_data", PortType.DATA, "Start->Transform"),
+            GraphWire("w2", proj.id, "n_tr", "out_data", "n_if", "in_data", PortType.DATA, "Transform->If"),
+            GraphWire("w3", proj.id, "n_if", "out_data", "n_sup", "in_task", PortType.DATA, "True"),
+            GraphWire("w4", proj.id, "n_if", "out_data", "n_false", "in_data", PortType.DATA, "False"),
+            GraphWire("w5", proj.id, "n_sup", "out_task", "n_dev", "in_task", PortType.TASK, "Delegate", isBidirectional = true)
+        )
+
+        val observedPackets = mutableListOf<ActiveWirePacket?>()
+        val outcome = engine.executeGraph(
+            project = proj,
+            nodes = listOf(inputNode, transformNode, ifNode, supervisor, specialist, falseSink),
+            wires = wires,
+            initialInput = "launch",
+            availableKeys = emptyList(),
+            autoSwitchOnLimit = false,
+            reducedMotion = true,
+            isCancelled = { false },
+            onNodeActive = { _, _, _ -> },
+            onNodeDone = { _, _, _ -> },
+            onWirePacket = { observedPackets.add(it) }
+        )
+
+        assertEquals(WorkflowRunStatus.COMPLETED, outcome.run.status)
+        assertTrue("False branch should NOT have executed", outcome.run.steps.none { it.nodeId == "n_false" })
+        assertTrue("Bidirectional REVERSE_REVIEW step must run", outcome.run.steps.any { it.direction == "REVERSE_REVIEW" })
+        assertTrue(
+            "Expected REVERSE packet on bidirectional wire w5",
+            observedPackets.filterNotNull().any { it.wireId == "w5" && it.direction == WireFlowDirection.REVERSE }
+        )
+        assertNull("Wire packets must clear to null when execution finishes", observedPackets.lastOrNull())
+
+        // Verify LOCAL-ONLY blocks HTTP_REQUEST node
+        val httpNode = AgentNode(
+            "n_http", proj.id, "Call API", "HTTP", AgentSpecies.AEGIS_CUB, NodeCategory.HTTP_REQUEST, "", x = 0f, y = 0f,
+            nodeConfig = mapOf("url" to "https://api.github.com/zen", "method" to "GET")
+        )
+        val blockedHttp = engine.executeGraph(
+            project = proj,
+            nodes = listOf(httpNode),
+            wires = emptyList(),
+            initialInput = "test",
+            availableKeys = emptyList(),
+            autoSwitchOnLimit = false,
+            reducedMotion = true,
+            isCancelled = { false },
+            onNodeActive = { _, _, _ -> },
+            onNodeDone = { _, _, _ -> },
+            onWirePacket = {}
+        )
+        assertEquals(WorkflowRunStatus.FAILED, blockedHttp.run.status)
+        assertTrue(blockedHttp.run.steps.first().errorMessage.orEmpty().contains("LOCAL-ONLY"))
+
+        // Verify APPROVAL_GATE pauses execution
+        val gateNode = AgentNode("n_gate", proj.id, "Publish Gate", "Gate", AgentSpecies.AEGIS_CUB, NodeCategory.APPROVAL_GATE, "", x = 0f, y = 0f)
+        val paused = engine.executeGraph(
+            project = proj,
+            nodes = listOf(gateNode),
+            wires = emptyList(),
+            initialInput = "publish",
+            availableKeys = emptyList(),
+            autoSwitchOnLimit = false,
+            reducedMotion = true,
+            isCancelled = { false },
+            onNodeActive = { _, _, _ -> },
+            onNodeDone = { _, _, _ -> },
+            onWirePacket = {}
+        )
+        assertEquals(WorkflowRunStatus.PAUSED_APPROVAL, paused.run.status)
+        assertEquals("n_gate", paused.pausedForApprovalNode?.id)
     }
 }

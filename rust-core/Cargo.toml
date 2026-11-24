@@ -9,6 +9,10 @@ license = "LicenseRef-Proprietary"
 name = "ritav_security_core"
 crate-type = ["rlib", "cdylib", "staticlib"]
 
+[[bin]]
+name = "ritav-agi-agent"
+path = "src/main.rs"
+
 [profile.release]
 opt-level = "z"
 lto = true

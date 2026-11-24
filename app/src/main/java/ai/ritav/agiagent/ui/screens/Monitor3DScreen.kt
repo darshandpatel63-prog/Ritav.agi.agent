@@ -127,6 +127,7 @@ fun Monitor3DScreen(
             HolographicConstellation3D(
                 agents = agents,
                 wires = wires,
+                activeWirePackets = uiState.activeWirePackets,
                 governorMode = uiState.settings.governorMode,
                 isHysteresisThrottled = uiState.hysteresisState.isThrottledByHysteresis,
                 reducedMotion = uiState.settings.reducedMotion,

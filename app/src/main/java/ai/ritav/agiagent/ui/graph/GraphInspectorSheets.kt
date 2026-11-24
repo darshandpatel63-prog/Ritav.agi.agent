@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.filled.AlignHorizontalLeft
 import androidx.compose.material.icons.filled.AlignVerticalTop
 import androidx.compose.material.icons.filled.Bolt
@@ -35,6 +36,8 @@ import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Nightlight
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.ViewColumn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -90,7 +93,7 @@ fun FloatingWireInspectorCard(
     wire: GraphWire,
     sourceName: String,
     targetName: String,
-    onUpdateWire: (label: String, filterRule: String, activePulse: Boolean) -> Unit,
+    onUpdateWire: (label: String, filterRule: String, isBidirectional: Boolean) -> Unit,
     onDisconnectWire: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
@@ -99,7 +102,7 @@ fun FloatingWireInspectorCard(
     val wireColor = Color(wire.portType.colorHex)
     var editedLabel by remember(wire.id) { mutableStateOf(wire.label) }
     var editedFilter by remember(wire.id) { mutableStateOf(wire.filterRule) }
-    var activePulse by remember(wire.id) { mutableStateOf(wire.isActivePulse) }
+    var isBidirectional by remember(wire.id) { mutableStateOf(wire.isBidirectional) }
     var expandedEdit by remember(wire.id) { mutableStateOf(false) }
 
     Surface(
@@ -147,12 +150,12 @@ fun FloatingWireInspectorCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                        contentDescription = null,
-                        tint = wireColor,
+                        imageVector = if (wire.isBidirectional) Icons.Default.SwapHoriz else Icons.AutoMirrored.Filled.ArrowForward,
+                        contentDescription = if (wire.isBidirectional) "Bidirectional" else "One-way",
+                        tint = if (wire.isBidirectional) SolarAmber else wireColor,
                         modifier = Modifier
                             .padding(horizontal = 4.dp)
-                            .size(15.dp)
+                            .size(16.dp)
                     )
                     Text(
                         text = targetName,
@@ -187,13 +190,20 @@ fun FloatingWireInspectorCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Live Data Flow Pulse", style = MaterialTheme.typography.labelLarge)
-                    Switch(checked = activePulse, onCheckedChange = { activePulse = it })
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Bidirectional Return-Review (↔)", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            "Allow downstream agent to return finished work back up to $sourceName for review",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(checked = isBidirectional, onCheckedChange = { isBidirectional = it })
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = {
-                            onUpdateWire(editedLabel, editedFilter, activePulse)
+                            onUpdateWire(editedLabel, editedFilter, isBidirectional)
                             expandedEdit = false
                         },
                         modifier = Modifier.weight(1f)
@@ -206,11 +216,16 @@ fun FloatingWireInspectorCard(
                 }
             } else {
                 Text(
-                    text = "${wire.label.ifBlank { "Typed Wire" }} • Filter: ${wire.filterRule}",
+                    text = "${wire.label.ifBlank { "Typed Wire" }} • ${if (wire.isBidirectional) "Bidirectional ↔ (Return Review ON)" else "One-Way →"} • Filter: ${wire.filterRule}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "Packets animate strictly when real tasks or reviews cross this connector.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = VerifiedMint
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -221,7 +236,7 @@ fun FloatingWireInspectorCard(
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(vertical = 6.dp)
                     ) {
-                        Text("Edit Rule", style = MaterialTheme.typography.labelMedium)
+                        Text("Edit Route", style = MaterialTheme.typography.labelMedium)
                     }
                     Button(
                         onClick = onDisconnectWire,
@@ -325,9 +340,13 @@ private fun BatchMiniAction(
 fun NodeContextActionDialog(
     node: AgentNode,
     connectedWireCount: Int,
+    hasUpstreamSupervisor: Boolean = false,
+    upstreamSupervisorName: String? = null,
     onOpenChat: () -> Unit,
     onQuickConnect: () -> Unit,
     onAssignTask: (String) -> Unit,
+    onReturnReviewToUpstream: ((String) -> Unit)? = null,
+    onConfigureNode: (() -> Unit)? = null,
     onDuplicate: () -> Unit,
     onGroupIntoFrame: () -> Unit,
     onCloneToProject: () -> Unit,
@@ -339,6 +358,8 @@ fun NodeContextActionDialog(
 ) {
     var quickTaskText by remember { mutableStateOf("") }
     var showTaskInput by remember { mutableStateOf(false) }
+    var returnReviewText by remember { mutableStateOf("") }
+    var showReturnReviewInput by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -381,6 +402,32 @@ fun NodeContextActionDialog(
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                 }
 
+                if (showReturnReviewInput && onReturnReviewToUpstream != null) {
+                    OutlinedTextField(
+                        value = returnReviewText,
+                        onValueChange = { returnReviewText = it },
+                        label = { Text("Return Completed Work to ${upstreamSupervisorName ?: "Supervisor"} (←)") },
+                        placeholder = { Text("Summarize completed deliverable for upstream review...") },
+                        minLines = 2,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                if (returnReviewText.isNotBlank()) {
+                                    onReturnReviewToUpstream(returnReviewText.trim())
+                                    onDismiss()
+                                }
+                            },
+                            enabled = returnReviewText.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(containerColor = SolarAmber, contentColor = Color.Black),
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Send Back ← Review") }
+                        TextButton(onClick = { showReturnReviewInput = false }) { Text("Back") }
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                }
+
                 if (node.category == NodeCategory.AGENT) {
                     ContextActionRow(Icons.Default.Chat, "Open Direct Chat", ElectricCyan) {
                         onOpenChat()
@@ -388,6 +435,20 @@ fun NodeContextActionDialog(
                     }
                     ContextActionRow(Icons.Default.Bolt, "Assign Quick Task", VerifiedMint) {
                         showTaskInput = !showTaskInput
+                    }
+                    if (hasUpstreamSupervisor && onReturnReviewToUpstream != null) {
+                        ContextActionRow(
+                            Icons.AutoMirrored.Filled.Reply,
+                            "Return Work to ${upstreamSupervisorName ?: "Supervisor"} (← Review)",
+                            SolarAmber
+                        ) {
+                            showReturnReviewInput = !showReturnReviewInput
+                        }
+                    }
+                } else if (onConfigureNode != null) {
+                    ContextActionRow(Icons.Default.Tune, "Configure Node Settings", ElectricCyan) {
+                        onDismiss()
+                        onConfigureNode()
                     }
                 }
                 if (node.outputPorts.isNotEmpty()) {
@@ -484,33 +545,39 @@ private fun ContextActionRow(
 @Composable
 fun CreateSpecialNodeDialog(
     onDismiss: () -> Unit,
-    onCreateSpecialNode: (NodeCategory, String, String) -> Unit,
+    onCreateSpecialNode: (NodeCategory, String, String, Map<String, String>) -> Unit,
     onCreateFrame: (String) -> Unit
 ) {
     val options = listOf(
+        NodeCategory.HTTP_REQUEST to "HTTP Request",
+        NodeCategory.DATA_TRANSFORM to "Data Transform",
+        NodeCategory.CONDITION_IF to "IF Condition",
+        NodeCategory.KNOWLEDGE_RAG to "Knowledge RAG",
         NodeCategory.INPUT to "Input Trigger",
         NodeCategory.OUTPUT to "Output Sink",
-        NodeCategory.APP_CONNECTOR to "App Connector",
-        NodeCategory.BROWSER_CONNECTOR to "Browser Node",
-        NodeCategory.WEBSITE_ORIGIN to "Website Origin",
         NodeCategory.APPROVAL_GATE to "Approval Gate",
+        NodeCategory.APP_CONNECTOR to "App Connector",
+        NodeCategory.WEBSITE_ORIGIN to "Website Origin",
+        NodeCategory.BROWSER_CONNECTOR to "Browser Node",
         NodeCategory.SCHEDULE_TRIGGER to "24×7 Schedule",
         NodeCategory.GROUP_FRAME to "Group Frame"
     )
-    var selectedCategory by remember { mutableStateOf(NodeCategory.APP_CONNECTOR) }
+    var selectedCategory by remember { mutableStateOf(NodeCategory.HTTP_REQUEST) }
     var name by remember { mutableStateOf("") }
     var subtitle by remember { mutableStateOf("") }
+    var configPrimary by remember { mutableStateOf("") }
+    var configSecondary by remember { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Add Blueprint Canvas Node") },
+        title = { Text("Add Real Workflow Node") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Add typed connectors, approval gates, schedule triggers, outputs, or visual Group Frames directly to your Blueprint graph.",
+                    text = "Add executable HTTP, Transform, IF Router, Local Vector RAG, Approval Gate, or Connector nodes to your Blueprint.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -521,7 +588,11 @@ fun CreateSpecialNodeDialog(
                     options.forEach { (cat, label) ->
                         FilterChip(
                             selected = selectedCategory == cat,
-                            onClick = { selectedCategory = cat },
+                            onClick = {
+                                selectedCategory = cat
+                                configPrimary = ""
+                                configSecondary = ""
+                            },
                             label = { Text(label, style = MaterialTheme.typography.labelSmall) }
                         )
                     }
@@ -533,6 +604,10 @@ fun CreateSpecialNodeDialog(
                     placeholder = {
                         Text(
                             when (selectedCategory) {
+                                NodeCategory.HTTP_REQUEST -> "e.g. Fetch GitHub API"
+                                NodeCategory.DATA_TRANSFORM -> "e.g. Format Summary"
+                                NodeCategory.CONDITION_IF -> "e.g. Check Approval"
+                                NodeCategory.KNOWLEDGE_RAG -> "e.g. Search Docs DB"
                                 NodeCategory.WEBSITE_ORIGIN -> "e.g. github.com"
                                 NodeCategory.APP_CONNECTOR -> "e.g. Android Notes"
                                 NodeCategory.APPROVAL_GATE -> "e.g. Publish Approval"
@@ -546,14 +621,82 @@ fun CreateSpecialNodeDialog(
                     modifier = Modifier.fillMaxWidth().testTag("special_node_name_input")
                 )
                 if (selectedCategory != NodeCategory.GROUP_FRAME) {
-                    OutlinedTextField(
-                        value = subtitle,
-                        onValueChange = { subtitle = it },
-                        label = { Text("Scope / Target Detail") },
-                        placeholder = { Text("e.g. Read + Draft only") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    when (selectedCategory) {
+                        NodeCategory.HTTP_REQUEST -> {
+                            OutlinedTextField(
+                                value = configPrimary,
+                                onValueChange = { configPrimary = it },
+                                label = { Text("HTTPS Endpoint URL") },
+                                placeholder = { Text("https://api.github.com/zen") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = configSecondary,
+                                onValueChange = { configSecondary = it },
+                                label = { Text("HTTP Method (GET / POST)") },
+                                placeholder = { Text("GET") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        NodeCategory.DATA_TRANSFORM -> {
+                            OutlinedTextField(
+                                value = configPrimary,
+                                onValueChange = { configPrimary = it },
+                                label = { Text("Template (use {{input}})") },
+                                placeholder = { Text("Briefing:\n{{input}}") },
+                                singleLine = false,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = configSecondary,
+                                onValueChange = { configSecondary = it },
+                                label = { Text("JSON Field to extract (optional)") },
+                                placeholder = { Text("e.g. title") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        NodeCategory.CONDITION_IF -> {
+                            OutlinedTextField(
+                                value = configPrimary,
+                                onValueChange = { configPrimary = it },
+                                label = { Text("Match Keyword / Value") },
+                                placeholder = { Text("e.g. approved") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = configSecondary,
+                                onValueChange = { configSecondary = it },
+                                label = { Text("Operator (contains / equals / not_empty)") },
+                                placeholder = { Text("contains") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        NodeCategory.KNOWLEDGE_RAG -> {
+                            OutlinedTextField(
+                                value = configPrimary,
+                                onValueChange = { configPrimary = it },
+                                label = { Text("Vector Search Query (blank = incoming text)") },
+                                placeholder = { Text("e.g. project design rules") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        else -> {
+                            OutlinedTextField(
+                                value = subtitle,
+                                onValueChange = { subtitle = it },
+                                label = { Text("Scope / Target Package or URL") },
+                                placeholder = { Text("e.g. https://github.com or Read + Draft") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
                 }
             }
         },
@@ -563,11 +706,26 @@ fun CreateSpecialNodeDialog(
                     if (selectedCategory == NodeCategory.GROUP_FRAME) {
                         onCreateFrame(name.trim())
                     } else {
-                        onCreateSpecialNode(
-                            selectedCategory,
-                            name.trim(),
-                            subtitle.trim().ifBlank { selectedCategory.name.replace('_', ' ') }
-                        )
+                        val cfg = when (selectedCategory) {
+                            NodeCategory.HTTP_REQUEST -> mapOf(
+                                "url" to configPrimary.trim(),
+                                "method" to configSecondary.trim().ifBlank { "GET" }.uppercase()
+                            )
+                            NodeCategory.DATA_TRANSFORM -> mapOf(
+                                "template" to configPrimary,
+                                "jsonField" to configSecondary.trim()
+                            )
+                            NodeCategory.CONDITION_IF -> mapOf(
+                                "value" to configPrimary,
+                                "operator" to configSecondary.trim().ifBlank { "contains" }.lowercase()
+                            )
+                            NodeCategory.KNOWLEDGE_RAG -> mapOf("query" to configPrimary.trim())
+                            else -> if (subtitle.isNotBlank()) mapOf("target" to subtitle.trim()) else emptyMap()
+                        }
+                        val subLabel = subtitle.trim().ifBlank {
+                            configPrimary.trim().take(28).ifBlank { selectedCategory.name.replace('_', ' ') }
+                        }
+                        onCreateSpecialNode(selectedCategory, name.trim(), subLabel, cfg)
                     }
                 },
                 enabled = name.isNotBlank(),

@@ -126,24 +126,25 @@ class LocalAndByokIntelligenceRepository(
             ""
         }
 
-        // 3. LOCAL-ONLY project isolation OR explicit On-Device agent without pinned key
-        val effectivePreferredKeyId = preferredKeyId ?: agent.assignedKeyId
+        // 3. LOCAL-ONLY project isolation OR agent explicitly locked to Offline-Only
+        val explicitlyLockedOffline = agent.assignedKeyId == FORCE_LOCAL_SENTINEL && preferredKeyId == null
+        val effectivePreferredKeyId = preferredKeyId ?: agent.assignedKeyId?.takeIf { it != FORCE_LOCAL_SENTINEL }
         val roleMatchedKeys = selectEligibleKeysForAgent(
             agent = agent,
             availableKeys = availableKeys,
             preferredKeyId = effectivePreferredKeyId
         )
 
-        if (project.isLocalOnly || (agent.providerType == ProviderType.ON_DEVICE_LOCAL && effectivePreferredKeyId == null && roleMatchedKeys.none { keyMatchesAgentRole(it, agent.role) })) {
+        if (project.isLocalOnly || explicitlyLockedOffline) {
             return@withContext buildOnDeviceLocalResponse(
                 project = project,
                 agent = agent,
                 userMessage = userMessage,
                 prefix = injectionPrefix,
                 reasonNote = if (project.isLocalOnly) {
-                    "On-Device Local Runtime + Room Vector DB (${String.format("%.1f", vectorLatencyMs)}ms)"
+                    "On-Device Local Runtime (Project is LOCAL-ONLY • ${String.format("%.1f", vectorLatencyMs)}ms)"
                 } else {
-                    "On-Device CPU/GPU/NPU + Room Vector DB (${String.format("%.1f", vectorLatencyMs)}ms)"
+                    "On-Device CPU/GPU/NPU (Agent locked to Offline Local • ${String.format("%.1f", vectorLatencyMs)}ms)"
                 },
                 retrievedMemories = retrievedMemories,
                 userPreferences = userPreferences
@@ -156,25 +157,32 @@ class LocalAndByokIntelligenceRepository(
                 agent = agent,
                 userMessage = userMessage,
                 prefix = injectionPrefix,
-                reasonNote = "On-Device Local Engine + Room Vector DB (No active key bound for ${agent.providerType.displayName})",
+                reasonNote = "On-Device Local Engine (Add an active API Key in Settings to enable live cloud AI)",
                 retrievedMemories = retrievedMemories,
                 userPreferences = userPreferences
             )
         }
 
         var switchNotice: String? = null
+        val attemptedErrors = mutableListOf<String>()
         for ((index, keyRecord) in roleMatchedKeys.withIndex()) {
             val baseUrl = keyRecord.customBaseUrl.ifBlank { keyRecord.providerType.defaultBaseUrl }
             val urlCheck = SecurityEngine.validateEndpointUrl(
                 baseUrl,
                 keyRecord.isLocalServer || keyRecord.providerType == ProviderType.LOCAL_SERVER
             )
-            if (!urlCheck.allowed) continue
+            if (!urlCheck.allowed) {
+                attemptedErrors += "${keyRecord.label}: ${urlCheck.reason}"
+                continue
+            }
 
             val secret = if (keyRecord.providerType.requiresKey) vault.readSecret(keyRecord.id) else "local"
-            if (keyRecord.providerType.requiresKey && secret.isNullOrBlank()) continue
+            if (keyRecord.providerType.requiresKey && secret.isNullOrBlank()) {
+                attemptedErrors += "${keyRecord.label}: API key missing in Keystore (please re-save key)"
+                continue
+            }
 
-            val remoteOutcome = callOpenAiCompatibleProvider(
+            val remoteOutcome = callProviderSmart(
                 baseUrl = baseUrl,
                 providerType = keyRecord.providerType,
                 modelId = keyRecord.modelId,
@@ -195,24 +203,37 @@ class LocalAndByokIntelligenceRepository(
                     usedKeyId = keyRecord.id
                 )
             } else {
-                val errMsg = remoteOutcome.exceptionOrNull()?.message.orEmpty()
+                val errMsg = remoteOutcome.exceptionOrNull()?.message.orEmpty().ifBlank { "Unknown API error" }
+                attemptedErrors += "${keyRecord.label} (${keyRecord.modelId}): $errMsg"
                 val nextState = when {
                     errMsg.contains("429") -> KeyState.COOLING
                     errMsg.contains("401") || errMsg.contains("403") -> KeyState.INVALID
                     errMsg.contains("402") || errMsg.contains("quota", ignoreCase = true) -> KeyState.EXHAUSTED
                     else -> null
                 }
-                if (autoSwitchOnLimit && index < roleMatchedKeys.lastIndex && nextState != null) {
+                if (autoSwitchOnLimit && index < roleMatchedKeys.lastIndex) {
                     val nextKey = roleMatchedKeys[index + 1]
-                    switchNotice = "Auto-switched to ${nextKey.label} (${nextKey.modelId}) because ${keyRecord.label} returned ${nextState.label}."
+                    switchNotice = "Auto-switched to ${nextKey.label} (${nextKey.modelId}) because ${keyRecord.label} returned: $errMsg"
                     continue
                 }
+                val isNonTextModel = isNonChatModelId(keyRecord.modelId)
                 return@withContext AgentReplyResult(
-                    replyText = injectionPrefix +
-                        "### Provider Handoff Notice\n" +
-                        "> **${keyRecord.label}** (`${keyRecord.modelId}`) returned **$errMsg**.\n\n" +
-                        "Safely switched to the On-Device Local Planner so your work continues with zero data loss.",
-                    provenance = "BYOK Error -> Local Safe Checkpoint",
+                    replyText = injectionPrefix + buildString {
+                        append("## API Connection / Model Error\n")
+                        append("> **${keyRecord.label}** (`${keyRecord.modelId}` • ${keyRecord.providerType.displayName}) returned:\n")
+                        append("> **$errMsg**\n\n")
+                        if (isNonTextModel) {
+                            append("### Why this happened\n")
+                            append("- `${keyRecord.modelId}` is an **Audio / TTS / Image / Embedding** model — it cannot answer text chat prompts.\n")
+                            append("- Go to **Settings → API Keys** and switch the model to **`gemini-3-flash-preview`**, **`gemini-3.1-pro-preview`**, or **`gemini-3.1-flash-lite`**.\n")
+                        } else {
+                            append("### Quick Fix Checklist\n")
+                            append("- [ ] Verify the **Model ID** (`${keyRecord.modelId}`) is an active text-chat model on ${keyRecord.providerType.displayName}.\n")
+                            append("- [ ] Tap **Check API & Model** in Settings to verify live response.\n")
+                            append("- [ ] Add a backup API key with **Auto-Switch ON** for automatic failover.\n")
+                        }
+                    },
+                    provenance = "BYOK API Error (${keyRecord.modelId})",
                     usedKeyId = keyRecord.id,
                     updatedKeyState = nextState
                 )
@@ -224,7 +245,11 @@ class LocalAndByokIntelligenceRepository(
             agent = agent,
             userMessage = userMessage,
             prefix = injectionPrefix,
-            reasonNote = "On-Device Local Runtime + Room Vector DB",
+            reasonNote = if (attemptedErrors.isNotEmpty()) {
+                "Local Fallback • ${attemptedErrors.first().take(72)}"
+            } else {
+                "On-Device Local Runtime + Room Vector DB"
+            },
             retrievedMemories = retrievedMemories,
             userPreferences = userPreferences
         )
@@ -287,7 +312,7 @@ class LocalAndByokIntelligenceRepository(
         }
     }
 
-    private fun callOpenAiCompatibleProvider(
+    private fun callProviderSmart(
         baseUrl: String,
         providerType: ProviderType,
         modelId: String,
@@ -298,33 +323,145 @@ class LocalAndByokIntelligenceRepository(
         recentHistory: List<Pair<String, String>>,
         retrievedMemories: List<VectorSearchHit>,
         userPreferences: List<UserPreferenceContextEntity>
+    ): Result<String> {
+        val systemPrompt = buildSystemPrompt(agent, project, retrievedMemories, userPreferences)
+        // For Google Gemini official host, try native generateContent FIRST (supports all Gemini 3/3.1/4 models cleanly),
+        // then fallback to OpenAI-compatible /chat/completions if needed.
+        if (providerType == ProviderType.GEMINI && baseUrl.contains("generativelanguage.googleapis.com", ignoreCase = true)) {
+            val nativeRes = callNativeGeminiGenerateContent(
+                modelId = modelId,
+                apiKey = apiKey,
+                systemPrompt = systemPrompt,
+                userMessage = userMessage,
+                recentHistory = recentHistory
+            )
+            if (nativeRes.isSuccess) return nativeRes
+            val compatRes = callOpenAiCompatibleProvider(
+                baseUrl = baseUrl,
+                providerType = providerType,
+                modelId = modelId,
+                apiKey = apiKey,
+                systemPrompt = systemPrompt,
+                userMessage = userMessage,
+                recentHistory = recentHistory
+            )
+            return if (compatRes.isSuccess) compatRes else nativeRes
+        }
+        return callOpenAiCompatibleProvider(
+            baseUrl = baseUrl,
+            providerType = providerType,
+            modelId = modelId,
+            apiKey = apiKey,
+            systemPrompt = systemPrompt,
+            userMessage = userMessage,
+            recentHistory = recentHistory
+        )
+    }
+
+    private fun buildSystemPrompt(
+        agent: AgentNode,
+        project: Project,
+        retrievedMemories: List<VectorSearchHit>,
+        userPreferences: List<UserPreferenceContextEntity>
+    ): String = buildString {
+        append("You are ${agent.name}, specialist role: ${agent.role} in project '${project.name}'. ")
+        append("Personal instructions: ${agent.personalInstructions}. ")
+        append("Project guidelines: ${project.instructions}. ")
+        if (userPreferences.isNotEmpty()) {
+            append("User preferences: ")
+            append(userPreferences.joinToString("; ") { "${it.keyName}: ${it.valueText}" })
+            append(". ")
+        }
+        if (retrievedMemories.isNotEmpty()) {
+            append("Verified local memories: ")
+            append(retrievedMemories.take(3).joinToString("; ") { "${it.entity.title} -> ${it.entity.content}" })
+            append(". ")
+        }
+        append(
+            "Respond naturally, helpfully, and in the user's language (English, Gujarati, Hindi, etc.). " +
+                "Format structured answers cleanly using Markdown headings (## / ###), bullet & numbered lists, " +
+                "tables when comparing options, callout notes (> ...), and checklists (- [ ] / - [x]). " +
+                "When asked to build a website, web app, UI, dashboard, or interactive tool, provide a complete " +
+                "self-contained runnable HTML+CSS+JS file inside a ```html:index.html fenced block (and any extra " +
+                "files as ```lang:filename blocks) so the user can preview and export it as a ZIP immediately. " +
+                "Never fabricate completed external actions."
+        )
+    }
+
+    private fun callNativeGeminiGenerateContent(
+        modelId: String,
+        apiKey: String,
+        systemPrompt: String,
+        userMessage: String,
+        recentHistory: List<Pair<String, String>>
+    ): Result<String> = runCatching {
+        val cleanModel = modelId.trim().removePrefix("models/")
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/$cleanModel:generateContent"
+        val contents = JSONArray()
+        recentHistory.takeLast(6).forEach { (role, text) ->
+            if (text.isNotBlank()) {
+                contents.put(
+                    JSONObject()
+                        .put("role", if (role == "user") "user" else "model")
+                        .put("parts", JSONArray().put(JSONObject().put("text", text)))
+                )
+            }
+        }
+        contents.put(
+            JSONObject()
+                .put("role", "user")
+                .put("parts", JSONArray().put(JSONObject().put("text", userMessage)))
+        )
+
+        val bodyJson = JSONObject()
+            .put(
+                "systemInstruction",
+                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt)))
+            )
+            .put("contents", contents)
+            .put("generationConfig", JSONObject().put("temperature", 0.6))
+
+        val req = Request.Builder()
+            .url(url)
+            .post(bodyJson.toString().toRequestBody(jsonMediaType))
+            .header("Content-Type", "application/json")
+            .header("x-goog-api-key", apiKey)
+            .build()
+
+        httpClient.newCall(req).execute().use { response ->
+            val raw = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                error("HTTP ${response.code}: ${extractProviderErrorMessage(raw)}")
+            }
+            val parsed = JSONObject(raw)
+            val candidates = parsed.optJSONArray("candidates")
+                ?: error("Gemini returned no candidates (check if '$cleanModel' supports text output)")
+            if (candidates.length() == 0) {
+                error("Gemini returned empty candidates list")
+            }
+            val parts = candidates.getJSONObject(0)
+                .optJSONObject("content")
+                ?.optJSONArray("parts")
+                ?: error("Gemini model '$cleanModel' returned non-text content")
+            buildString {
+                for (i in 0 until parts.length()) {
+                    val partText = parts.optJSONObject(i)?.optString("text").orEmpty()
+                    if (partText.isNotEmpty()) append(partText)
+                }
+            }.ifBlank { error("Gemini model '$cleanModel' returned empty text") }
+        }
+    }
+
+    private fun callOpenAiCompatibleProvider(
+        baseUrl: String,
+        providerType: ProviderType,
+        modelId: String,
+        apiKey: String,
+        systemPrompt: String,
+        userMessage: String,
+        recentHistory: List<Pair<String, String>>
     ): Result<String> = runCatching {
         val endpoint = baseUrl.trimEnd('/') + if (providerType == ProviderType.ANTHROPIC) "/messages" else "/chat/completions"
-        val systemPrompt = buildString {
-            append("You are ${agent.name}, specialist role: ${agent.role} in project '${project.name}'. ")
-            append("Personal instructions: ${agent.personalInstructions}. ")
-            append("Project guidelines: ${project.instructions}. ")
-            if (userPreferences.isNotEmpty()) {
-                append("User preferences: ")
-                append(userPreferences.joinToString("; ") { "${it.keyName}: ${it.valueText}" })
-                append(". ")
-            }
-            if (retrievedMemories.isNotEmpty()) {
-                append("Verified local memories: ")
-                append(retrievedMemories.take(3).joinToString("; ") { "${it.entity.title} -> ${it.entity.content}" })
-                append(". ")
-            }
-            append(
-                "Format answers in a premium, ultra-clear style using Markdown headings (## / ###), " +
-                    "bullet & numbered lists, comparison tables when helpful, callout notes (> ...), " +
-                    "and interactive checklists (- [ ] / - [x]). " +
-                    "When asked to build a website, web app, UI, dashboard, or interactive tool, provide a complete " +
-                    "self-contained runnable HTML+CSS+JS file inside a ```html:index.html fenced block (and any extra " +
-                    "files as ```lang:filename blocks) so the user can preview and export it as a ZIP immediately. " +
-                    "Never fabricate completed external actions."
-            )
-        }
-
         val bodyJson = if (providerType == ProviderType.ANTHROPIC) {
             val msgs = JSONArray()
             recentHistory.takeLast(6).forEach { (role, text) ->
@@ -364,7 +501,7 @@ class LocalAndByokIntelligenceRepository(
         httpClient.newCall(reqBuilder.build()).execute().use { response ->
             val raw = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                error("HTTP ${response.code}")
+                error("HTTP ${response.code}: ${extractProviderErrorMessage(raw)}")
             }
             val parsed = JSONObject(raw)
             if (providerType == ProviderType.ANTHROPIC) {
@@ -374,6 +511,23 @@ class LocalAndByokIntelligenceRepository(
                     .getJSONObject("message").getString("content")
             }
         }
+    }
+
+    private fun extractProviderErrorMessage(raw: String): String {
+        if (raw.isBlank()) return "Empty response body"
+        return runCatching {
+            val obj = JSONObject(raw)
+            val errObj = obj.optJSONObject("error")
+            val msg = errObj?.optString("message").orEmpty()
+                .ifBlank { obj.optString("message") }
+                .ifBlank { obj.optString("detail") }
+            msg.ifBlank { raw.take(140) }.take(180)
+        }.getOrElse { raw.take(140) }
+    }
+
+    private fun isNonChatModelId(modelId: String): Boolean {
+        val m = modelId.lowercase()
+        return m.endsWith("-tts") || "-tts-" in m || "imagen" in m || "embedding" in m || "veo" in m || "whisper" in m
     }
 
     /**
@@ -785,6 +939,17 @@ class LocalAndByokIntelligenceRepository(
 
         // Step 2: Live Exact-Model Probe (1-token minimal request) so user knows for certain their typed model works!
         if (cleanModel.isNotBlank()) {
+            if (isNonChatModelId(cleanModel)) {
+                val totalMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+                return@withContext KeyTestOutcome(
+                    success = false,
+                    latencyMs = totalMs,
+                    suggestedState = KeyState.ACTIVE,
+                    message = "API Connected, but '$cleanModel' is a TTS/Audio/Image model (not a text chat model). Use 'gemini-3-flash-preview' or 'gemini-3.1-pro-preview' instead!",
+                    modelVerified = false,
+                    discoveredModelSample = sampleModels
+                )
+            }
             val probeOutcome = probeExactModel(cleanBase, providerType, rawSecret, cleanModel)
             val totalMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
             if (probeOutcome.first) {
@@ -844,18 +1009,32 @@ class LocalAndByokIntelligenceRepository(
         rawSecret: String,
         modelId: String
     ): Pair<Boolean, String> = runCatching {
-        val endpoint = cleanBase + if (providerType == ProviderType.ANTHROPIC) "/messages" else "/chat/completions"
-        val bodyJson = if (providerType == ProviderType.ANTHROPIC) {
-            JSONObject()
-                .put("model", modelId)
-                .put("max_tokens", 1)
-                .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", "Hi")))
-        } else {
-            JSONObject()
-                .put("model", modelId)
-                .put("max_tokens", 1)
-                .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", "Hi")))
+        if (providerType == ProviderType.GEMINI && cleanBase.contains("generativelanguage.googleapis.com", ignoreCase = true)) {
+            val cleanModel = modelId.trim().removePrefix("models/")
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/$cleanModel:generateContent"
+            val bodyJson = JSONObject()
+                .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", "Hi")))))
+                .put("generationConfig", JSONObject().put("maxOutputTokens", 4))
+            val req = Request.Builder()
+                .url(url)
+                .post(bodyJson.toString().toRequestBody(jsonMediaType))
+                .header("Content-Type", "application/json")
+                .header("x-goog-api-key", rawSecret)
+                .build()
+            pingClient.newCall(req).execute().use { resp ->
+                val respBody = resp.body?.string().orEmpty()
+                if (resp.isSuccessful) {
+                    return@runCatching true to "HTTP ${resp.code}"
+                }
+                return@runCatching false to "HTTP ${resp.code}: ${extractProviderErrorMessage(respBody)}"
+            }
         }
+
+        val endpoint = cleanBase + if (providerType == ProviderType.ANTHROPIC) "/messages" else "/chat/completions"
+        val bodyJson = JSONObject()
+            .put("model", modelId)
+            .put("max_tokens", 2)
+            .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", "Hi")))
 
         val reqBuilder = Request.Builder()
             .url(endpoint)
@@ -869,16 +1048,11 @@ class LocalAndByokIntelligenceRepository(
         }
 
         pingClient.newCall(reqBuilder.build()).execute().use { resp ->
-            val errBody = if (!resp.isSuccessful) resp.body?.string().orEmpty().take(120) else ""
+            val errBody = if (!resp.isSuccessful) resp.body?.string().orEmpty() else ""
             if (resp.isSuccessful) {
                 true to "HTTP ${resp.code}"
             } else {
-                val hint = if (errBody.contains("not found", ignoreCase = true) || resp.code == 404) {
-                    "HTTP ${resp.code} Model Not Found"
-                } else {
-                    "HTTP ${resp.code}"
-                }
-                false to hint
+                false to "HTTP ${resp.code}: ${extractProviderErrorMessage(errBody)}"
             }
         }
     }.getOrElse { err ->
@@ -896,4 +1070,8 @@ class LocalAndByokIntelligenceRepository(
             }
         }
     }.getOrDefault(emptyList())
+
+    companion object {
+        const val FORCE_LOCAL_SENTINEL = "__FORCE_LOCAL__"
+    }
 }

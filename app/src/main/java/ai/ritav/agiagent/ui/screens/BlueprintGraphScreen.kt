@@ -1,11 +1,6 @@
 package ai.ritav.agiagent.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -50,10 +45,13 @@ import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.ButtonDefaults
@@ -99,15 +97,19 @@ import androidx.compose.ui.unit.dp
 import ai.ritav.agiagent.domain.AgentNode
 import ai.ritav.agiagent.domain.AgentPort
 import ai.ritav.agiagent.domain.AgentStatus
+import ai.ritav.agiagent.domain.WireFlowDirection
 import ai.ritav.agiagent.i18n.LocalAppStrings
 import ai.ritav.agiagent.ui.components.LiveStatusBeacon
 import ai.ritav.agiagent.ui.graph.CreateSpecialNodeDialog
 import ai.ritav.agiagent.ui.graph.FloatingWireInspectorCard
 import ai.ritav.agiagent.ui.graph.GraphWireMath
+import ai.ritav.agiagent.ui.graph.NodeConfigEditorDialog
 import ai.ritav.agiagent.ui.graph.NodeContextActionDialog
 import ai.ritav.agiagent.ui.graph.ProMaxBlueprintNodeCard
 import ai.ritav.agiagent.ui.graph.ResizableGroupFrameCard
 import ai.ritav.agiagent.ui.graph.SelectionBatchActionBar
+import ai.ritav.agiagent.ui.graph.WorkflowExecutionInspectorDialog
+import ai.ritav.agiagent.ui.graph.WorkflowRunTriggerDialog
 import ai.ritav.agiagent.ui.theme.BiolumCoral
 import ai.ritav.agiagent.ui.theme.ElectricCyan
 import ai.ritav.agiagent.ui.theme.LocalRitavGlass
@@ -168,6 +170,9 @@ fun BlueprintGraphScreen(
     var showProjectSheet by remember { mutableStateOf(false) }
     var showCloneDialog by remember { mutableStateOf(false) }
     var showBridgeDialog by remember { mutableStateOf(false) }
+    var showRunWorkflowDialog by remember { mutableStateOf(false) }
+    var showRunInspectorDialog by remember { mutableStateOf(false) }
+    var configEditorNodeId by remember { mutableStateOf<String?>(null) }
 
     val activeProject = uiState.activeProject
     val agents = remember(uiState.activeProjectAgents, searchQuery) {
@@ -209,14 +214,11 @@ fun BlueprintGraphScreen(
         }
     }
 
-    val infinite = rememberInfiniteTransition(label = "wirePulse")
-    val pulseT by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(2400, easing = LinearEasing)),
-        label = "pulseT"
-    )
-    val effectivePulseT = if (uiState.settings.reducedMotion) 0.5f else pulseT
+    val activeWirePackets = uiState.activeWirePackets
+    val workflowRuns = uiState.activeProjectWorkflowRuns
+    val configEditorNode = remember(agents, configEditorNodeId) {
+        agents.firstOrNull { it.id == configEditorNodeId }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         // Pro-Max Floating Translucent Command Bar
@@ -312,7 +314,7 @@ fun BlueprintGraphScreen(
                     }
                 }
 
-                // Pro-Max Blueprint Tool Ribbon: Scissors, Marquee, Snap, Factory, Auto-Layout, Fit, Clone, Bridge, Undo/Redo, Search
+                // Pro-Max Blueprint Tool Ribbon: Run Graph, Traces, Scissors, Marquee, Snap, Factory, Auto-Layout, Fit, Clone, Bridge, Undo/Redo, Search
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -321,6 +323,54 @@ fun BlueprintGraphScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    AssistChip(
+                        onClick = {
+                            if (uiState.isWorkflowRunning) {
+                                viewModel.cancelActiveWorkflow()
+                            } else {
+                                showRunWorkflowDialog = true
+                            }
+                        },
+                        label = {
+                            Text(
+                                if (uiState.isWorkflowRunning) "Stop Run" else "Run Graph",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                if (uiState.isWorkflowRunning) Icons.Default.Stop else Icons.Default.PlayArrow,
+                                null,
+                                modifier = Modifier.size(16.dp),
+                                tint = if (uiState.isWorkflowRunning) Color.White else Color.Black
+                            )
+                        },
+                        colors = AssistChipDefaults.assistChipColors(
+                            containerColor = if (uiState.isWorkflowRunning) BiolumCoral else VerifiedMint,
+                            labelColor = if (uiState.isWorkflowRunning) Color.White else Color.Black
+                        ),
+                        modifier = Modifier.testTag("run_workflow_chip")
+                    )
+
+                    AssistChip(
+                        onClick = { showRunInspectorDialog = true },
+                        label = {
+                            Text(
+                                "Runs (${workflowRuns.size})",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Default.Timeline, null, modifier = Modifier.size(15.dp), tint = ElectricCyan)
+                        },
+                        colors = AssistChipDefaults.assistChipColors(
+                            containerColor = ElectricCyan.copy(alpha = 0.14f),
+                            labelColor = ElectricCyan
+                        ),
+                        modifier = Modifier.testTag("workflow_runs_chip")
+                    )
+
                     AssistChip(
                         onClick = {
                             toolMode = if (toolMode == CanvasToolMode.SCISSORS_CUT) CanvasToolMode.EDIT_PAN else CanvasToolMode.SCISSORS_CUT
@@ -681,41 +731,75 @@ fun BlueprintGraphScreen(
                         cubicTo(cubic.c1.x, cubic.c1.y, cubic.c2.x, cubic.c2.y, cubic.p3.x, cubic.p3.y)
                     }
 
-                    // Outer luminous aura glow
+                    val activePacket = activeWirePackets[wire.id]
+                    val isCarryingData = activePacket != null
+                    val effectiveWireColor = when {
+                        isSelectedWire -> Color.White
+                        activePacket?.direction == WireFlowDirection.REVERSE -> SolarAmber
+                        isCarryingData -> VerifiedMint
+                        else -> wireColor
+                    }
+
+                    // Outer luminous aura glow (intensifies strictly when real data is crossing this wire)
                     drawPath(
                         path = path,
-                        color = wireColor.copy(alpha = if (isSelectedWire) 0.50f else 0.20f),
-                        style = Stroke(width = (if (isSelectedWire) 16f else 9f) * zoom, cap = StrokeCap.Round)
+                        color = effectiveWireColor.copy(alpha = when {
+                            isCarryingData -> 0.52f
+                            isSelectedWire -> 0.45f
+                            else -> 0.14f
+                        }),
+                        style = Stroke(width = (if (isCarryingData || isSelectedWire) 14f else 7.5f) * zoom, cap = StrokeCap.Round)
                     )
                     // Main crisp wire stroke
                     drawPath(
                         path = path,
-                        color = if (isSelectedWire) Color.White else wireColor,
-                        style = Stroke(width = (if (isSelectedWire) 4.2f else 2.8f) * zoom, cap = StrokeCap.Round)
+                        color = effectiveWireColor,
+                        style = Stroke(width = (if (isCarryingData || isSelectedWire) 4.0f else 2.6f) * zoom, cap = StrokeCap.Round)
                     )
 
-                    // Directional Arrowhead at midpoint (t = 0.5)
-                    val mid = GraphWireMath.samplePoint(cubic, 0.5f)
-                    val tan = GraphWireMath.sampleTangent(cubic, 0.5f)
-                    val perp = Offset(-tan.y, tan.x)
+                    // Directional Arrowhead(s): Forward at t=0.58; if bidirectional, Reverse return arrowhead at t=0.42!
                     val arrowLen = 9f * zoom
                     val arrowWing = 5.5f * zoom
-                    val tip = Offset(mid.x + tan.x * arrowLen * 0.6f, mid.y + tan.y * arrowLen * 0.6f)
-                    val leftWing = Offset(mid.x - tan.x * arrowLen * 0.4f + perp.x * arrowWing, mid.y - tan.y * arrowLen * 0.4f + perp.y * arrowWing)
-                    val rightWing = Offset(mid.x - tan.x * arrowLen * 0.4f - perp.x * arrowWing, mid.y - tan.y * arrowLen * 0.4f - perp.y * arrowWing)
-                    drawLine(if (isSelectedWire) Color.White else wireColor, leftWing, tip, strokeWidth = 2.4f * zoom, cap = StrokeCap.Round)
-                    drawLine(if (isSelectedWire) Color.White else wireColor, rightWing, tip, strokeWidth = 2.4f * zoom, cap = StrokeCap.Round)
+                    val fwdT = if (wire.isBidirectional) 0.58f else 0.50f
+                    val fwdPt = GraphWireMath.samplePoint(cubic, fwdT)
+                    val fwdTan = GraphWireMath.sampleTangent(cubic, fwdT)
+                    val fwdPerp = Offset(-fwdTan.y, fwdTan.x)
+                    val fwdTip = Offset(fwdPt.x + fwdTan.x * arrowLen * 0.6f, fwdPt.y + fwdTan.y * arrowLen * 0.6f)
+                    val fwdL = Offset(fwdPt.x - fwdTan.x * arrowLen * 0.4f + fwdPerp.x * arrowWing, fwdPt.y - fwdTan.y * arrowLen * 0.4f + fwdPerp.y * arrowWing)
+                    val fwdR = Offset(fwdPt.x - fwdTan.x * arrowLen * 0.4f - fwdPerp.x * arrowWing, fwdPt.y - fwdTan.y * arrowLen * 0.4f - fwdPerp.y * arrowWing)
+                    drawLine(effectiveWireColor, fwdL, fwdTip, strokeWidth = 2.4f * zoom, cap = StrokeCap.Round)
+                    drawLine(effectiveWireColor, fwdR, fwdTip, strokeWidth = 2.4f * zoom, cap = StrokeCap.Round)
 
-                    // Traveling energy orb when pulse is enabled
-                    if (wire.isActivePulse) {
-                        val pulsePt = GraphWireMath.samplePoint(cubic, effectivePulseT)
-                        drawCircle(wireColor.copy(alpha = 0.42f), radius = 9.5f * zoom, center = pulsePt)
-                        drawCircle(Color.White, radius = 3.8f * zoom, center = pulsePt)
+                    if (wire.isBidirectional) {
+                        val revPt = GraphWireMath.samplePoint(cubic, 0.42f)
+                        val revTan = GraphWireMath.sampleTangent(cubic, 0.42f)
+                        val revPerp = Offset(-revTan.y, revTan.x)
+                        val revColor = if (activePacket?.direction == WireFlowDirection.REVERSE) SolarAmber else effectiveWireColor.copy(alpha = 0.78f)
+                        val revTip = Offset(revPt.x - revTan.x * arrowLen * 0.6f, revPt.y - revTan.y * arrowLen * 0.6f)
+                        val revL = Offset(revPt.x + revTan.x * arrowLen * 0.4f + revPerp.x * arrowWing, revPt.y + revTan.y * arrowLen * 0.4f + revPerp.y * arrowWing)
+                        val revR = Offset(revPt.x + revTan.x * arrowLen * 0.4f - revPerp.x * arrowWing, revPt.y + revTan.y * arrowLen * 0.4f - revPerp.y * arrowWing)
+                        drawLine(revColor, revL, revTip, strokeWidth = 2.2f * zoom, cap = StrokeCap.Round)
+                        drawLine(revColor, revR, revTip, strokeWidth = 2.2f * zoom, cap = StrokeCap.Round)
+                    }
+
+                    // REAL Event-Driven Packet Animation ONLY on the exact wire actively carrying data,
+                    // traveling strictly in the true direction (FORWARD: 0->1, REVERSE: 1->0). Zero idle animation!
+                    if (activePacket != null) {
+                        val travelT = if (activePacket.direction == WireFlowDirection.FORWARD) {
+                            activePacket.progress.coerceIn(0f, 1f)
+                        } else {
+                            (1f - activePacket.progress).coerceIn(0f, 1f)
+                        }
+                        val packetTint = if (activePacket.direction == WireFlowDirection.REVERSE) SolarAmber else VerifiedMint
+                        val pulsePt = GraphWireMath.samplePoint(cubic, travelT)
+                        drawCircle(packetTint.copy(alpha = 0.36f), radius = 15.5f * zoom, center = pulsePt)
+                        drawCircle(packetTint.copy(alpha = 0.78f), radius = 8.5f * zoom, center = pulsePt)
+                        drawCircle(Color.White, radius = 4.2f * zoom, center = pulsePt)
                     }
 
                     // Socket endpoints
-                    drawCircle(wireColor, radius = 4.2f * zoom, center = startPt)
-                    drawCircle(wireColor, radius = 4.2f * zoom, center = endPt)
+                    drawCircle(effectiveWireColor, radius = 4.2f * zoom, center = startPt)
+                    drawCircle(effectiveWireColor, radius = 4.2f * zoom, center = endPt)
                 }
 
                 // Live Rubber-Band Drag-to-Wire Preview + Magnetic Snap Halo!
@@ -892,7 +976,7 @@ fun BlueprintGraphScreen(
                         wire = wire,
                         sourceName = srcName,
                         targetName = dstName,
-                        onUpdateWire = { lbl, filter, pulse -> viewModel.updateWire(wire.id, lbl, filter, pulse) },
+                        onUpdateWire = { lbl, filter, bidir -> viewModel.updateWire(wire.id, lbl, filter, bidir) },
                         onDisconnectWire = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             viewModel.deleteWire(wire.id)
@@ -1084,14 +1168,20 @@ fun BlueprintGraphScreen(
 
     contextMenuNode?.let { node ->
         val wireCount = wires.count { it.sourceNodeId == node.id || it.targetNodeId == node.id }
+        val upstreamWire = wires.firstOrNull { it.targetNodeId == node.id && it.isBidirectional }
+        val upstreamNode = upstreamWire?.let { w -> agents.firstOrNull { it.id == w.sourceNodeId } }
         NodeContextActionDialog(
             node = node,
             connectedWireCount = wireCount,
+            hasUpstreamSupervisor = upstreamNode != null,
+            upstreamSupervisorName = upstreamNode?.name,
             onOpenChat = { onOpenAgentChat(node.id) },
             onQuickConnect = {
                 node.outputPorts.firstOrNull()?.let { viewModel.beginWireFromPort(node.id, it) }
             },
             onAssignTask = { taskTitle -> viewModel.assignQuickTaskToAgent(node.id, taskTitle) },
+            onReturnReviewToUpstream = { summary -> viewModel.sendReturnReviewToUpstream(node.id, summary) },
+            onConfigureNode = { configEditorNodeId = node.id },
             onDuplicate = { viewModel.duplicateNodes(setOf(node.id)) },
             onGroupIntoFrame = { viewModel.createGroupFrameForNodes(setOf(node.id), "${node.name} Pod") },
             onCloneToProject = {
@@ -1103,6 +1193,35 @@ fun BlueprintGraphScreen(
             onDisconnectAllWires = { viewModel.disconnectAllWiresForNode(node.id) },
             onDelete = { viewModel.deleteAgent(node.id) },
             onDismiss = { contextMenuNodeId = null }
+        )
+    }
+
+    configEditorNode?.let { node ->
+        NodeConfigEditorDialog(
+            node = node,
+            onSaveConfig = { cfg -> viewModel.updateNodeConfig(node.id, cfg) },
+            onDismiss = { configEditorNodeId = null }
+        )
+    }
+
+    if (showRunWorkflowDialog && activeProject != null) {
+        WorkflowRunTriggerDialog(
+            projectName = activeProject.name,
+            nodeCount = agents.size,
+            wireCount = wires.size,
+            isLocalOnly = activeProject.isLocalOnly,
+            onRunWorkflow = { prompt -> viewModel.runActiveProjectWorkflow(prompt) },
+            onDismiss = { showRunWorkflowDialog = false }
+        )
+    }
+
+    if (showRunInspectorDialog) {
+        WorkflowExecutionInspectorDialog(
+            runs = workflowRuns,
+            isRunning = uiState.isWorkflowRunning,
+            onStopRun = { viewModel.cancelActiveWorkflow() },
+            onStartNewRun = { showRunWorkflowDialog = true },
+            onDismiss = { showRunInspectorDialog = false }
         )
     }
 
@@ -1119,8 +1238,8 @@ fun BlueprintGraphScreen(
     if (showCreateSpecialDialog) {
         CreateSpecialNodeDialog(
             onDismiss = { showCreateSpecialDialog = false },
-            onCreateSpecialNode = { cat, name, sub ->
-                viewModel.createSpecialNode(cat, name, sub)
+            onCreateSpecialNode = { cat, name, sub, cfg ->
+                viewModel.createSpecialNode(cat, name, sub, cfg)
                 showCreateSpecialDialog = false
             },
             onCreateFrame = { title ->

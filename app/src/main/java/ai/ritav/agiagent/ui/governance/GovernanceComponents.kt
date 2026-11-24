@@ -371,7 +371,8 @@ fun RealAndroidAppRow(
     isChecked: Boolean,
     isAlreadyConnected: Boolean,
     onToggleCheck: () -> Unit,
-    onQuickConnect: () -> Unit
+    onQuickConnect: () -> Unit,
+    onLaunchApp: (() -> Unit)? = null
 ) {
     val glass = LocalRitavGlass.current
     val context = LocalContext.current
@@ -427,6 +428,16 @@ fun RealAndroidAppRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1
                 )
+            }
+            if (onLaunchApp != null) {
+                OutlinedButton(
+                    onClick = onLaunchApp,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.testTag("launch_app_${app.packageName}")
+                ) {
+                    Text("Open", style = MaterialTheme.typography.labelSmall)
+                }
+                Spacer(modifier = Modifier.width(6.dp))
             }
             if (isAlreadyConnected) {
                 Text("Linked", style = MaterialTheme.typography.labelSmall, color = glass.neonMint, fontWeight = FontWeight.Bold)

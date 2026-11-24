@@ -33,13 +33,18 @@ import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -109,7 +114,9 @@ fun ProMaxChatBubble(
     onOpenZipExport: (() -> Unit)? = null,
     onSaveCodeFile: ((fileName: String, lang: String, code: String) -> Unit)? = null,
     onRegenerate: (() -> Unit)? = null,
-    onQuickFollowUp: ((String) -> Unit)? = null
+    onQuickFollowUp: ((String) -> Unit)? = null,
+    isSpeakingThisMessage: Boolean = false,
+    onToggleSpeak: ((cleanText: String) -> Unit)? = null
 ) {
     if (msg.reroutePayload != null) {
         WrongTaskRerouteCard(
@@ -156,7 +163,9 @@ fun ProMaxChatBubble(
         }
     }
 
-    val segments = remember(msg.content) { parseRichSegments(msg.content) }
+    val (thinkingTrace, cleanAnswerBody) = remember(msg.content) { splitThinkBlock(msg.content) }
+    var thinkExpanded by remember(msg.id) { mutableStateOf(false) }
+    val segments = remember(cleanAnswerBody) { parseRichSegments(cleanAnswerBody) }
     val codeBlocks = remember(segments) { segments.filterIsInstance<RichSegment.CodeBlock>() }
     val firstHtmlBlock = remember(codeBlocks) {
         codeBlocks.firstOrNull { block ->
@@ -233,6 +242,51 @@ fun ProMaxChatBubble(
 
                     Spacer(modifier = Modifier.height(6.dp))
 
+                    if (!msg.isUser && !thinkingTrace.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = glass.neonIndigo.copy(alpha = 0.11f),
+                            border = BorderStroke(1.dp, glass.neonIndigo.copy(alpha = 0.42f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { thinkExpanded = !thinkExpanded }
+                                .testTag("think_trace_card_${msg.id}")
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                        Icon(Icons.Default.Psychology, null, tint = glass.neonAmber, modifier = Modifier.size(15.dp))
+                                        Text(
+                                            text = if (thinkExpanded) "Thought Process (Tap to collapse)" else "Thought Process (${thinkingTrace.lines().size} steps)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = glass.neonAmber,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = if (thinkExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                        contentDescription = "Toggle thought process",
+                                        tint = glass.neonAmber,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                if (thinkExpanded) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = thinkingTrace,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
+
                     RichMessageContent(
                         segments = segments,
                         textColor = if (msg.isUser) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
@@ -301,11 +355,20 @@ fun ProMaxChatBubble(
                                 label = if (copiedFull) "Copied ✓" else "Copy",
                                 tint = if (copiedFull) glass.neonMint else glass.neonCyan,
                                 onClick = {
-                                    clipboard.setText(AnnotatedString(msg.content))
+                                    clipboard.setText(AnnotatedString(cleanAnswerBody))
                                     copiedFull = true
                                 },
                                 modifier = Modifier.testTag("copy_msg_btn_${msg.id}")
                             )
+                            if (onToggleSpeak != null) {
+                                ResponseActionPill(
+                                    icon = if (isSpeakingThisMessage) Icons.Default.Stop else Icons.Default.VolumeUp,
+                                    label = if (isSpeakingThisMessage) "Stop Voice" else "Speak",
+                                    tint = if (isSpeakingThisMessage) BiolumCoral else glass.neonAmber,
+                                    onClick = { onToggleSpeak(cleanAnswerBody) },
+                                    modifier = Modifier.testTag("speak_msg_btn_${msg.id}")
+                                )
+                            }
                             ResponseActionPill(
                                 icon = Icons.Default.Share,
                                 label = "Share",
@@ -955,6 +1018,15 @@ private sealed interface RichSegment {
     data class CheckItem(val checked: Boolean, val text: String) : RichSegment
     data class MarkdownTable(val headers: List<String>, val rows: List<List<String>>) : RichSegment
     data class CodeBlock(val lang: String, val fileName: String?, val code: String) : RichSegment
+}
+
+private val THINK_BLOCK_REGEX = Regex("""<think>([\s\S]*?)</think>""", RegexOption.IGNORE_CASE)
+
+private fun splitThinkBlock(raw: String): Pair<String?, String> {
+    val match = THINK_BLOCK_REGEX.find(raw) ?: return null to raw
+    val trace = match.groupValues[1].trim()
+    val remainder = raw.removeRange(match.range).trim()
+    return trace.takeIf { it.isNotBlank() } to remainder.ifBlank { raw }
 }
 
 private val NUMBERED_LIST_REGEX = Regex("""^(\d{1,2})\.\s+(.+)$""")

@@ -1,5 +1,11 @@
 package ai.ritav.agiagent.ui.screens
 
+import android.app.Activity
+import android.content.Intent
+import android.speech.RecognizerIntent
+import android.speech.tts.TextToSpeech
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -9,10 +15,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,8 +38,12 @@ import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.TravelExplore
 import androidx.compose.material.icons.filled.Web
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -48,6 +60,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -56,12 +69,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import ai.ritav.agiagent.data.LocalAndByokIntelligenceRepository
 import ai.ritav.agiagent.domain.AgentNode
 import ai.ritav.agiagent.domain.ApiKeyRecord
+import ai.ritav.agiagent.domain.KeyState
 import ai.ritav.agiagent.domain.NodeCategory
 import ai.ritav.agiagent.domain.ProviderType
 import ai.ritav.agiagent.domain.TaskLifecycleState
@@ -107,6 +124,65 @@ fun ChatsWorkspaceScreen(
     var previewHtmlOverride by remember { mutableStateOf<String?>(null) }
 
     var messageInput by remember { mutableStateOf("") }
+    var speakingMessageId by remember { mutableStateOf<String?>(null) }
+    var lastAutoSpokenId by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+
+    var ttsEngine by remember { mutableStateOf<TextToSpeech?>(null) }
+    var ttsReady by remember { mutableStateOf(false) }
+    DisposableEffect(context) {
+        var instance: TextToSpeech? = null
+        instance = TextToSpeech(context.applicationContext) { status ->
+            ttsReady = (status == TextToSpeech.SUCCESS)
+        }
+        ttsEngine = instance
+        onDispose {
+            instance?.stop()
+            instance?.shutdown()
+            ttsEngine = null
+        }
+    }
+
+    fun speakMessage(msgId: String, textToRead: String) {
+        val engine = ttsEngine
+        if (speakingMessageId == msgId) {
+            engine?.stop()
+            speakingMessageId = null
+            return
+        }
+        if (engine != null && ttsReady) {
+            val cleaned = textToRead
+                .replace(Regex("""```[\s\S]*?```"""), " Code block attached. ")
+                .replace(Regex("""[#*`>|_]"""), " ")
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+                .take(1200)
+            if (cleaned.isNotBlank()) {
+                speakingMessageId = msgId
+                engine.speak(cleaned, TextToSpeech.QUEUE_FLUSH, null, msgId)
+            }
+        } else {
+            viewModel.showBanner("Device Text-to-Speech engine is initializing.")
+        }
+    }
+
+    val voiceInputLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        if (res.resultCode == Activity.RESULT_OK) {
+            val spoken = res.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                ?.trim()
+            if (!spoken.isNullOrBlank()) {
+                if (uiState.voiceDuetEnabled) {
+                    viewModel.sendChatMessage(spoken)
+                } else {
+                    messageInput = if (messageInput.isBlank()) spoken else "$messageInput $spoken"
+                }
+            }
+        }
+    }
 
     val activeAgent = if (!uiState.activeChatIsGroup) {
         agents.firstOrNull { it.id == uiState.activeChatThreadId } ?: agents.firstOrNull()
@@ -135,10 +211,44 @@ fun ChatsWorkspaceScreen(
     }
 
     val listState = rememberLazyListState()
-    LaunchedEffect(threadMessages.size, uiState.streamingPartialText.length) {
+    val density = LocalDensity.current
+    val isImeOpen = WindowInsets.ime.getBottom(density) > 0
+    LaunchedEffect(threadMessages.size, uiState.streamingPartialText.length, isImeOpen) {
         val total = threadMessages.size + if (isStreamingHere) 1 else 0
         if (total > 0) {
             listState.animateScrollToItem(total - 1)
+        }
+    }
+
+    LaunchedEffect(latestAssistantId, uiState.voiceDuetEnabled) {
+        if (uiState.voiceDuetEnabled && latestAssistantId != null && latestAssistantId != lastAutoSpokenId) {
+            val newest = threadMessages.firstOrNull { it.id == latestAssistantId }
+            if (newest != null) {
+                lastAutoSpokenId = latestAssistantId
+                val bodyOnly = newest.content.replace(Regex("""<think>[\s\S]*?</think>""", RegexOption.IGNORE_CASE), "").trim()
+                speakMessage(newest.id, bodyOnly)
+            }
+        }
+    }
+
+    val effectiveByokKey = remember(activeAgent, uiState.workspace.apiKeys, uiState.activeProject?.isLocalOnly) {
+        val ag = activeAgent
+        if (ag == null || uiState.activeProject?.isLocalOnly == true) {
+            null
+        } else if (ag.assignedKeyId == LocalAndByokIntelligenceRepository.FORCE_LOCAL_SENTINEL) {
+            null
+        } else {
+            val activeKeys = uiState.workspace.apiKeys
+                .filter { it.state != KeyState.DISABLED && it.state != KeyState.INVALID }
+                .sortedBy { it.priority }
+            ag.assignedKeyId?.let { id -> activeKeys.firstOrNull { it.id == id } }
+                ?: activeKeys.firstOrNull { k ->
+                    k.assignedRoleTags.isNotEmpty() && k.assignedRoleTags.any { tag ->
+                        ag.role.contains(tag, ignoreCase = true) || ag.name.contains(tag, ignoreCase = true)
+                    }
+                }
+                ?: activeKeys.firstOrNull { it.providerType == ag.providerType }
+                ?: activeKeys.firstOrNull()
         }
     }
 
@@ -265,14 +375,15 @@ fun ChatsWorkspaceScreen(
                             }
                         }
                         Text(
-                            text = if (activeGroup != null) {
-                                "War-Room • ${activeGroup.canPostAgentIds.size} Post / ${activeGroup.memberAgentIds.size} Members"
-                            } else {
-                                activeAgent?.modelLabel ?: "On-Device Local Runtime"
+                            text = when {
+                                activeGroup != null -> "War-Room • ${activeGroup.canPostAgentIds.size} Post / ${activeGroup.memberAgentIds.size} Members"
+                                effectiveByokKey != null -> "LIVE API • ${effectiveByokKey.providerType.displayName} (${effectiveByokKey.modelId})"
+                                else -> activeAgent?.modelLabel ?: "On-Device Local Runtime"
                             },
                             style = MaterialTheme.typography.labelSmall,
-                            color = glass.neonCyan,
-                            maxLines = 1
+                            color = if (effectiveByokKey != null) glass.neonMint else glass.neonCyan,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     if (activeAgent != null) {
@@ -398,8 +509,12 @@ fun ChatsWorkspaceScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 LiveStatusBeacon(
-                    label = "LOCAL ENGINE • ₹0/$0 CLOUD",
-                    tint = glass.neonMint,
+                    label = if (effectiveByokKey != null) {
+                        "LIVE BYOK • ${effectiveByokKey.modelId}"
+                    } else {
+                        "LOCAL ENGINE • ₹0/$0 CLOUD"
+                    },
+                    tint = if (effectiveByokKey != null) glass.neonCyan else glass.neonMint,
                     reducedMotion = uiState.settings.reducedMotion
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -442,7 +557,9 @@ fun ChatsWorkspaceScreen(
                         viewModel.saveCodeSnippetAsArtifact(fname, lang, code, msg.senderName)
                     },
                     onRegenerate = { viewModel.regenerateLastReply() },
-                    onQuickFollowUp = { prompt -> viewModel.sendChatMessage(prompt) }
+                    onQuickFollowUp = { prompt -> viewModel.sendChatMessage(prompt) },
+                    isSpeakingThisMessage = speakingMessageId == msg.id,
+                    onToggleSpeak = { cleanText -> speakMessage(msg.id, cleanText) }
                 )
             }
             if (isStreamingHere && uiState.streamingAgentSpecies != null) {
@@ -490,6 +607,33 @@ fun ChatsWorkspaceScreen(
                     )
                 }
             } else {
+                FilterChip(
+                    selected = uiState.thinkModeEnabled,
+                    onClick = { viewModel.toggleThinkMode() },
+                    label = { Text("Think", style = MaterialTheme.typography.labelSmall) },
+                    leadingIcon = { Icon(Icons.Default.Psychology, null, modifier = Modifier.size(14.dp)) },
+                    modifier = Modifier.testTag("chat_think_mode_chip")
+                )
+                FilterChip(
+                    selected = uiState.deepResearchEnabled,
+                    onClick = { viewModel.toggleDeepResearchMode() },
+                    label = { Text("Deep Research", style = MaterialTheme.typography.labelSmall) },
+                    leadingIcon = { Icon(Icons.Default.TravelExplore, null, modifier = Modifier.size(14.dp)) },
+                    modifier = Modifier.testTag("chat_deep_research_chip")
+                )
+                FilterChip(
+                    selected = uiState.voiceDuetEnabled,
+                    onClick = {
+                        viewModel.toggleVoiceDuetMode()
+                        if (uiState.voiceDuetEnabled) {
+                            ttsEngine?.stop()
+                            speakingMessageId = null
+                        }
+                    },
+                    label = { Text("Voice Duet", style = MaterialTheme.typography.labelSmall) },
+                    leadingIcon = { Icon(Icons.Default.RecordVoiceOver, null, modifier = Modifier.size(14.dp)) },
+                    modifier = Modifier.testTag("chat_voice_duet_chip")
+                )
                 val quickPrompts = remember(activeAgent?.role) {
                     listOf(
                         "Build Web App" to "Build an interactive responsive web app dashboard with live tasks & preview",
@@ -507,7 +651,7 @@ fun ChatsWorkspaceScreen(
             }
         }
 
-        // Pro-Max Frosted Glass Composer Bar
+        // Pro-Max Frosted Glass Composer Bar with Voice Input + Send
         Surface(
             color = glass.dockFill,
             border = BorderStroke(1.dp, glass.dockBorder),
@@ -520,6 +664,34 @@ fun ChatsWorkspaceScreen(
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                IconButton(
+                    onClick = {
+                        runCatching {
+                            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to ${activeAgent?.name ?: "Ritav Agent"}...")
+                            }
+                            voiceInputLauncher.launch(intent)
+                        }.onFailure {
+                            viewModel.showBanner("Voice recognition service is unavailable on this device.")
+                        }
+                    },
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (uiState.voiceDuetEnabled) glass.neonAmber.copy(alpha = 0.22f)
+                            else glass.neonCyan.copy(alpha = 0.12f)
+                        )
+                        .testTag("chat_voice_mic_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Mic,
+                        contentDescription = "Voice input",
+                        tint = if (uiState.voiceDuetEnabled) glass.neonAmber else glass.neonCyan
+                    )
+                }
+                Spacer(modifier = Modifier.width(6.dp))
                 OutlinedTextField(
                     value = messageInput,
                     onValueChange = { messageInput = it },
@@ -569,6 +741,7 @@ fun ChatsWorkspaceScreen(
             reducedMotion = uiState.settings.reducedMotion,
             onBuildZipBytes = { viewModel.buildActiveProjectZipBytes() },
             onCreateShareableZip = { viewModel.createShareableProjectZip() },
+            onSaveEditedArtifact = { artId, newCode -> viewModel.updateProjectArtifactContent(artId, newCode) },
             onDeleteArtifact = { artId -> viewModel.deleteProjectArtifact(artId) },
             onDismiss = { showArtifactsPreviewDialog = false }
         )
