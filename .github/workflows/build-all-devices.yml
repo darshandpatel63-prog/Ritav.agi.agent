@@ -2,9 +2,12 @@ name: Build & Release All Devices (Interactive)
 
 # Click "Run workflow" in GitHub Actions to choose:
 # - Build Mode: debug, release, or both
-# - Android: APK, AAB, or both (can also toggle Android on/off)
-# - Other Platforms: tick Windows, macOS, Linux, Web PWA independently (or leave unchecked to skip!)
-# - Optional Security Gate & Official GitHub Release with SHA-256 checksums
+# - Android: APK, AAB, or both
+# - Windows: Runnable ritav-agi-agent.exe + Launch-Ritav-Windows.bat + ritav_security_core.dll + README (.zip)
+# - macOS:   Double-clickable "Ritav Agi-Agent.app" bundle + native binary (.zip)
+# - Linux:   Native ritav-agi-agent executable + .desktop launcher (.tar.gz)
+# - iOS:     SwiftUI Companion App (.ipa + Xcode project bundle)
+# - Web PWA: Standalone companion manifest & icons
 
 on:
   workflow_dispatch:
@@ -12,14 +15,14 @@ on:
       build_mode:
         description: 'Build Variant (Debug, Release, or Both)'
         required: true
-        default: 'both'
+        default: 'release'
         type: choice
         options:
           - debug
           - release
           - both
       build_android:
-        description: 'Build Android App'
+        description: 'Build Android App (APK / AAB)'
         required: false
         default: true
         type: boolean
@@ -33,17 +36,22 @@ on:
           - aab
           - both
       build_windows:
-        description: 'Build Windows Bundle (Rust Security Core + Windows Package)'
+        description: 'Build Windows App (ritav-agi-agent.exe + Launcher + DLL)'
         required: false
         default: false
         type: boolean
       build_macos:
-        description: 'Build macOS Bundle (Rust Security Core + macOS Package)'
+        description: 'Build macOS App (Ritav Agi-Agent.app Bundle)'
         required: false
         default: false
         type: boolean
       build_linux:
-        description: 'Build Linux Bundle (Rust Security Core + Linux Package)'
+        description: 'Build Linux App (ritav-agi-agent Executable + .desktop)'
+        required: false
+        default: false
+        type: boolean
+      build_ios:
+        description: 'Build iOS Companion App (.ipa + Xcode Project)'
         required: false
         default: false
         type: boolean
@@ -85,9 +93,9 @@ jobs:
       - name: Setup Rust Toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Test Rust Security & Graph Core
+      - name: Test Rust Security & Desktop Binary
         working-directory: rust-core
-        run: cargo test --locked || cargo test
+        run: cargo test
 
   build_android:
     name: Android (${{ inputs.build_mode }} / ${{ inputs.android_format }})
@@ -121,6 +129,9 @@ jobs:
             echo "$KEYSTORE_BASE64" | base64 -d > release.keystore
             echo "ANDROID_KEYSTORE_PATH=$PWD/release.keystore" >> "$GITHUB_ENV"
           fi
+
+      - name: Run Automated Kotlin Security & Vector Unit Tests
+        run: gradle :app:testDebugUnitTest --no-daemon
 
       - name: Build Selected Android Targets
         env:
@@ -156,86 +167,171 @@ jobs:
           path: dist/android/*
 
   build_windows:
-    name: Windows (${{ inputs.build_mode }})
+    name: Windows Runnable App (.exe) (${{ inputs.build_mode }})
     needs: [security_gate]
     if: ${{ always() && (needs.security_gate.result == 'success' || needs.security_gate.result == 'skipped') && inputs.build_windows == true }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Build Rust Core for Windows
+      - name: Build Runnable Windows .exe & Security DLL
         shell: bash
         working-directory: rust-core
         run: |
           MODE="${{ inputs.build_mode }}"
-          mkdir -p ../dist/windows
-          if [[ "$MODE" == "debug" || "$MODE" == "both" ]]; then
-            cargo build
-            cp target/debug/*.dll ../dist/windows/ 2>/dev/null || true
+          mkdir -p ../dist/windows/Ritav-Agi-Agent-Windows
+          if [[ "$MODE" == "debug" ]]; then
+            cargo build --bin ritav-agi-agent --lib
+            cp target/debug/ritav-agi-agent.exe ../dist/windows/Ritav-Agi-Agent-Windows/
+            cp target/debug/*.dll ../dist/windows/Ritav-Agi-Agent-Windows/ 2>/dev/null || true
+          else
+            cargo build --release --bin ritav-agi-agent --lib
+            cp target/release/ritav-agi-agent.exe ../dist/windows/Ritav-Agi-Agent-Windows/
+            cp target/release/*.dll ../dist/windows/Ritav-Agi-Agent-Windows/ 2>/dev/null || true
           fi
-          if [[ "$MODE" == "release" || "$MODE" == "both" ]]; then
-            cargo build --release
-            cp target/release/*.dll ../dist/windows/ 2>/dev/null || true
-          fi
-          cp ../assets/icons/windows_app.ico ../dist/windows/
+          cp ../assets/icons/windows_app.ico ../dist/windows/Ritav-Agi-Agent-Windows/
+          cat > ../dist/windows/Ritav-Agi-Agent-Windows/Launch-Ritav-Windows.bat <<'EOF'
+          @echo off
+          title Ritav Agi-Agent Desktop Control Center
+          echo Starting Ritav Agi-Agent on Windows...
+          "%~dp0ritav-agi-agent.exe"
+          pause
+          EOF
+          cat > ../dist/windows/Ritav-Agi-Agent-Windows/README-WINDOWS.txt <<'EOF'
+          Ritav Agi-Agent for Windows
+          ===========================
+          1. Extract this entire ZIP folder to any folder (e.g., Desktop\Ritav-Agi-Agent).
+          2. Double-click "Launch-Ritav-Windows.bat" or "ritav-agi-agent.exe".
+          3. Your browser opens automatically with the Ritav Desktop Control Center UI.
+          4. Copy the LAN URL & Pairing Token into your Android / iOS Ritav Agi-Agent app
+             (Trust -> Multi-OS Full Device Control -> Pair OS) to control Windows from your phone!
+          EOF
       - uses: actions/upload-artifact@v4
         with:
-          name: ritav-windows-${{ inputs.build_mode }}
-          path: dist/windows/*
+          name: ritav-windows-app-${{ inputs.build_mode }}
+          path: dist/windows/Ritav-Agi-Agent-Windows/**
 
   build_macos:
-    name: macOS (${{ inputs.build_mode }})
+    name: macOS App Bundle (.app) (${{ inputs.build_mode }})
     needs: [security_gate]
     if: ${{ always() && (needs.security_gate.result == 'success' || needs.security_gate.result == 'skipped') && inputs.build_macos == true }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Build Rust Core for macOS
+      - name: Build Runnable macOS .app Bundle
         working-directory: rust-core
         run: |
           MODE="${{ inputs.build_mode }}"
-          mkdir -p ../dist/macos
-          if [[ "$MODE" == "debug" || "$MODE" == "both" ]]; then
-            cargo build
+          APP_DIR="../dist/macos/Ritav Agi-Agent.app"
+          mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
+          if [[ "$MODE" == "debug" ]]; then
+            cargo build --bin ritav-agi-agent --lib
+            cp target/debug/ritav-agi-agent "$APP_DIR/Contents/MacOS/ritav-agi-agent"
             cp target/debug/*.dylib ../dist/macos/ 2>/dev/null || true
-          fi
-          if [[ "$MODE" == "release" || "$MODE" == "both" ]]; then
-            cargo build --release
+          else
+            cargo build --release --bin ritav-agi-agent --lib
+            cp target/release/ritav-agi-agent "$APP_DIR/Contents/MacOS/ritav-agi-agent"
             cp target/release/*.dylib ../dist/macos/ 2>/dev/null || true
           fi
-          cp ../assets/icons/macos_icon_512.png ../dist/macos/
+          chmod +x "$APP_DIR/Contents/MacOS/ritav-agi-agent"
+          cp ../assets/icons/macos_icon_512.png "$APP_DIR/Contents/Resources/icon.png"
+          cat > "$APP_DIR/Contents/Info.plist" <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleExecutable</key><string>ritav-agi-agent</string>
+            <key>CFBundleIdentifier</key><string>ai.ritav.agiagent.macos</string>
+            <key>CFBundleName</key><string>Ritav Agi-Agent</string>
+            <key>CFBundleDisplayName</key><string>Ritav Agi-Agent</string>
+            <key>CFBundleVersion</key><string>2.1.0</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>LSMinimumSystemVersion</key><string>12.0</string>
+          </dict>
+          </plist>
+          EOF
+          (cd ../dist/macos && zip -r "Ritav-Agi-Agent-macOS.zip" "Ritav Agi-Agent.app")
       - uses: actions/upload-artifact@v4
         with:
-          name: ritav-macos-${{ inputs.build_mode }}
-          path: dist/macos/*
+          name: ritav-macos-app-${{ inputs.build_mode }}
+          path: dist/macos/Ritav-Agi-Agent-macOS.zip
 
   build_linux:
-    name: Linux (${{ inputs.build_mode }})
+    name: Linux Runnable App (${{ inputs.build_mode }})
     needs: [security_gate]
     if: ${{ always() && (needs.security_gate.result == 'success' || needs.security_gate.result == 'skipped') && inputs.build_linux == true }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Build Rust Core for Linux
+      - name: Build Runnable Linux Binary & Launcher
         working-directory: rust-core
         run: |
           MODE="${{ inputs.build_mode }}"
-          mkdir -p ../dist/linux
-          if [[ "$MODE" == "debug" || "$MODE" == "both" ]]; then
-            cargo build
-            cp target/debug/*.so ../dist/linux/ 2>/dev/null || true
+          OUT="../dist/linux/Ritav-Agi-Agent-Linux"
+          mkdir -p "$OUT"
+          if [[ "$MODE" == "debug" ]]; then
+            cargo build --bin ritav-agi-agent --lib
+            cp target/debug/ritav-agi-agent "$OUT/ritav-agi-agent"
+            cp target/debug/*.so "$OUT/" 2>/dev/null || true
+          else
+            cargo build --release --bin ritav-agi-agent --lib
+            cp target/release/ritav-agi-agent "$OUT/ritav-agi-agent"
+            cp target/release/*.so "$OUT/" 2>/dev/null || true
           fi
-          if [[ "$MODE" == "release" || "$MODE" == "both" ]]; then
-            cargo build --release
-            cp target/release/*.so ../dist/linux/ 2>/dev/null || true
-          fi
-          cp ../assets/icons/linux_512.png ../dist/linux/
+          chmod +x "$OUT/ritav-agi-agent"
+          cp ../assets/icons/linux_512.png "$OUT/icon.png"
+          cat > "$OUT/launch-ritav-linux.sh" <<'EOF'
+          #!/usr/bin/env bash
+          DIR="$(cd "$(dirname "$0")" && pwd)"
+          exec "$DIR/ritav-agi-agent"
+          EOF
+          chmod +x "$OUT/launch-ritav-linux.sh"
+          cat > "$OUT/ritav-agi-agent.desktop" <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=Ritav Agi-Agent
+          Comment=Zero-Trust AI Agent & Linux OS Control Bridge
+          Exec=./launch-ritav-linux.sh
+          Terminal=true
+          Categories=Development;Utility;
+          EOF
+          tar -czf ../dist/linux/Ritav-Agi-Agent-Linux-x64.tar.gz -C ../dist/linux Ritav-Agi-Agent-Linux
       - uses: actions/upload-artifact@v4
         with:
-          name: ritav-linux-${{ inputs.build_mode }}
-          path: dist/linux/*
+          name: ritav-linux-app-${{ inputs.build_mode }}
+          path: dist/linux/Ritav-Agi-Agent-Linux-x64.tar.gz
+
+  build_ios:
+    name: iOS Companion App (.ipa + Xcode Bundle)
+    needs: [security_gate]
+    if: ${{ always() && (needs.security_gate.result == 'success' || needs.security_gate.result == 'skipped') && inputs.build_ios == true }}
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen & Build Unsigned iOS IPA
+        working-directory: ios-companion
+        run: |
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild \
+            -project RitavAgiAgentIOS.xcodeproj \
+            -scheme RitavAgiAgentIOS \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+          mkdir -p ../dist/ios/Payload
+          cp -R build/Build/Products/Release-iphoneos/RitavAgiAgentIOS.app ../dist/ios/Payload/
+          (cd ../dist/ios && zip -r Ritav-Agi-Agent-iOS-Unsigned.ipa Payload && rm -rf Payload)
+          zip -r ../dist/ios/Ritav-Agi-Agent-iOS-XcodeProject.zip RitavAgiAgentIOS.xcodeproj RitavAgiAgentApp.swift project.yml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ritav-ios-companion
+          path: dist/ios/*
 
   build_web_pwa:
     name: Web PWA Companion
@@ -268,7 +364,7 @@ jobs:
 
   publish_release:
     name: Publish Official Verified GitHub Release
-    needs: [build_android, build_windows, build_macos, build_linux, build_web_pwa]
+    needs: [build_android, build_windows, build_macos, build_linux, build_ios, build_web_pwa]
     if: ${{ always() && inputs.create_github_release == true }}
     runs-on: ubuntu-latest
     steps:
@@ -297,4 +393,4 @@ jobs:
           done
           gh release create "$RELEASE_TAG" "${UPLOAD[@]}" \
             --title "Ritav.Agi-agent.ai $RELEASE_TAG" \
-            --notes "Official workflow-verified multi-device build (${{ inputs.build_mode }}). Includes SHA256SUMS integrity manifest."
+            --notes "Official workflow-verified multi-device build (Android, Windows .exe, macOS .app, Linux, iOS, Web PWA) with SHA256SUMS integrity manifest."
