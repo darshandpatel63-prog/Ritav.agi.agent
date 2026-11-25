@@ -203,8 +203,11 @@ jobs:
           1. Extract this entire ZIP folder to any folder (e.g., Desktop\Ritav-Agi-Agent).
           2. Double-click "Launch-Ritav-Windows.bat" or "ritav-agi-agent.exe".
           3. Your browser opens automatically with the Ritav Desktop Control Center UI.
-          4. Copy the LAN URL & Pairing Token into your Android / iOS Ritav Agi-Agent app
-             (Trust -> Multi-OS Full Device Control -> Pair OS) to control Windows from your phone!
+          4. The host binds to 127.0.0.1 by default. For remote pairing, configure a
+             trusted private network (for example Tailscale) and explicitly opt in to
+             the private VPN/LAN address before pairing.
+          5. The pairing token is printed only in the host's local launch terminal.
+          6. Never port-forward this plain HTTP service to the public internet.
           EOF
       - uses: actions/upload-artifact@v4
         with:
