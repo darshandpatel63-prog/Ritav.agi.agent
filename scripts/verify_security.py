@@ -57,6 +57,35 @@ def verify_required_assets() -> list[str]:
     return [rel for rel in required if not (ROOT / rel).exists()]
 
 
+
+def verify_personal_host_security() -> list[str]:
+    """Guard the desktop Personal Host defaults against critical regressions."""
+    host_path = ROOT / "rust-core/src/main.rs"
+    if not host_path.exists():
+        return ["rust-core/src/main.rs is missing"]
+    source = host_path.read_text(encoding="utf-8", errors="ignore")
+    personal_client_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/PersonalHostEngine.kt"
+    device_bridge_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/DeviceControlBridge.kt"
+    personal_client = personal_client_path.read_text(encoding="utf-8", errors="ignore") if personal_client_path.exists() else ""
+    device_bridge = device_bridge_path.read_text(encoding="utf-8", errors="ignore") if device_bridge_path.exists() else ""
+    checks = {
+        "loopback-only default": 'unwrap_or_else(|_| "127.0.0.1".to_string())' in source,
+        "explicit non-loopback opt-in": "RITAV_ALLOW_INSECURE_LAN" in source,
+        "public specific bind rejected": "is_private_or_mesh_ip" in source and "Refusing public bind address" in source,
+        "operating-system CSPRNG": "getrandom::getrandom" in source,
+        "HMAC request verification": "verify_signed_post" in source and "HmacSha256" in source,
+        "nonce replay protection": "x-ritav-nonce" in source and "MAX_NONCE_CACHE" in source,
+        "bounded HTTP request body": "MAX_BODY_BYTES" in source and "read_bounded_line" in source,
+        "bounded concurrent connections": "MAX_ACTIVE_CONNECTIONS" in source,
+        "token-free dashboard": "fn dashboard_html()" in source and "const TOKEN" not in source,
+        "no wildcard CORS": "Access-Control-Allow-Origin: *" not in source,
+        "no shell-based command dispatch": 'Command::new("sh")' not in source and 'Command::new("powershell")' not in source and 'args(["-c"' not in source,
+        "read-only command allowlist": "fn run_safe_command" in source and "Remote shell is disabled" in source,
+        "PersonalHostEngine sends signed nonce requests": "POST|$endpointPath|$tsMs|$nonce|$payloadJson" in personal_client and '"X-Ritav-Nonce", nonce' in personal_client,
+        "DeviceControlBridge sends signed nonce requests": "POST|$endpointPath|$timestamp|$nonce|$payload" in device_bridge and '"X-Ritav-Nonce", nonce' in device_bridge,
+    }
+    return [f"Personal Host security check failed: {label}" for label, passed in checks.items() if not passed]
+
 def write_checksum_manifest(target_dir: pathlib.Path) -> None:
     if not target_dir.exists():
         return
@@ -79,6 +108,13 @@ def main() -> int:
             print(f"  - {hit}")
         return 1
 
+    host_findings = verify_personal_host_security()
+    if host_findings:
+        print("ERROR: Personal Host security checks failed:")
+        for finding in host_findings:
+            print(f"  - {finding}")
+        return 1
+
     missing = verify_required_assets()
     if missing:
         print("ERROR: Missing required assets:")
@@ -89,7 +125,7 @@ def main() -> int:
     if len(sys.argv) > 2 and sys.argv[1] == "--checksums":
         write_checksum_manifest(pathlib.Path(sys.argv[2]))
 
-    print("PASS: Zero secrets leaked, all multi-platform icons & Rust core verified.")
+    print("PASS: Zero secrets leaked; multi-platform assets and Personal Host security defaults verified.")
     return 0
 
 

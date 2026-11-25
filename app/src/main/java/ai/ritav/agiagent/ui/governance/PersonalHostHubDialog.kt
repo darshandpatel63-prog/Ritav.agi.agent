@@ -508,10 +508,17 @@ private fun RemoteDispatchAndLogsTab(
                             OutlinedTextField(
                                 value = target,
                                 onValueChange = onTargetChange,
-                                label = { Text("Target App / URL / Sandboxed Command") },
+                                label = { Text("Target App / URL / Read-only Diagnostic") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
+                            if (action == "run-command") {
+                                Text(
+                                    "For safety, only a few read-only diagnostics are accepted. Shell scripts and arbitrary commands are disabled.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                         Button(
                             onClick = onDispatch,
@@ -683,7 +690,7 @@ private fun HostInstallerTab(
             Row(modifier = Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.Shield, contentDescription = null, tint = VerifiedMint, modifier = Modifier.size(16.dp))
                 Text(
-                    text = "Cross-network traffic uses VPN/Tailscale or AES-256-GCM E2EE Relay envelopes with HMAC-SHA256 authentication. Offline hosts honestly report WAITING_OFFLINE.",
+                    text = "Direct control uses a strong pairing token and timestamped HMAC-SHA256 signed requests with replay protection. The desktop host is local-only by default; prefer a private VPN such as Tailscale for remote access. The current desktop bridge does not provide a public internet relay or TLS endpoint.",
                     style = MaterialTheme.typography.labelSmall
                 )
             }

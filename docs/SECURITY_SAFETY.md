@@ -92,3 +92,10 @@ Local-first. Network transfers occur only for selected capabilities and necessar
 ## Legal boundary
 
 Do not bypass authentication, private accounts, DRM, anti-cheat or access controls.
+
+
+## Personal Host desktop bridge (Phase 1)
+
+The current Rust bridge is loopback-only by default. Non-loopback binding requires an explicit operator opt-in. Control POSTs require a pairing token, a timestamped HMAC-SHA256 signature and a one-time nonce. Arbitrary shell execution is disabled; only read-only diagnostic commands are allowed. The dashboard does not expose pairing tokens or execute control actions.
+
+The bridge still uses plain HTTP and does not implement a public relay endpoint. Prefer binding to a dedicated private VPN address (for example, a Tailscale IP), firewall the port, and never port-forward it to the public internet. See [Personal Host Security — Phase 1](PERSONAL_HOST_SECURITY_PHASE_1.md) for exact headers, limits and test scope.

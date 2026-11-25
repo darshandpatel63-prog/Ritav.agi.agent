@@ -1,9 +1,15 @@
 [package]
 name = "ritav-security-core"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2021"
 description = "Memory-safe Rust zero-trust security firewall, effective authority evaluator, and Blueprint graph validator for Ritav.Agi-agent.ai"
 license = "LicenseRef-Proprietary"
+
+[dependencies]
+getrandom = "0.2.16"
+hmac = "0.12.1"
+serde_json = "1.0.145"
+sha2 = "0.10.9"
 
 [lib]
 name = "ritav_security_core"

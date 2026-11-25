@@ -40,3 +40,8 @@ This repository is **not open source**. No permission is granted to copy, reprod
 The full proprietary license is in [\`LICENSE\`](LICENSE.md).
 
 **Important:** Keeping a GitHub repository public does not disable GitHub's platform-level ability for users to fork it. The license controls legal use of the Work; it does not override GitHub's Terms of Service. To technically prevent public forks, this repository must be kept private.
+
+
+## Personal Host security status
+
+The desktop bridge's initial hardening work is documented in [Personal Host Security — Phase 1](docs/PERSONAL_HOST_SECURITY_PHASE_1.md). It is local-only by default, requires signed replay-protected POST requests, and does not enable arbitrary remote shell execution. The current desktop bridge is plain HTTP and must not be exposed through public port-forwarding.

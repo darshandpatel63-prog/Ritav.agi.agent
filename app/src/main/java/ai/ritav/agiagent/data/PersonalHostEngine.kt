@@ -74,8 +74,8 @@ private data class EncryptedRelayTaskBody(
 /**
  * Phase 6 Ritav Personal Host & Remote Access Engine:
  * - Cryptographic local device identity & signed expiring QR pairing URI (`ritav-pair://v1?...`)
- * - Multi-transport ordered failover: LAN Direct -> VPN / Tailscale Mesh -> HTTPS E2EE Relay
- * - End-to-end AES-256-GCM encrypted relay framing + HMAC-SHA256 request authentication
+ * - Direct LAN/VPN transport candidates with HMAC-SHA256 authenticated control requests
+ * - Client-side AES-256-GCM relay envelope builder; a public relay receiver is not part of the desktop host yet
  * - Per-host capability enforcement & instant revocation
  * - Honest WAITING_OFFLINE reporting: never fakes execution when a remote computer is unreachable.
  */
@@ -569,8 +569,12 @@ object PersonalHostEngine {
                 path to directBody
             }
 
+            val nonce = UUID.randomUUID().toString()
             val sig = if (secret.isNotBlank()) {
-                IntegrationConnectorEngine.computeWebhookHmacSha256("POST|$endpointPath|$tsMs|$payloadJson", secret)
+                IntegrationConnectorEngine.computeWebhookHmacSha256(
+                    "POST|$endpointPath|$tsMs|$nonce|$payloadJson",
+                    secret
+                )
             } else ""
 
             val attemptErr = runCatching {
@@ -582,6 +586,7 @@ object PersonalHostEngine {
                     .header("X-Ritav-Device-Id", controllerIdentity.deviceId)
                     .header("X-Ritav-Fingerprint", controllerIdentity.publicFingerprintSha256)
                     .header("X-Ritav-Timestamp", tsMs.toString())
+                    .header("X-Ritav-Nonce", nonce)
                     .header("X-Ritav-Signature", sig)
                     .build()
                 httpClient.newCall(req).execute().use { resp ->
@@ -670,37 +675,47 @@ object PersonalHostEngine {
     }
 
     /**
-     * Generates honest, ready-to-run Personal Host Companion commands for Windows, macOS, and Linux.
+     * Generates Personal Host launch commands with the secure loopback-only default.
+     * Non-loopback access requires an explicit operator opt-in and a trusted VPN/LAN.
      */
     fun buildPersonalHostInstallerSnippet(
         platform: RemoteOsPlatform,
         controllerIdentity: LocalDeviceIdentity,
         port: Int = 7742
     ): String {
+        val safePort = port.coerceIn(1024, 65535)
         return when (platform) {
             RemoteOsPlatform.WINDOWS -> """
                 # Ritav Personal Host (Windows PowerShell)
-                # 1. Start signed RitavAgiAgent.exe companion service on port $port
-                .\RitavAgiAgent.exe --host-service --port $port --trust-controller ${controllerIdentity.deviceId}
-                # Optional Tailscale VPN Mesh (cross-network direct access):
-                tailscale ip -4
+                # Secure default: local-only. This is safe for a dashboard on the same computer.
+                ${'$'}env:RITAV_PORT = "$safePort"
+                ${'$'}env:RITAV_BIND_ADDRESS = "127.0.0.1"
+                # For Tailscale-only access, replace 127.0.0.1 with your Tailscale IP and enable:
+                # ${'$'}env:RITAV_BIND_ADDRESS = "100.x.y.z"
+                # ${'$'}env:RITAV_ALLOW_INSECURE_LAN = "true"
+                # For a trusted Wi-Fi LAN only, use 0.0.0.0 and enable the same opt-in.
+                # Never port-forward this plain-HTTP service to the public internet.
+                .\RitavAgiAgent.exe
             """.trimIndent()
             RemoteOsPlatform.MACOS -> """
-                # Ritav Personal Host (macOS zsh)
-                # 1. Start signed RitavAgiAgent.app host daemon on port $port
-                /Applications/RitavAgiAgent.app/Contents/MacOS/RitavAgiAgent --host-service --port $port --trust-controller ${controllerIdentity.deviceId}
-                # Optional Tailscale VPN Mesh:
-                tailscale ip -4
+                # Ritav Personal Host (macOS)
+                # Secure default: local-only. For Tailscale, replace the bind IP and set RITAV_ALLOW_INSECURE_LAN=true.
+                RITAV_PORT=$safePort RITAV_BIND_ADDRESS=127.0.0.1 \
+                  /Applications/RitavAgiAgent.app/Contents/MacOS/ritav-agi-agent
+                # Never port-forward this plain-HTTP service to the public internet.
+                # Optional: tailscale ip -4
             """.trimIndent()
             RemoteOsPlatform.LINUX -> """
-                # Ritav Personal Host (Linux systemd / bash)
-                ./ritav-agi-agent --host-service --port $port --trust-controller ${controllerIdentity.deviceId}
-                # Optional WireGuard / Tailscale Mesh IP:
-                tailscale ip -4 || ip -4 addr show wg0
+                # Ritav Personal Host (Linux)
+                # Secure default: local-only. For Tailscale, replace the bind IP and set RITAV_ALLOW_INSECURE_LAN=true.
+                RITAV_PORT=$safePort RITAV_BIND_ADDRESS=127.0.0.1 \
+                  ./ritav-agi-agent
+                # Never port-forward this plain-HTTP service to the public internet.
+                # Optional: tailscale ip -4
             """.trimIndent()
             RemoteOsPlatform.IOS -> """
                 # Ritav iOS Companion Bridge
-                # Open Ritav iOS -> Settings -> Personal Host Bridge -> Port $port
+                # Open Ritav iOS -> Settings -> Personal Host Bridge -> Port $safePort
                 # Trusted Controller ID: ${controllerIdentity.deviceId}
             """.trimIndent()
         }

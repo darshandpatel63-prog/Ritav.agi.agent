@@ -112,9 +112,9 @@ fun MultiOsRemoteControlSection(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "1. Run Ritav Agi-Agent Desktop (.exe on Windows, .app on macOS, or Linux binary) on your computer on the same Wi-Fi.\n" +
-                            "2. Copy the LAN URL & Pairing Token shown inside the Desktop app.\n" +
-                            "3. Tap 'Pair OS' above — then tell any agent in Chat: \"on Windows open notepad\" or \"on Mac open Safari\"!",
+                        text = "1. Run the desktop host. It listens on 127.0.0.1 only by default.\n" +
+                            "2. For phone access, explicitly enable a trusted private LAN or bind to your Tailscale IP; never port-forward this HTTP service publicly.\n" +
+                            "3. Copy the pairing token from the desktop launch terminal, then add the host URL and token with 'Pair OS'.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -221,9 +221,9 @@ private fun RemoteOsDeviceCard(
                 placeholder = {
                     Text(
                         when (device.platform) {
-                            RemoteOsPlatform.WINDOWS -> "App (notepad, calc), URL, or PowerShell command..."
-                            RemoteOsPlatform.MACOS -> "App (Safari, Notes), URL, or zsh/osascript command..."
-                            RemoteOsPlatform.LINUX -> "App (firefox, code), URL, or bash command..."
+                            RemoteOsPlatform.WINDOWS -> "App (notepad), URL, or read-only command (whoami/hostname/systeminfo)..."
+                            RemoteOsPlatform.MACOS -> "App (Safari), URL, or read-only command (whoami/hostname/uname)..."
+                            RemoteOsPlatform.LINUX -> "App (Firefox), URL, or read-only command (whoami/hostname/uname)..."
                             RemoteOsPlatform.IOS -> "Shortcut name, URL scheme, or iOS Bridge action..."
                         },
                         style = MaterialTheme.typography.labelSmall

@@ -12,6 +12,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 data class DeviceActionOutcome(
@@ -160,11 +161,22 @@ object DeviceControlBridge {
             .toString()
 
         runCatching {
+            val token = device.pairingToken.trim()
+            val timestamp = System.currentTimeMillis()
+            val nonce = UUID.randomUUID().toString()
+            val endpointPath = endpoint.removePrefix(cleanBase)
+            val signature = IntegrationConnectorEngine.computeWebhookHmacSha256(
+                "POST|$endpointPath|$timestamp|$nonce|$payload",
+                token
+            )
             val req = Request.Builder()
                 .url(endpoint)
                 .post(payload.toRequestBody(jsonType))
                 .header("Content-Type", "application/json")
-                .header("X-Ritav-Token", device.pairingToken.trim())
+                .header("X-Ritav-Token", token)
+                .header("X-Ritav-Timestamp", timestamp.toString())
+                .header("X-Ritav-Nonce", nonce)
+                .header("X-Ritav-Signature", signature)
                 .build()
             client.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()

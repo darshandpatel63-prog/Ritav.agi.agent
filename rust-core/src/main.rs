@@ -1,23 +1,49 @@
-//! Ritav Agi-Agent — Native Desktop App & Zero-Trust Multi-OS Control Server
-//! Compiles into standalone native executables:
-//!   - Windows: ritav-agi-agent.exe (double-click to open UI & control Windows PC)
-//!   - macOS:   Ritav Agi-Agent.app (double-click to open UI & control Mac)
-//!   - Linux:   ritav-agi-agent     (run to open UI & control Linux workstation)
+//! Ritav Personal Host desktop bridge.
 //!
-//! Zero external dependencies (pure Rust std + ritav_security_core) for fast,
-//! reproducible, verifiable cross-platform builds.
+//! Security defaults:
+//! - Loopback-only listener unless LAN exposure is explicitly enabled.
+//! - 256-bit CSPRNG pairing token; never included in dashboard HTML.
+//! - Authenticated POST requests require timestamp + nonce + HMAC-SHA256.
+//! - No shell-based command execution. `run-command` is a small read-only allowlist.
+//! - Bounded request sizes, connection count, and read/write timeouts.
 
+use hmac::{Hmac, Mac};
 use ritav_security_core::inspect_outbound_payload;
+use serde_json::{json, Value};
+use sha2::Sha256;
 use std::collections::HashMap;
 use std::env;
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::io::{BufReader, Read, Write};
+use std::net::{IpAddr, TcpListener, TcpStream, UdpSocket};
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+type HmacSha256 = Hmac<Sha256>;
 
 const DEFAULT_PORT: u16 = 7742;
+const MAX_HEADER_BYTES: usize = 16 * 1024;
+const MAX_BODY_BYTES: usize = 8 * 1024;
+const MAX_ACTIVE_CONNECTIONS: usize = 32;
+const SIGNATURE_WINDOW_MS: u64 = 120_000;
+const MAX_NONCE_CACHE: usize = 8_192;
+
+struct HttpRequest {
+    method: String,
+    path: String,
+    headers: HashMap<String, String>,
+    body: String,
+}
+
+struct ActiveConnection(Arc<AtomicUsize>);
+
+impl Drop for ActiveConnection {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 fn detect_os_name() -> &'static str {
     if cfg!(target_os = "windows") {
@@ -37,431 +63,692 @@ fn detect_hostname() -> String {
         .unwrap_or_else(|_| format!("{}-Node", detect_os_name()))
 }
 
-fn detect_lan_ip() -> String {
-    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
-        if sock.connect("8.8.8.8:80").is_ok() {
-            if let Ok(addr) = sock.local_addr() {
-                return addr.ip().to_string();
-            }
-        }
+fn detect_lan_ip() -> Option<IpAddr> {
+    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("1.1.1.1:80").ok()?;
+    let address = socket.local_addr().ok()?.ip();
+    if is_private_or_mesh_ip(address) {
+        Some(address)
+    } else {
+        None
     }
-    "127.0.0.1".to_string()
 }
 
-fn generate_pairing_token() -> String {
-    if let Ok(env_tok) = env::var("RITAV_PAIRING_TOKEN") {
-        let trimmed = env_tok.trim().to_string();
-        if trimmed.len() >= 6 {
-            return trimmed;
-        }
+fn http_url_for_ip(address: IpAddr, port: u16) -> String {
+    match address {
+        IpAddr::V4(ip) => format!("http://{}:{}", ip, port),
+        IpAddr::V6(ip) => format!("http://[{}]:{}", ip, port),
     }
-    let nanos = SystemTime::now()
+}
+
+fn is_private_or_mesh_ip(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(ip) => {
+            let octets = ip.octets();
+            let (a, b) = (octets[0], octets[1]);
+            a == 10
+                || (a == 172 && (16..=31).contains(&b))
+                || (a == 192 && b == 168)
+                || (a == 100 && (64..=127).contains(&b)) // Tailscale / CGNAT range
+                || (a == 169 && b == 254) // Link-local
+        }
+        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unspecified() || ip.is_unique_local() || ip.is_unicast_link_local(),
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(987654321);
-    let pid = std::process::id() as u128;
-    let mixed = nanos ^ (pid << 21) ^ 0x5A3C_9F11_7B2E;
-    format!("RITAV-{:04X}-{:04X}", (mixed >> 16) & 0xFFFF, mixed & 0xFFFF)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
 }
 
-fn json_escape(input: &str) -> String {
-    let mut out = String::with_capacity(input.len() + 8);
-    for ch in input.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {}
-            c => out.push(c),
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut output = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        output.push_str(&format!("{:02x}", byte));
+    }
+    output
+}
+
+fn hex_decode(input: &str) -> Option<Vec<u8>> {
+    if input.len() % 2 != 0 || !input.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    (0..input.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&input[index..index + 2], 16).ok())
+        .collect()
+}
+
+fn generate_pairing_token() -> Result<String, String> {
+    if let Ok(value) = env::var("RITAV_PAIRING_TOKEN") {
+        let token = value.trim();
+        if token.len() != 64 || hex_decode(token).map(|bytes| bytes.len()) != Some(32) {
+            return Err(
+                "RITAV_PAIRING_TOKEN must be exactly 64 hexadecimal characters (32 random bytes)."
+                    .to_string(),
+            );
         }
+        return Ok(token.to_string());
     }
-    out
+
+    let mut random = [0u8; 32];
+    getrandom::getrandom(&mut random)
+        .map_err(|error| format!("Operating-system CSPRNG unavailable: {error}"))?;
+    Ok(format!("RITAV-{}", hex_encode(&random)))
 }
 
-fn extract_json_string(body: &str, key: &str) -> String {
-    let pattern = format!("\"{}\"", key);
-    let Some(pos) = body.find(&pattern) else {
-        return String::new();
-    };
-    let rest = &body[pos + pattern.len()..];
-    let Some(colon) = rest.find(':') else {
-        return String::new();
-    };
-    let after_colon = rest[colon + 1..].trim_start();
-    if !after_colon.starts_with('"') {
-        return String::new();
+fn secure_token_eq(provided: &str, expected: &str) -> bool {
+    if provided.len() != expected.len() {
+        return false;
     }
-    let mut chars = after_colon[1..].chars();
-    let mut result = String::new();
-    let mut escaped = false;
-    while let Some(c) = chars.next() {
-        if escaped {
-            match c {
-                'n' => result.push('\n'),
-                'r' => result.push('\r'),
-                't' => result.push('\t'),
-                '"' => result.push('"'),
-                '\\' => result.push('\\'),
-                other => result.push(other),
+    let mut difference = 0u8;
+    for (left, right) in provided.bytes().zip(expected.bytes()) {
+        difference |= left ^ right;
+    }
+    difference == 0
+}
+
+fn make_signature(secret: &str, message: &str) -> String {
+    let mut mac = HmacSha256::new_from_slice(secret.as_bytes())
+        .expect("HMAC accepts keys of any length");
+    mac.update(message.as_bytes());
+    hex_encode(&mac.finalize().into_bytes())
+}
+
+fn constant_time_signature_verify(secret: &str, message: &str, signature: &str) -> bool {
+    let Some(signature_bytes) = hex_decode(signature) else {
+        return false;
+    };
+    if signature_bytes.len() != 32 {
+        return false;
+    }
+    let Ok(mut mac) = HmacSha256::new_from_slice(secret.as_bytes()) else {
+        return false;
+    };
+    mac.update(message.as_bytes());
+    mac.verify_slice(&signature_bytes).is_ok()
+}
+
+fn read_bounded_line(reader: &mut BufReader<TcpStream>, limit: usize) -> Result<String, String> {
+    let mut bytes = Vec::with_capacity(128);
+    loop {
+        let mut byte = [0u8; 1];
+        let count = reader.read(&mut byte).map_err(|error| error.to_string())?;
+        if count == 0 {
+            if bytes.is_empty() {
+                return Err("Unexpected end of HTTP request.".to_string());
             }
-            escaped = false;
-        } else if c == '\\' {
-            escaped = true;
-        } else if c == '"' {
             break;
-        } else {
-            result.push(c);
+        }
+        bytes.push(byte[0]);
+        if bytes.len() > limit {
+            return Err("HTTP line exceeds its size limit.".to_string());
+        }
+        if byte[0] == b'\n' {
+            break;
         }
     }
-    result
+    String::from_utf8(bytes).map_err(|_| "HTTP headers must be valid UTF-8.".to_string())
 }
 
-fn is_catastrophic_command(cmd: &str) -> bool {
-    let lower = cmd.to_lowercase();
-    let blocked = [
-        "rm -rf /",
-        "rm -rf /*",
-        "format c:",
-        "del /s /q c:\\",
-        "rd /s /q c:\\",
-        "mkfs.",
-        "dd if=/dev/zero",
-        ":(){ :|:& };:",
-        "shutdown /p",
-    ];
-    blocked.iter().any(|pat| lower.contains(pat))
-}
+fn read_http_request(stream: &mut TcpStream) -> Result<HttpRequest, String> {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .map_err(|error| error.to_string())?;
+    let cloned = stream.try_clone().map_err(|error| error.to_string())?;
+    let mut reader = BufReader::new(cloned);
 
-fn open_url_in_os_browser(url: &str) -> Result<String, String> {
-    let clean = url.trim();
-    if !(clean.starts_with("http://") || clean.starts_with("https://")) {
-        return Err("Only http:// and https:// URLs are allowed.".to_string());
+    let request_line = read_bounded_line(&mut reader, 2_048)?;
+    let mut request_parts = request_line.split_whitespace();
+    let method = request_parts.next().unwrap_or("").to_ascii_uppercase();
+    let target = request_parts.next().unwrap_or("");
+    let version = request_parts.next().unwrap_or("");
+    if method.is_empty()
+        || target.is_empty()
+        || request_parts.next().is_some()
+        || !(version == "HTTP/1.1" || version == "HTTP/1.0")
+    {
+        return Err("Malformed HTTP request line.".to_string());
     }
-    #[cfg(target_os = "windows")]
-    let status = Command::new("cmd").args(["/C", "start", "", clean]).spawn();
-    #[cfg(target_os = "macos")]
-    let status = Command::new("open").arg(clean).spawn();
-    #[cfg(target_os = "linux")]
-    let status = Command::new("xdg-open").arg(clean).spawn();
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-    let status: Result<std::process::Child, std::io::Error> = Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "Unsupported OS",
-    ));
-
-    status
-        .map(|_| format!("Opened {} on {}.", clean, detect_os_name()))
-        .map_err(|e| format!("Failed to open URL: {}", e))
-}
-
-fn open_native_app(app_name: &str) -> Result<String, String> {
-    let clean = app_name.trim();
-    if clean.is_empty() {
-        return Err("App name is empty.".to_string());
-    }
-    if is_catastrophic_command(clean) {
-        return Err("Blocked by Ritav Zero-Trust Safety Policy.".to_string());
-    }
-    #[cfg(target_os = "windows")]
-    let spawn_res = Command::new("cmd").args(["/C", "start", "", clean]).spawn();
-    #[cfg(target_os = "macos")]
-    let spawn_res = Command::new("open").args(["-a", clean]).spawn();
-    #[cfg(target_os = "linux")]
-    let spawn_res = Command::new("sh")
-        .args(["-c", &format!("nohup {} >/dev/null 2>&1 &", clean)])
-        .spawn();
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-    let spawn_res: Result<std::process::Child, std::io::Error> = Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "Unsupported OS",
-    ));
-
-    spawn_res
-        .map(|_| format!("Launched '{}' on {}.", clean, detect_os_name()))
-        .map_err(|e| format!("Could not launch '{}': {}", clean, e))
-}
-
-fn run_os_command(command: &str) -> Result<String, String> {
-    let clean = command.trim();
-    if clean.is_empty() {
-        return Err("Command is empty.".to_string());
-    }
-    if is_catastrophic_command(clean) {
-        return Err("Blocked by Ritav Zero-Trust Safety Policy (destructive command denied).".to_string());
-    }
-    let fw = inspect_outbound_payload(clean);
-    if !fw.allowed {
-        return Err(format!("Blocked by Rust Firewall ({}): {}", fw.rule, fw.message));
+    if target.len() > 2_048 || !target.starts_with('/') || target.contains('#') {
+        return Err("Invalid request target.".to_string());
     }
 
-    #[cfg(target_os = "windows")]
-    let output_res = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", clean])
-        .output();
-    #[cfg(target_os = "macos")]
-    let output_res = Command::new("zsh").args(["-c", clean]).output();
-    #[cfg(target_os = "linux")]
-    let output_res = Command::new("sh").args(["-c", clean]).output();
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-    let output_res: Result<std::process::Output, std::io::Error> = Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "Unsupported OS",
-    ));
-
-    match output_res {
-        Ok(out) => {
-            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            let combined = match (stdout.is_empty(), stderr.is_empty()) {
-                (false, true) => stdout,
-                (true, false) => stderr,
-                (false, false) => format!("{}\n{}", stdout, stderr),
-                (true, true) => format!("Command completed (exit {}).", out.status.code().unwrap_or(0)),
-            };
-            Ok(combined.chars().take(1800).collect())
+    let mut headers = HashMap::new();
+    let mut header_bytes = request_line.len();
+    let mut content_length: Option<usize> = None;
+    loop {
+        let line = read_bounded_line(&mut reader, MAX_HEADER_BYTES)?;
+        let read = line.len();
+        header_bytes += read;
+        if header_bytes > MAX_HEADER_BYTES {
+            return Err("HTTP headers exceed the 16 KiB limit.".to_string());
         }
-        Err(e) => Err(format!("Execution failed: {}", e)),
+        if line == "\r\n" || line == "\n" {
+            break;
+        }
+        let line = line.trim_end_matches(&['\r', '\n'][..]);
+        if line.bytes().any(|byte| (byte < 0x20 && byte != b'\t') || byte == 0x7f) {
+            return Err("Invalid control character in HTTP header.".to_string());
+        }
+        let (name, value) = line
+            .split_once(':')
+            .ok_or_else(|| "Malformed HTTP header.".to_string())?;
+        let key = name.trim().to_ascii_lowercase();
+        if !key.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-') {
+            return Err("Invalid HTTP header name.".to_string());
+        }
+        let value = value.trim().to_string();
+        if key.is_empty() || headers.contains_key(&key) {
+            return Err("Empty or duplicate HTTP header.".to_string());
+        }
+        if key == "transfer-encoding" {
+            return Err("Transfer-Encoding is not supported.".to_string());
+        }
+        if key == "content-length" {
+            let parsed = value
+                .parse::<usize>()
+                .map_err(|_| "Invalid Content-Length.".to_string())?;
+            if parsed > MAX_BODY_BYTES {
+                return Err("Request body exceeds the 8 KiB limit.".to_string());
+            }
+            content_length = Some(parsed);
+        }
+        headers.insert(key, value);
     }
-}
 
-fn collect_system_info() -> String {
-    let cwd = env::current_dir()
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| ".".to_string());
-    let user = env::var("USERNAME")
-        .or_else(|_| env::var("USER"))
-        .unwrap_or_else(|_| "Owner".to_string());
-    let cpus = thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1);
-    format!(
-        "OS: {} ({}) | Host: {} | User: {} | CPU Cores: {} | Dir: {}",
-        detect_os_name(),
-        env::consts::ARCH,
-        detect_hostname(),
-        user,
-        cpus,
-        cwd
-    )
+    let body_length = content_length.unwrap_or(0);
+    let mut body_bytes = vec![0u8; body_length];
+    reader
+        .read_exact(&mut body_bytes)
+        .map_err(|_| "Incomplete HTTP request body.".to_string())?;
+    let body = String::from_utf8(body_bytes)
+        .map_err(|_| "Request body must be valid UTF-8 JSON.".to_string())?;
+
+    Ok(HttpRequest {
+        method,
+        path: target.to_string(),
+        headers,
+        body,
+    })
 }
 
 fn send_http(stream: &mut TcpStream, status: &str, content_type: &str, body: &str) {
     let response = format!(
-        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Content-Type, X-Ritav-Token\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nConnection: close\r\n\r\n{}",
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'\r\nConnection: close\r\n\r\n{}",
         status,
         content_type,
-        body.len(),
+        body.as_bytes().len(),
         body
     );
     let _ = stream.write_all(response.as_bytes());
     let _ = stream.flush();
 }
 
-fn build_dashboard_html(lan_url: &str, token: &str) -> String {
+fn json_response(stream: &mut TcpStream, status: &str, value: Value) {
+    send_http(stream, status, "application/json; charset=utf-8", &value.to_string());
+}
+
+fn dashboard_html() -> String {
     format!(
-        r##"<!DOCTYPE html>
+        r##"<!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Ritav Agi-Agent Desktop ({os})</title>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Ritav Personal Host</title>
 <style>
-  :root {{ --bg:#070C15; --card:#101A2C; --border:#1E3352; --cyan:#00E5CC; --mint:#2BFFB4; --amber:#FFB84D; --txt:#EEF6FF; --mut:#9BB1CC; }}
-  * {{ box-sizing:border-box; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }}
-  body {{ margin:0; background:radial-gradient(circle at top,#102542,var(--bg) 55%); color:var(--txt); min-height:100vh; padding:24px; }}
-  .wrap {{ max-width:920px; margin:0 auto; display:grid; gap:18px; }}
-  .card {{ background:rgba(16,26,44,.9); border:1px solid var(--border); border-radius:20px; padding:20px; box-shadow:0 12px 32px rgba(0,0,0,.4); }}
-  h1 {{ margin:0 0 6px; font-size:24px; color:var(--cyan); }}
-  .badge {{ display:inline-block; padding:4px 10px; border-radius:999px; font-size:12px; font-weight:700; background:rgba(43,255,180,.15); color:var(--mint); border:1px solid rgba(43,255,180,.4); }}
-  .row {{ display:flex; gap:10px; flex-wrap:wrap; align-items:center; }}
-  input {{ flex:1; min-width:200px; background:#09111F; color:var(--txt); border:1px solid var(--border); border-radius:12px; padding:11px 14px; font-size:14px; }}
-  button {{ background:linear-gradient(135deg,var(--cyan),var(--mint)); color:#04121E; border:none; border-radius:12px; padding:11px 16px; font-weight:700; cursor:pointer; }}
-  button.sec {{ background:#16243D; color:var(--txt); border:1px solid var(--border); }}
-  pre {{ background:#060B13; border:1px solid var(--border); border-radius:14px; padding:14px; overflow:auto; color:var(--mint); min-height:64px; white-space:pre-wrap; }}
-  code {{ background:#09111F; padding:4px 8px; border-radius:8px; color:var(--amber); font-weight:700; }}
-  p {{ color:var(--mut); line-height:1.5; }}
-</style>
-</head>
-<body>
-<div class="wrap">
-  <div class="card">
-    <span class="badge">LIVE • {os} NATIVE ENGINE • RUST ZERO-TRUST FIREWALL ACTIVE</span>
-    <h1>Ritav Agi-Agent Desktop Control Center</h1>
-    <p>Pair this {os} computer with your Android / iOS Ritav Agi-Agent app on the same Wi-Fi so your AI agents can launch desktop apps, open websites, and execute approved OS workflows.</p>
-    <div class="row">
-      <div><strong>LAN URL:</strong> <code id="lanUrl">{lan_url}</code></div>
-      <div><strong>Pairing Token:</strong> <code id="tok">{token}</code></div>
-      <button class="sec" onclick="navigator.clipboard.writeText('{lan_url} | Token: {token}')">Copy Pairing Details</button>
-    </div>
-  </div>
-  <div class="card">
-    <h2 style="margin-top:0;color:var(--mint);">Direct {os} OS Control Test</h2>
-    <div class="row">
-      <input id="target" placeholder="Enter app name (e.g. notepad / Safari / code), URL, or OS command..." />
-      <button onclick="run('open-app')">Open App</button>
-      <button class="sec" onclick="run('open-url')">Open URL</button>
-      <button class="sec" onclick="run('run-command')">Run Command</button>
-      <button class="sec" onclick="run('system-info')">OS Info</button>
-    </div>
-    <pre id="out">Ready. Enter an app, URL, or command above.</pre>
-  </div>
-</div>
-<script>
-const TOKEN = "{token}";
-async function run(action) {{
-  const val = document.getElementById('target').value;
-  document.getElementById('out').textContent = 'Running ' + action + '...';
-  try {{
-    const res = await fetch('/api/control/' + action, {{
-      method: 'POST',
-      headers: {{ 'Content-Type': 'application/json', 'X-Ritav-Token': TOKEN }},
-      body: JSON.stringify({{ target: val, app: val, url: val, command: val }})
-    }});
-    const data = await res.json();
-    document.getElementById('out').textContent = data.output || data.message || JSON.stringify(data, null, 2);
-  }} catch (err) {{
-    document.getElementById('out').textContent = 'Error: ' + err;
-  }}
-}}
-</script>
-</body>
-</html>"##,
-        os = detect_os_name(),
-        lan_url = lan_url,
-        token = token
+:root{{color-scheme:dark;--bg:#070c15;--card:#101a2c;--border:#1e3352;--cyan:#00e5cc;--text:#eef6ff;--muted:#9bb1cc}}
+*{{box-sizing:border-box;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}}
+body{{margin:0;background:radial-gradient(circle at top,#102542,var(--bg) 58%);color:var(--text);min-height:100vh;padding:24px}}
+main{{max-width:760px;margin:5vh auto;display:grid;gap:16px}}
+section{{background:var(--card);border:1px solid var(--border);border-radius:18px;padding:22px}}
+h1{{color:var(--cyan);margin:0 0 8px;font-size:25px}}
+p{{line-height:1.55;color:var(--muted)}}.tag{{display:inline-block;border:1px solid #2b806f;border-radius:20px;padding:5px 10px;color:#8bffda;font-size:12px}}
+</style></head>
+<body><main><section><span class="tag">RITAV PERSONAL HOST • {os}</span>
+<h1>Desktop bridge is running</h1>
+<p>This page is a local status screen only. It does not contain your pairing token and cannot issue computer-control commands.</p>
+<p><strong>Secure by default:</strong> the host listens on 127.0.0.1. LAN access is disabled unless the owner explicitly configures it.</p>
+<p><strong>Pairing:</strong> copy the pairing token from the host's local launch terminal into the Ritav app. Never share it in screenshots, chats, or public logs.</p>
+<p><strong>Remote terminal:</strong> arbitrary shell execution is disabled. The command endpoint only allows a small set of read-only diagnostic commands.</p>
+<p><strong>Network:</strong> this host does not provide an internet relay or TLS endpoint. For cross-network access, use a trusted VPN such as Tailscale; do not port-forward this HTTP service to the public internet.</p>
+</section></main></body></html>"##,
+        os = detect_os_name()
     )
 }
 
-fn handle_client(mut stream: TcpStream, token: Arc<String>, lan_url: Arc<String>) {
-    let mut buf = [0u8; 16384];
-    let Ok(n) = stream.read(&mut buf) else {
-        return;
+fn open_url_in_os_browser(url: &str) -> Result<String, String> {
+    let clean = url.trim();
+    if !(clean.starts_with("http://") || clean.starts_with("https://"))
+        || clean.chars().any(|character| character.is_control() || character.is_whitespace())
+    {
+        return Err("Only valid http:// and https:// URLs without whitespace are allowed.".to_string());
+    }
+
+    #[cfg(target_os = "windows")]
+    let result = Command::new("explorer.exe").arg(clean).spawn();
+    #[cfg(target_os = "macos")]
+    let result = Command::new("open").arg(clean).spawn();
+    #[cfg(target_os = "linux")]
+    let result = Command::new("xdg-open").arg(clean).spawn();
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    let result: Result<std::process::Child, std::io::Error> = Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "Unsupported OS",
+    ));
+
+    result
+        .map(|_| format!("Opened URL on {}.", detect_os_name()))
+        .map_err(|error| format!("Failed to open URL: {error}"))
+}
+
+fn open_native_app(app_name: &str) -> Result<String, String> {
+    let clean = app_name.trim();
+    if clean.is_empty() || clean.len() > 200 || clean.chars().any(|character| character.is_control()) {
+        return Err("App name is empty or invalid.".to_string());
+    }
+
+    #[cfg(target_os = "windows")]
+    let result = Command::new(clean).spawn();
+    #[cfg(target_os = "macos")]
+    let result = Command::new("open").args(["-a", clean]).spawn();
+    #[cfg(target_os = "linux")]
+    let result = Command::new(clean).spawn();
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    let result: Result<std::process::Child, std::io::Error> = Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "Unsupported OS",
+    ));
+
+    result
+        .map(|_| format!("Launched app on {}.", detect_os_name()))
+        .map_err(|error| format!("Could not launch app: {error}"))
+}
+
+/// Only launches a narrowly defined set of read-only diagnostics; no shell is involved.
+fn run_safe_command(command: &str) -> Result<String, String> {
+    let clean = command.trim();
+    if clean.is_empty() || clean.len() > 120 || clean.chars().any(|character| character.is_control()) {
+        return Err("Command is empty or too long.".to_string());
+    }
+    if clean.split_whitespace().count() != 1 {
+        return Err("Only a single allowlisted diagnostic command without arguments is accepted.".to_string());
+    }
+    let firewall = inspect_outbound_payload(clean);
+    if !firewall.allowed {
+        return Err(format!("Blocked by security firewall ({}).", firewall.rule));
+    }
+
+    let allowed = if cfg!(target_os = "windows") {
+        ["whoami", "hostname", "systeminfo"]
+    } else {
+        ["whoami", "hostname", "uname"]
     };
-    if n == 0 {
-        return;
-    }
-    let req_str = String::from_utf8_lossy(&buf[..n]);
-    let mut sections = req_str.splitn(2, "\r\n\r\n");
-    let header_block = sections.next().unwrap_or("");
-    let body = sections.next().unwrap_or("").trim();
-
-    let mut lines = header_block.lines();
-    let request_line = lines.next().unwrap_or("");
-    let mut parts = request_line.split_whitespace();
-    let method = parts.next().unwrap_or("GET");
-    let path = parts.next().unwrap_or("/");
-
-    if method == "OPTIONS" {
-        send_http(&mut stream, "204 No Content", "text/plain", "");
-        return;
+    if !allowed.iter().any(|item| clean.eq_ignore_ascii_case(item)) {
+        return Err("Remote shell is disabled. Allowed read-only diagnostics: whoami, hostname, uname (Windows: systeminfo).".to_string());
     }
 
-    let mut headers: HashMap<String, String> = HashMap::new();
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            headers.insert(k.trim().to_lowercase(), v.trim().to_string());
+    let output = Command::new(clean)
+        .output()
+        .map_err(|error| format!("Diagnostic command failed: {error}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let combined = match (stdout.is_empty(), stderr.is_empty()) {
+        (false, true) => stdout,
+        (true, false) => stderr,
+        (false, false) => format!("{stdout}\n{stderr}"),
+        (true, true) => format!("Diagnostic completed (exit {}).", output.status.code().unwrap_or(0)),
+    };
+    Ok(combined.chars().take(1_800).collect())
+}
+
+fn collect_system_info() -> String {
+    let user = env::var("USERNAME")
+        .or_else(|_| env::var("USER"))
+        .unwrap_or_else(|_| "Owner".to_string());
+    let cpus = thread::available_parallelism()
+        .map(|value| value.get())
+        .unwrap_or(1);
+    format!(
+        "OS: {} ({}) | Host: {} | User: {} | CPU Cores: {}",
+        detect_os_name(),
+        env::consts::ARCH,
+        detect_hostname(),
+        user,
+        cpus
+    )
+}
+
+fn verify_signed_post(
+    request: &HttpRequest,
+    token: &str,
+    nonce_cache: &Mutex<HashMap<String, u64>>,
+) -> Result<(), String> {
+    let timestamp = request
+        .headers
+        .get("x-ritav-timestamp")
+        .ok_or_else(|| "Missing signed-request timestamp.".to_string())?
+        .parse::<u64>()
+        .map_err(|_| "Invalid signed-request timestamp.".to_string())?;
+    let current = now_ms();
+    if current.abs_diff(timestamp) > SIGNATURE_WINDOW_MS {
+        return Err("Signed request expired; check the controller clock and retry.".to_string());
+    }
+
+    let nonce = request
+        .headers
+        .get("x-ritav-nonce")
+        .ok_or_else(|| "Missing signed-request nonce.".to_string())?;
+    if nonce.len() < 16
+        || nonce.len() > 128
+        || !nonce
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    {
+        return Err("Invalid signed-request nonce.".to_string());
+    }
+    let signature = request
+        .headers
+        .get("x-ritav-signature")
+        .ok_or_else(|| "Missing request HMAC signature.".to_string())?;
+    let canonical = format!(
+        "{}|{}|{}|{}|{}",
+        request.method, request.path, timestamp, nonce, request.body
+    );
+    if !constant_time_signature_verify(token, &canonical, signature) {
+        return Err("Request HMAC verification failed.".to_string());
+    }
+
+    let mut cache = nonce_cache
+        .lock()
+        .map_err(|_| "Request replay guard is unavailable.".to_string())?;
+    cache.retain(|_, expires| *expires >= current);
+    if cache.contains_key(nonce) {
+        return Err("Duplicate request nonce; replay rejected.".to_string());
+    }
+    if cache.len() >= MAX_NONCE_CACHE {
+        return Err("Request replay guard is at capacity; retry shortly.".to_string());
+    }
+    cache.insert(nonce.clone(), timestamp + SIGNATURE_WINDOW_MS);
+    Ok(())
+}
+
+fn verify_optional_health_signature(request: &HttpRequest, token: &str) -> Result<(), String> {
+    let Some(signature) = request.headers.get("x-ritav-signature") else {
+        return Ok(()); // Token-only health probes remain compatible with the iOS companion.
+    };
+    let timestamp = request
+        .headers
+        .get("x-ritav-timestamp")
+        .ok_or_else(|| "Missing health-probe timestamp.".to_string())?
+        .parse::<u64>()
+        .map_err(|_| "Invalid health-probe timestamp.".to_string())?;
+    if now_ms().abs_diff(timestamp) > SIGNATURE_WINDOW_MS {
+        return Err("Health-probe signature expired.".to_string());
+    }
+    let device_id = request
+        .headers
+        .get("x-ritav-device-id")
+        .ok_or_else(|| "Missing health-probe device ID.".to_string())?;
+    let canonical = format!("GET|/api/health|{}|{}", timestamp, device_id);
+    if constant_time_signature_verify(token, &canonical, signature) {
+        Ok(())
+    } else {
+        Err("Health-probe HMAC verification failed.".to_string())
+    }
+}
+
+fn handle_client(
+    mut stream: TcpStream,
+    token: Arc<String>,
+    nonce_cache: Arc<Mutex<HashMap<String, u64>>>,
+) {
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let request = match read_http_request(&mut stream) {
+        Ok(request) => request,
+        Err(message) => {
+            json_response(&mut stream, "400 Bad Request", json!({"ok": false, "message": message}));
+            return;
         }
-    }
+    };
 
-    if path == "/" || path == "/index.html" {
-        let html = build_dashboard_html(&lan_url, &token);
-        send_http(&mut stream, "200 OK", "text/html; charset=utf-8", &html);
+    if request.path == "/" || request.path == "/index.html" {
+        if request.method != "GET" {
+            json_response(&mut stream, "405 Method Not Allowed", json!({"ok": false, "message": "GET required."}));
+            return;
+        }
+        send_http(&mut stream, "200 OK", "text/html; charset=utf-8", &dashboard_html());
         return;
     }
 
-    let provided_token = headers.get("x-ritav-token").map(|s| s.as_str()).unwrap_or("");
-    if provided_token != token.as_str() {
-        let err_json = r#"{"ok":false,"message":"Unauthorized: Missing or invalid X-Ritav-Token pairing header."}"#;
-        send_http(&mut stream, "401 Unauthorized", "application/json", err_json);
+    let provided_token = request.headers.get("x-ritav-token").map(String::as_str).unwrap_or("");
+    if !secure_token_eq(provided_token, token.as_str()) {
+        json_response(&mut stream, "401 Unauthorized", json!({"ok": false, "message": "Unauthorized: missing or invalid pairing token."}));
         return;
     }
 
-    if path == "/api/health" {
-        let json = format!(
-            r#"{{"ok":true,"os":"{}","arch":"{}","hostname":"{}","version":"2.1.0","firewall":"active"}}"#,
-            json_escape(detect_os_name()),
-            json_escape(env::consts::ARCH),
-            json_escape(&detect_hostname())
+    if request.path == "/api/health" {
+        if request.method != "GET" {
+            json_response(&mut stream, "405 Method Not Allowed", json!({"ok": false, "message": "GET required."}));
+            return;
+        }
+        if let Err(message) = verify_optional_health_signature(&request, token.as_str()) {
+            json_response(&mut stream, "401 Unauthorized", json!({"ok": false, "message": message}));
+            return;
+        }
+        json_response(
+            &mut stream,
+            "200 OK",
+            json!({"ok": true, "os": detect_os_name(), "arch": env::consts::ARCH, "hostname": detect_hostname(), "version": "2.2.0", "firewall": "active", "remote_shell": "disabled"}),
         );
-        send_http(&mut stream, "200 OK", "application/json", &json);
         return;
     }
 
-    let target = {
-        let t = extract_json_string(body, "target");
-        if !t.is_empty() {
-            t
-        } else {
-            let a = extract_json_string(body, "app");
-            if !a.is_empty() {
-                a
-            } else {
-                let u = extract_json_string(body, "url");
-                if !u.is_empty() {
-                    u
-                } else {
-                    extract_json_string(body, "command")
-                }
-            }
+    if request.method != "POST" {
+        json_response(&mut stream, "405 Method Not Allowed", json!({"ok": false, "message": "POST required."}));
+        return;
+    }
+    if request.path.contains('?') {
+        json_response(&mut stream, "400 Bad Request", json!({"ok": false, "message": "Query parameters are not supported on control endpoints."}));
+        return;
+    }
+    if !request.headers.get("content-type").map(|value| value.to_ascii_lowercase().starts_with("application/json")).unwrap_or(false) {
+        json_response(&mut stream, "415 Unsupported Media Type", json!({"ok": false, "message": "Content-Type application/json required."}));
+        return;
+    }
+    if let Err(message) = verify_signed_post(&request, token.as_str(), &nonce_cache) {
+        json_response(&mut stream, "401 Unauthorized", json!({"ok": false, "message": message}));
+        return;
+    }
+
+    let payload: Value = match serde_json::from_str(&request.body) {
+        Ok(value) => value,
+        Err(_) => {
+            json_response(&mut stream, "400 Bad Request", json!({"ok": false, "message": "Malformed JSON request body."}));
+            return;
         }
     };
+    let target = ["target", "app", "url", "command"]
+        .iter()
+        .find_map(|key| payload.get(*key).and_then(Value::as_str))
+        .unwrap_or("")
+        .trim();
 
-    let result = match path {
-        "/api/control/open-app" => open_native_app(&target),
-        "/api/control/open-url" => open_url_in_os_browser(&target),
-        "/api/control/run-command" => run_os_command(&target),
+    let result = match request.path.as_str() {
+        "/api/control/open-app" => open_native_app(target),
+        "/api/control/open-url" => open_url_in_os_browser(target),
+        "/api/control/run-command" => run_safe_command(target),
         "/api/control/system-info" => Ok(collect_system_info()),
-        _ => Err(format!("Unknown endpoint: {}", path)),
+        _ => {
+            json_response(&mut stream, "404 Not Found", json!({"ok": false, "message": "Unknown endpoint."}));
+            return;
+        }
     };
 
     match result {
-        Ok(output) => {
-            let json = format!(
-                r#"{{"ok":true,"os":"{}","output":"{}"}}"#,
-                json_escape(detect_os_name()),
-                json_escape(&output)
-            );
-            send_http(&mut stream, "200 OK", "application/json", &json);
-        }
-        Err(err) => {
-            let json = format!(r#"{{"ok":false,"message":"{}"}}"#, json_escape(&err));
-            send_http(&mut stream, "400 Bad Request", "application/json", &json);
-        }
+        Ok(output) => json_response(&mut stream, "200 OK", json!({"ok": true, "os": detect_os_name(), "output": output})),
+        Err(message) => json_response(&mut stream, "403 Forbidden", json!({"ok": false, "message": message})),
     }
 }
 
 fn main() {
-    let port: u16 = env::var("RITAV_PORT")
+    let port = env::var("RITAV_PORT")
         .ok()
-        .and_then(|v| v.parse().ok())
+        .and_then(|value| value.parse::<u16>().ok())
         .unwrap_or(DEFAULT_PORT);
-    let token = Arc::new(generate_pairing_token());
-    let lan_ip = detect_lan_ip();
-    let local_url = format!("http://127.0.0.1:{}", port);
-    let lan_url = Arc::new(format!("http://{}:{}", lan_ip, port));
-
-    println!("==============================================================");
-    println!("  Ritav Agi-Agent Desktop Control Server ({})", detect_os_name());
-    println!("  Local Dashboard : {}", local_url);
-    println!("  LAN Pair URL    : {}", lan_url);
-    println!("  Pairing Token   : {}", token);
-    println!("  Security Engine : Rust Zero-Trust Firewall ACTIVE");
-    println!("==============================================================");
-
-    let listener = TcpListener::bind(("0.0.0.0", port)).unwrap_or_else(|e| {
-        eprintln!("Failed to bind port {}: {}", port, e);
-        std::process::exit(1);
-    });
-
-    if env::var("RITAV_NO_BROWSER").is_err() {
-        let _ = open_url_in_os_browser(&local_url);
+    let bind_address = env::var("RITAV_BIND_ADDRESS").unwrap_or_else(|_| "127.0.0.1".to_string());
+    let bind_ip = match bind_address.parse::<IpAddr>() {
+        Ok(value) => value,
+        Err(_) => {
+            eprintln!("Invalid RITAV_BIND_ADDRESS. Use an IP address such as 127.0.0.1 or 0.0.0.0.");
+            std::process::exit(2);
+        }
+    };
+    if !bind_ip.is_loopback() {
+        let explicit_opt_in = env::var("RITAV_ALLOW_INSECURE_LAN")
+            .map(|value| value.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        if !explicit_opt_in {
+            eprintln!("Refusing non-loopback bind. Set RITAV_ALLOW_INSECURE_LAN=true only on a trusted private network, or keep the default 127.0.0.1.");
+            std::process::exit(2);
+        }
+        if !bind_ip.is_unspecified() && !is_private_or_mesh_ip(bind_ip) {
+            eprintln!("Refusing public bind address. Use a private LAN/VPN address (RFC1918, Tailscale/CGNAT, or IPv6 ULA) only.");
+            std::process::exit(2);
+        }
     }
 
-    for incoming in listener.incoming().flatten() {
-        let tok = Arc::clone(&token);
-        let lurl = Arc::clone(&lan_url);
-        thread::spawn(move || handle_client(incoming, tok, lurl));
+    let token = match generate_pairing_token() {
+        Ok(value) => Arc::new(value),
+        Err(message) => {
+            eprintln!("Unable to initialize secure pairing: {message}");
+            std::process::exit(2);
+        }
+    };
+
+    let listener = TcpListener::bind((bind_ip, port)).unwrap_or_else(|error| {
+        eprintln!("Failed to bind {}:{}: {}", bind_ip, port, error);
+        std::process::exit(1);
+    });
+    let nonce_cache = Arc::new(Mutex::new(HashMap::<String, u64>::new()));
+    let active_connections = Arc::new(AtomicUsize::new(0));
+    let dashboard_ip = if bind_ip.is_loopback() || bind_ip.is_unspecified() {
+        "127.0.0.1".parse::<IpAddr>().expect("valid loopback address")
+    } else {
+        bind_ip
+    };
+    let local_url = http_url_for_ip(dashboard_ip, port);
+
+    println!("==============================================================");
+    println!("  Ritav Personal Host ({})", detect_os_name());
+    println!("  Local Dashboard : {}", local_url);
+    println!("  Bind Address    : {}:{}", bind_ip, port);
+    if bind_ip.is_unspecified() {
+        if let Some(lan_ip) = detect_lan_ip() {
+            println!("  Device URL      : {}", http_url_for_ip(lan_ip, port));
+        }
+    } else if !bind_ip.is_loopback() {
+        println!("  Device URL      : {}", http_url_for_ip(bind_ip, port));
+    }
+    println!("  Pairing Token   : {}", token);
+    println!("  Remote Shell    : DISABLED (read-only diagnostics only)");
+    println!("  Auth            : Pairing token + HMAC-SHA256 + nonce for POST");
+    if !bind_ip.is_loopback() {
+        println!("  WARNING         : HTTP is not encrypted; restrict to a trusted VPN/LAN.");
+        println!("  WARNING         : Never port-forward this service to the public internet.");
+    }
+    println!("==============================================================");
+
+    if env::var("RITAV_NO_BROWSER").is_err() {
+        #[cfg(target_os = "windows")]
+        let _ = Command::new("explorer.exe").arg(&local_url).spawn();
+        #[cfg(target_os = "macos")]
+        let _ = Command::new("open").arg(&local_url).spawn();
+        #[cfg(target_os = "linux")]
+        let _ = Command::new("xdg-open").arg(&local_url).spawn();
+    }
+
+    for incoming in listener.incoming() {
+        match incoming {
+            Ok(stream) => {
+                let current = active_connections.fetch_add(1, Ordering::SeqCst);
+                if current >= MAX_ACTIVE_CONNECTIONS {
+                    active_connections.fetch_sub(1, Ordering::SeqCst);
+                    let mut rejected = stream;
+                    json_response(&mut rejected, "503 Service Unavailable", json!({"ok": false, "message": "Host is busy; retry shortly."}));
+                    continue;
+                }
+                let token_copy = Arc::clone(&token);
+                let cache_copy = Arc::clone(&nonce_cache);
+                let active_copy = Arc::clone(&active_connections);
+                thread::spawn(move || {
+                    let _guard = ActiveConnection(active_copy);
+                    handle_client(stream, token_copy, cache_copy);
+                });
+            }
+            Err(error) => eprintln!("Incoming connection failed: {error}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_comparison_accepts_only_exact_match() {
+        assert!(secure_token_eq("abc123", "abc123"));
+        assert!(!secure_token_eq("abc123", "abc124"));
+        assert!(!secure_token_eq("abc", "abcd"));
+    }
+
+    #[test]
+    fn non_loopback_specific_bind_must_be_private_or_mesh_address() {
+        assert!(is_private_or_mesh_ip("192.168.1.10".parse().unwrap()));
+        assert!(is_private_or_mesh_ip("100.80.1.2".parse().unwrap()));
+        assert!(!is_private_or_mesh_ip("8.8.8.8".parse().unwrap()));
+    }
+
+    #[test]
+    fn signature_verification_rejects_invalid_hex_and_wrong_secret() {
+        let secret = "a sufficiently long test secret";
+        let message = "POST|/api/control/system-info|1000|0123456789abcdef|{}";
+        let valid = make_signature(secret, message);
+        assert!(constant_time_signature_verify(secret, message, &valid));
+        assert!(!constant_time_signature_verify(secret, message, "not-hex"));
+        assert!(!constant_time_signature_verify("wrong secret", message, &valid));
+    }
+
+    #[test]
+    fn signed_post_rejects_reused_nonce() {
+        let secret = "pairing-secret-for-tests";
+        let timestamp = now_ms();
+        let nonce = "01234567-89ab-cdef-0123-456789abcdef";
+        let body = r#"{"target":"hostname"}"#;
+        let message = format!("POST|/api/control/run-command|{}|{}|{}", timestamp, nonce, body);
+        let signature = make_signature(secret, &message);
+        let mut headers = HashMap::new();
+        headers.insert("x-ritav-timestamp".to_string(), timestamp.to_string());
+        headers.insert("x-ritav-nonce".to_string(), nonce.to_string());
+        headers.insert("x-ritav-signature".to_string(), signature);
+        let request = HttpRequest {
+            method: "POST".to_string(),
+            path: "/api/control/run-command".to_string(),
+            headers,
+            body: body.to_string(),
+        };
+        let cache = Mutex::new(HashMap::new());
+        assert!(verify_signed_post(&request, secret, &cache).is_ok());
+        assert!(verify_signed_post(&request, secret, &cache).is_err());
+    }
+
+    #[test]
+    fn read_only_command_policy_rejects_shell_syntax_and_unknown_programs() {
+        assert!(run_safe_command("hostname; whoami").is_err());
+        assert!(run_safe_command("rm").is_err());
+        assert!(run_safe_command("python -c").is_err());
     }
 }
