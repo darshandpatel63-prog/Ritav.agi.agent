@@ -19,6 +19,12 @@ SECRET_PATTERNS = [
 
 SKIP_DIRS = {".git", ".gradle", "build", "target", "node_modules", "__pycache__"}
 SCAN_EXTS = {".kt", ".java", ".rs", ".py", ".sh", ".xml", ".kts", ".yml", ".yaml", ".json", ".toml"}
+# One pinned upstream llama.cpp unit test intentionally uses a fake API-key
+# string as its authentication fixture. Exempt only that exact test file; all
+# Ritav-owned code and every other dependency file remain subject to scanning.
+KNOWN_UPSTREAM_TEST_FIXTURES = {
+    "third_party/llama.kt/third_party/llama.cpp/tools/server/tests/unit/test_security.py",
+}
 
 
 def scan_for_secrets() -> list[str]:
@@ -27,6 +33,8 @@ def scan_for_secrets() -> list[str]:
         if not path.is_file():
             continue
         if any(part in SKIP_DIRS for part in path.parts):
+            continue
+        if path.relative_to(ROOT).as_posix() in KNOWN_UPSTREAM_TEST_FIXTURES:
             continue
         if path.suffix.lower() not in SCAN_EXTS:
             continue
