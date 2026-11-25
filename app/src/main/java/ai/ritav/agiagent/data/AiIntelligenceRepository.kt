@@ -759,7 +759,7 @@ class LocalAndByokIntelligenceRepository(
                 LocalGgufModelRuntime.generate(appContext, systemPrompt, recentHistory, userMessage)
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (error: Throwable) {
+            } catch (error: Exception) {
                 return AgentReplyResult(
                     replyText = prefix + "## On-Device Model Error\n\nThe selected GGUF model could not generate a response. No cloud or remote-server fallback was attempted.\n\n**Reason:** ${(error.message ?: error.javaClass.simpleName).take(500)}\n\nCheck the model file, available RAM, and device compatibility in **Settings → AI Models → On-device GGUF**.",
                     provenance = "On-device GGUF inference failed",

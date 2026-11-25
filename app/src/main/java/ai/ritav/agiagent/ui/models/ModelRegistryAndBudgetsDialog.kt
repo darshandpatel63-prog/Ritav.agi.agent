@@ -95,6 +95,7 @@ fun ModelRegistryAndBudgetsDialog(
     onDismiss: () -> Unit
 ) {
     val glass = LocalRitavGlass.current
+    val scope = rememberCoroutineScope()
     val appContext = LocalContext.current.applicationContext
     var ggufModels by remember { mutableStateOf<List<LocalGgufModelRuntime.LocalGgufModelInfo>>(emptyList()) }
     var ggufImporting by remember { mutableStateOf(false) }
@@ -117,7 +118,6 @@ fun ModelRegistryAndBudgetsDialog(
             ggufImporting = false
         }
     }
-    val scope = rememberCoroutineScope()
     val normPolicy = remember(budgetPolicy) { AiModelRuntimeEngine.normalizedPolicyForToday(budgetPolicy) }
     val catalog = remember(modelRegistry) { AiModelRuntimeEngine.mergedCatalog(modelRegistry) }
     val selectableAgents = remember(activeAgents) {
