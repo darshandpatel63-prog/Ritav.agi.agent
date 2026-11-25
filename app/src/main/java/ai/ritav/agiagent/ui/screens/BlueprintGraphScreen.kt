@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Api
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.CenterFocusStrong
@@ -40,10 +41,14 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.DashboardCustomize
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.ImportExport
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Remove
@@ -51,6 +56,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
@@ -99,7 +105,9 @@ import ai.ritav.agiagent.domain.AgentPort
 import ai.ritav.agiagent.domain.AgentStatus
 import ai.ritav.agiagent.domain.WireFlowDirection
 import ai.ritav.agiagent.i18n.LocalAppStrings
+import ai.ritav.agiagent.ui.coding.ComputerUseAndCodingStudioDialog
 import ai.ritav.agiagent.ui.components.LiveStatusBeacon
+import ai.ritav.agiagent.ui.ecosystem.EcosystemMarketplaceDialog
 import ai.ritav.agiagent.ui.graph.CreateSpecialNodeDialog
 import ai.ritav.agiagent.ui.graph.FloatingWireInspectorCard
 import ai.ritav.agiagent.ui.graph.GraphWireMath
@@ -109,7 +117,11 @@ import ai.ritav.agiagent.ui.graph.ProMaxBlueprintNodeCard
 import ai.ritav.agiagent.ui.graph.ResizableGroupFrameCard
 import ai.ritav.agiagent.ui.graph.SelectionBatchActionBar
 import ai.ritav.agiagent.ui.graph.WorkflowExecutionInspectorDialog
+import ai.ritav.agiagent.ui.graph.WorkflowPortabilityDialog
+import ai.ritav.agiagent.ui.knowledge.KnowledgeHubAndTeamDialog
 import ai.ritav.agiagent.ui.graph.WorkflowRunTriggerDialog
+import ai.ritav.agiagent.ui.integrations.IntegrationsHubDialog
+import ai.ritav.agiagent.ui.models.ModelRegistryAndBudgetsDialog
 import ai.ritav.agiagent.ui.theme.BiolumCoral
 import ai.ritav.agiagent.ui.theme.ElectricCyan
 import ai.ritav.agiagent.ui.theme.LocalRitavGlass
@@ -172,6 +184,12 @@ fun BlueprintGraphScreen(
     var showBridgeDialog by remember { mutableStateOf(false) }
     var showRunWorkflowDialog by remember { mutableStateOf(false) }
     var showRunInspectorDialog by remember { mutableStateOf(false) }
+    var showPortabilityDialog by remember { mutableStateOf(false) }
+    var showIntegrationsDialog by remember { mutableStateOf(false) }
+    var showModelRegistryDialog by remember { mutableStateOf(false) }
+    var showKnowledgeHubDialog by remember { mutableStateOf(false) }
+    var showCodingSandboxDialog by remember { mutableStateOf(false) }
+    var showMarketplaceDialog by remember { mutableStateOf(false) }
     var configEditorNodeId by remember { mutableStateOf<String?>(null) }
 
     val activeProject = uiState.activeProject
@@ -216,6 +234,7 @@ fun BlueprintGraphScreen(
 
     val activeWirePackets = uiState.activeWirePackets
     val workflowRuns = uiState.activeProjectWorkflowRuns
+    val workflowCheckpoints = uiState.activeProjectWorkflowCheckpoints
     val configEditorNode = remember(agents, configEditorNodeId) {
         agents.firstOrNull { it.id == configEditorNodeId }
     }
@@ -357,18 +376,132 @@ fun BlueprintGraphScreen(
                         onClick = { showRunInspectorDialog = true },
                         label = {
                             Text(
-                                "Runs (${workflowRuns.size})",
+                                if (workflowCheckpoints.isNotEmpty()) "Runs (${workflowRuns.size}) • CP"
+                                else "Runs (${workflowRuns.size})",
                                 style = MaterialTheme.typography.labelMedium
                             )
                         },
                         leadingIcon = {
-                            Icon(Icons.Default.Timeline, null, modifier = Modifier.size(15.dp), tint = ElectricCyan)
+                            Icon(
+                                Icons.Default.Timeline,
+                                null,
+                                modifier = Modifier.size(15.dp),
+                                tint = if (workflowCheckpoints.isNotEmpty()) SolarAmber else ElectricCyan
+                            )
+                        },
+                        colors = AssistChipDefaults.assistChipColors(
+                            containerColor = (if (workflowCheckpoints.isNotEmpty()) SolarAmber else ElectricCyan).copy(alpha = 0.14f),
+                            labelColor = if (workflowCheckpoints.isNotEmpty()) SolarAmber else ElectricCyan
+                        ),
+                        modifier = Modifier.testTag("workflow_runs_chip")
+                    )
+
+                    AssistChip(
+                        onClick = { showPortabilityDialog = true },
+                        label = {
+                            Text(
+                                "JSON",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Default.ImportExport, null, modifier = Modifier.size(15.dp), tint = VerifiedMint)
+                        },
+                        colors = AssistChipDefaults.assistChipColors(
+                            containerColor = VerifiedMint.copy(alpha = 0.13f),
+                            labelColor = VerifiedMint
+                        ),
+                        modifier = Modifier.testTag("workflow_portability_chip")
+                    )
+
+                    AssistChip(
+                        onClick = { showIntegrationsDialog = true },
+                        label = {
+                            Text(
+                                "APIs (${uiState.activeProjectIntegrations.size})",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Default.Api, null, modifier = Modifier.size(15.dp), tint = ElectricCyan)
                         },
                         colors = AssistChipDefaults.assistChipColors(
                             containerColor = ElectricCyan.copy(alpha = 0.14f),
                             labelColor = ElectricCyan
                         ),
-                        modifier = Modifier.testTag("workflow_runs_chip")
+                        modifier = Modifier.testTag("integrations_hub_chip")
+                    )
+
+                    AssistChip(
+                        onClick = { showModelRegistryDialog = true },
+                        label = {
+                            Text(
+                                "Models",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Default.Memory, null, modifier = Modifier.size(15.dp), tint = SolarAmber)
+                        },
+                        colors = AssistChipDefaults.assistChipColors(
+                            containerColor = SolarAmber.copy(alpha = 0.14f),
+                            labelColor = SolarAmber
+                        ),
+                        modifier = Modifier.testTag("model_registry_chip")
+                    )
+
+                    AssistChip(
+                        onClick = { showKnowledgeHubDialog = true },
+                        label = {
+                            Text(
+                                "Knowledge (${uiState.activeProjectKnowledgeDocs.size})",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Default.AutoStories, null, modifier = Modifier.size(15.dp), tint = VerifiedMint)
+                        },
+                        colors = AssistChipDefaults.assistChipColors(
+                            containerColor = VerifiedMint.copy(alpha = 0.14f),
+                            labelColor = VerifiedMint
+                        ),
+                        modifier = Modifier.testTag("knowledge_hub_chip")
+                    )
+
+                    AssistChip(
+                        onClick = { showCodingSandboxDialog = true },
+                        label = {
+                            Text(
+                                "Sandbox",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Default.Terminal, null, modifier = Modifier.size(15.dp), tint = ElectricCyan)
+                        },
+                        colors = AssistChipDefaults.assistChipColors(
+                            containerColor = ElectricCyan.copy(alpha = 0.14f),
+                            labelColor = ElectricCyan
+                        ),
+                        modifier = Modifier.testTag("coding_sandbox_chip")
+                    )
+
+                    AssistChip(
+                        onClick = { showMarketplaceDialog = true },
+                        label = {
+                            Text(
+                                "Marketplace",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Default.Extension, null, modifier = Modifier.size(15.dp), tint = SolarAmber)
+                        },
+                        colors = AssistChipDefaults.assistChipColors(
+                            containerColor = SolarAmber.copy(alpha = 0.14f),
+                            labelColor = SolarAmber
+                        ),
+                        modifier = Modifier.testTag("marketplace_chip")
                     )
 
                     AssistChip(
@@ -1199,8 +1332,52 @@ fun BlueprintGraphScreen(
     configEditorNode?.let { node ->
         NodeConfigEditorDialog(
             node = node,
+            savedIntegrations = uiState.activeProjectIntegrations,
             onSaveConfig = { cfg -> viewModel.updateNodeConfig(node.id, cfg) },
             onDismiss = { configEditorNodeId = null }
+        )
+    }
+
+    if (showIntegrationsDialog && activeProject != null) {
+        IntegrationsHubDialog(
+            projectName = activeProject.name,
+            isLocalOnly = activeProject.isLocalOnly,
+            savedIntegrations = uiState.activeProjectIntegrations,
+            testingConnectorId = uiState.testingConnectorId,
+            onSaveConnector = { name, preset, baseUrl, authType, authHeader, queryParam, secret, headersRaw, isLocal ->
+                viewModel.saveIntegrationConnector(
+                    name = name,
+                    preset = preset,
+                    baseUrl = baseUrl,
+                    authType = authType,
+                    authHeaderName = authHeader,
+                    authQueryParamName = queryParam,
+                    rawSecret = secret,
+                    defaultHeadersRaw = headersRaw,
+                    isLocalServer = isLocal
+                )
+            },
+            onTestConnector = { viewModel.testIntegrationConnector(it) },
+            onDeleteConnector = { viewModel.deleteIntegrationConnector(it) },
+            onExecuteConsoleRequest = { req -> viewModel.executeApiConsoleRequest(req) },
+            onFetchOpenApiUrl = { url -> viewModel.fetchOpenApiSpecFromUrl(url) },
+            onSpawnHttpNode = { name, sub, cfg -> viewModel.spawnHttpNodeFromIntegration(name, sub, cfg) },
+            onDismiss = { showIntegrationsDialog = false }
+        )
+    }
+
+    if (showModelRegistryDialog && activeProject != null) {
+        ModelRegistryAndBudgetsDialog(
+            projectName = activeProject.name,
+            activeAgents = agents,
+            modelRegistry = uiState.workspace.modelRegistry,
+            budgetPolicy = uiState.workspace.aiBudgetPolicy,
+            onDiscoverLocalModels = { backend, url -> viewModel.discoverAndRegisterLocalModels(backend, url) },
+            onAssignModelToAgent = { agentId, entry -> viewModel.assignRegistryModelToAgent(agentId, entry) },
+            onUpdateBudgetPolicy = { pol -> viewModel.updateAiBudgetPolicy(pol) },
+            onResetBudgetUsage = { viewModel.resetDailyAiBudgetUsage() },
+            onRunToolSandbox = { tool, args -> viewModel.runToolCallSandbox(tool, args) },
+            onDismiss = { showModelRegistryDialog = false }
         )
     }
 
@@ -1218,10 +1395,27 @@ fun BlueprintGraphScreen(
     if (showRunInspectorDialog) {
         WorkflowExecutionInspectorDialog(
             runs = workflowRuns,
+            checkpoints = workflowCheckpoints,
             isRunning = uiState.isWorkflowRunning,
             onStopRun = { viewModel.cancelActiveWorkflow() },
+            onResumeCheckpoint = { cp -> viewModel.resumeWorkflowCheckpoint(cp) },
             onStartNewRun = { showRunWorkflowDialog = true },
             onDismiss = { showRunInspectorDialog = false }
+        )
+    }
+
+    if (showPortabilityDialog && activeProject != null) {
+        val exported = remember(activeProject.id, agents, wires, frames) {
+            viewModel.exportActiveProjectWorkflowJson()
+        }
+        WorkflowPortabilityDialog(
+            projectId = activeProject.id,
+            projectName = activeProject.name,
+            exportJsonResult = exported,
+            onImportWorkflowJson = { rawJson, replaceCurrent ->
+                viewModel.importWorkflowJsonIntoActiveProject(rawJson, replaceCurrent)
+            },
+            onDismiss = { showPortabilityDialog = false }
         )
     }
 
@@ -1296,6 +1490,80 @@ fun BlueprintGraphScreen(
                 viewModel.createCrossProjectBridge(targetProjId, purpose, type)
                 showBridgeDialog = false
             }
+        )
+    }
+
+    if (showKnowledgeHubDialog) {
+        KnowledgeHubAndTeamDialog(
+            projectName = activeProject?.name ?: strings.appTitle,
+            activeAgents = uiState.activeProjectAgents,
+            documents = uiState.activeProjectKnowledgeDocs,
+            traces = uiState.activeProjectMultiAgentTraces,
+            evaluations = uiState.activeProjectRagEvaluations,
+            onImportSafDocument = { uri, scope, agId ->
+                viewModel.importKnowledgeDocumentFromUri(uri, scope, agId)
+            },
+            onIngestPastedDocument = { title, file, content, scope, agId ->
+                viewModel.ingestPastedKnowledgeDocument(title, file, content, scope, agId)
+            },
+            onDeleteDocument = { docId -> viewModel.deleteKnowledgeDocument(docId) },
+            onTestRagQuery = { q -> viewModel.runRagCitationTestAndEval(q) },
+            onRunMultiAgentMission = { mode, goal, maxH, onStep ->
+                viewModel.runMultiAgentTeamMission(mode, goal, maxH, onStep)
+            },
+            onDismiss = { showKnowledgeHubDialog = false }
+        )
+    }
+
+    if (showCodingSandboxDialog) {
+        ComputerUseAndCodingStudioDialog(
+            projectName = activeProject?.name ?: strings.appTitle,
+            isLocalOnlyProject = activeProject?.isLocalOnly ?: true,
+            artifacts = uiState.activeProjectArtifacts,
+            pairedHosts = uiState.workspace.remoteDevices,
+            browserLogs = uiState.activeProjectBrowserLogs,
+            sandboxLogs = uiState.activeProjectSandboxLogs,
+            diffProposals = uiState.activeProjectDiffProposals,
+            gitCommits = uiState.activeProjectGitCommits,
+            onRunBrowserAction = { url, act, sel, valTxt, appr, hostId ->
+                viewModel.runBrowserDomAction(url, act, sel, valTxt, appr, hostId)
+            },
+            onRunSandboxCommand = { cmd, mode, appr, hostId ->
+                viewModel.runSandboxCommand(cmd, mode, appr, hostId)
+            },
+            onProposeDiff = { path, summary, code ->
+                viewModel.proposeCodingDiff(path, summary, code)
+            },
+            onResolveDiffProposal = { id, approve ->
+                viewModel.resolveCodingDiffProposal(id, approve)
+            },
+            onCreateGitCommit = { branch, msg ->
+                viewModel.createProjectGitCommit(branch, msg)
+            },
+            onDismiss = { showCodingSandboxDialog = false }
+        )
+    }
+
+    if (showMarketplaceDialog) {
+        EcosystemMarketplaceDialog(
+            projectId = activeProject?.id ?: uiState.workspace.activeProjectId,
+            projectName = activeProject?.name ?: strings.appTitle,
+            activeAgents = uiState.activeProjectAgents,
+            installedPlugins = uiState.workspace.installedPlugins,
+            protocolEndpoints = uiState.workspace.protocolEndpoints,
+            evaluationBenchmarks = uiState.activeProjectEvaluationBenchmarks,
+            onInstallOrUpgradePlugin = { plg, perms, upg ->
+                viewModel.installOrUpgradeMarketplacePlugin(plg, perms, upg)
+            },
+            onRollbackPlugin = { id -> viewModel.rollbackMarketplacePlugin(id) },
+            onUninstallPlugin = { id -> viewModel.uninstallMarketplacePlugin(id) },
+            onSpawnPluginNode = { id -> viewModel.spawnPluginCustomNode(id) },
+            onInstallTemplate = { tplId -> viewModel.installWorkflowTemplate(tplId) },
+            onRegisterAndProbeEndpoint = { name, proto, url ->
+                viewModel.registerAndProbeProtocolEndpoint(name, proto, url)
+            },
+            onRunEvaluationBenchmark = { viewModel.runWorkspaceEvaluationBenchmark() },
+            onDismiss = { showMarketplaceDialog = false }
         )
     }
 }

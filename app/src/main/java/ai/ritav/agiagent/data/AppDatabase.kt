@@ -162,9 +162,14 @@ class LocalWorkspaceRepository(
     }
 
     fun exportSafeJson(snapshot: WorkspaceSnapshot): String {
-        // Never export raw secrets; apiKeys only contain maskedTail + opaque IDs
+        // Never export raw secrets; apiKeys only contain maskedTail + opaque IDs, and remote host tokens are stripped
+        val sanitized = snapshot.copy(
+            remoteDevices = snapshot.remoteDevices.map { d ->
+                d.copy(pairingToken = if (d.pairingToken.isNotBlank() || d.hasVaultSecret) "[VAULT_REDACTED]" else "")
+            }
+        )
         val exportJson = Json { prettyPrint = true; encodeDefaults = true }
-        return exportJson.encodeToString(snapshot)
+        return exportJson.encodeToString(sanitized)
     }
 
     fun parseImportedJson(rawJson: String): Result<WorkspaceSnapshot> = runCatching {

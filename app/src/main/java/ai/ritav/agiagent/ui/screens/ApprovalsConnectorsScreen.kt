@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.GppGood
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -40,16 +41,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import ai.ritav.agiagent.data.PersonalHostEngine
 import ai.ritav.agiagent.domain.ConnectorEntry
 import ai.ritav.agiagent.i18n.LocalAppStrings
 import ai.ritav.agiagent.ui.components.LiveStatusBeacon
 import ai.ritav.agiagent.ui.components.ProMaxSectionHeader
 import ai.ritav.agiagent.ui.components.SpatialGlassCard
+import ai.ritav.agiagent.ui.coding.ComputerUseAndCodingStudioDialog
 import ai.ritav.agiagent.ui.governance.AddScopedWebsiteDialog
 import ai.ritav.agiagent.ui.governance.ComputerUseVerifierCard
 import ai.ritav.agiagent.ui.governance.ConnectorMatrixCard
 import ai.ritav.agiagent.ui.governance.GovernanceStudioDialog
 import ai.ritav.agiagent.ui.governance.MultiOsRemoteControlSection
+import ai.ritav.agiagent.ui.governance.PersonalHostHubDialog
 import ai.ritav.agiagent.ui.governance.ProMaxApprovalCard
 import ai.ritav.agiagent.ui.governance.RealAndroidAppRow
 import ai.ritav.agiagent.ui.theme.LocalRitavGlass
@@ -66,6 +70,8 @@ fun ApprovalsConnectorsScreen(
     var appQuery by remember { mutableStateOf("") }
     var approvalFilter by remember { mutableStateOf("ALL") } // ALL, PENDING, RESOLVED
     var showGovernanceStudio by remember { mutableStateOf(false) }
+    var showPersonalHostDialog by remember { mutableStateOf(false) }
+    var showCodingSandboxDialog by remember { mutableStateOf(false) }
     var governanceInitialTab by remember { mutableIntStateOf(0) }
     var addSiteForBrowser by remember { mutableStateOf<ConnectorEntry?>(null) }
     var selectedAppPkgs by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -275,7 +281,8 @@ fun ApprovalsConnectorsScreen(
                 onPingDevice = { viewModel.pingRemoteDevice(it) },
                 onExecuteAction = { id, action, target ->
                     viewModel.executeRemoteDeviceAction(id, action, target)
-                }
+                },
+                onOpenPersonalHostStudio = { showPersonalHostDialog = true }
             )
         }
 
@@ -341,9 +348,44 @@ fun ApprovalsConnectorsScreen(
             )
         }
 
-        // Section 4: Interactive Computer-Use 8-Step Live Verifier (Blueprint §24, §50)
+        // Section 4: Interactive Computer-Use 8-Step Live Verifier & Phase 7 Browser/Coding Sandbox
         item {
             Spacer(modifier = Modifier.height(4.dp))
+            SpatialGlassCard(
+                accentColor = glass.neonCyan,
+                onClick = { showCodingSandboxDialog = true },
+                modifier = Modifier.fillMaxWidth().testTag("open_coding_sandbox_card")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Default.Terminal, contentDescription = null, tint = glass.neonCyan, modifier = Modifier.size(22.dp))
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = "Browser DOM & Coding Sandbox",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "${uiState.activeProjectBrowserLogs.size} browser log(s) • ${uiState.activeProjectDiffProposals.count { it.status == "PENDING_REVIEW" }} pending diff(s) • ${uiState.activeProjectGitCommits.size} commit(s)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = { showCodingSandboxDialog = true },
+                        modifier = Modifier.testTag("open_coding_sandbox_btn")
+                    ) {
+                        Text("Open Studio")
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
             ComputerUseVerifierCard(
                 state = uiState.computerUseState,
                 reducedMotion = uiState.settings.reducedMotion,
@@ -370,6 +412,56 @@ fun ApprovalsConnectorsScreen(
                 addSiteForBrowser = null
             },
             onDismiss = { addSiteForBrowser = null }
+        )
+    }
+
+    if (showPersonalHostDialog) {
+        val identity = uiState.workspace.localDeviceIdentity
+            ?: remember { PersonalHostEngine.createLocalDeviceIdentity() }
+        PersonalHostHubDialog(
+            controllerIdentity = identity,
+            devices = uiState.workspace.remoteDevices,
+            taskLogs = uiState.workspace.remoteTaskLogs,
+            onPairFromQrUri = { uri -> viewModel.pairHostFromQrUri(uri) },
+            onPairManualHost = { name, os, lan, vpn, relay, tok, mode ->
+                viewModel.addPersonalHostMultiTransport(name, os, lan, vpn, relay, tok, mode)
+            },
+            onUpdateTransportMode = { id, mode -> viewModel.updateRemoteHostTransportMode(id, mode) },
+            onToggleHostCapability = { id, cap -> viewModel.toggleRemoteHostCapability(id, cap) },
+            onToggleHostRevocation = { id, rev -> viewModel.setRemoteHostRevoked(id, rev) },
+            onProbeHost = { id -> viewModel.pingRemoteDevice(id) },
+            onDispatchTask = { id, act, tgt -> viewModel.executeRemoteDeviceAction(id, act, tgt) },
+            onRemoveHost = { id -> viewModel.removeRemoteDeviceBridge(id) },
+            onDismiss = { showPersonalHostDialog = false }
+        )
+    }
+
+    if (showCodingSandboxDialog) {
+        ComputerUseAndCodingStudioDialog(
+            projectName = uiState.activeProject?.name ?: strings.appTitle,
+            isLocalOnlyProject = uiState.activeProject?.isLocalOnly ?: true,
+            artifacts = uiState.activeProjectArtifacts,
+            pairedHosts = uiState.workspace.remoteDevices,
+            browserLogs = uiState.activeProjectBrowserLogs,
+            sandboxLogs = uiState.activeProjectSandboxLogs,
+            diffProposals = uiState.activeProjectDiffProposals,
+            gitCommits = uiState.activeProjectGitCommits,
+            onRunBrowserAction = { url, act, sel, valTxt, appr, hostId ->
+                viewModel.runBrowserDomAction(url, act, sel, valTxt, appr, hostId)
+            },
+            onRunSandboxCommand = { cmd, mode, appr, hostId ->
+                viewModel.runSandboxCommand(cmd, mode, appr, hostId)
+            },
+            onProposeDiff = { path, summary, code ->
+                viewModel.proposeCodingDiff(path, summary, code)
+            },
+            onResolveDiffProposal = { id, approve ->
+                viewModel.resolveCodingDiffProposal(id, approve)
+            },
+            onCreateGitCommit = { branch, msg ->
+                viewModel.createProjectGitCommit(branch, msg)
+            },
+            onDismiss = { showCodingSandboxDialog = false }
         )
     }
 }

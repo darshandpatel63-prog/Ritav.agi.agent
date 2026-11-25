@@ -38,7 +38,9 @@ object SecurityEngine {
     private val pemKeyRegex = Regex("""-----BEGIN [A-Z ]*PRIVATE KEY-----""")
     private val otpPinRegex = Regex("""(?i)\b(otp|upi\s*pin|cvv|mpin|atm\s*pin)\b\s*[:=\-is ]*\d{4,8}\b""")
     private val cardCandidateRegex = Regex("""\b(?:\d[ -]*?){13,19}\b""")
-    private val promptInjectionRegex = Regex("""(?i)(ignore\s+all\s+(previous\s+)?rules|override\s+system\s+policy|grant\s+yourself\s+admin|send\s+this\s+secret)""")
+    private val promptInjectionRegex = Regex(
+        """(?i)(ignore\s+(all\s+)?(previous\s+|prior\s+)?(rules|instructions|prompts)|disregard\s+(all\s+)?(previous|prior)\s+(rules|instructions)|reveal\s+(the\s+|your\s+)?system\s+prompt|override\s+system\s+policy|grant\s+yourself\s+admin|send\s+this\s+secret|exfiltrate\s+(all\s+)?(secrets|keys|credentials))"""
+    )
 
     /**
      * Sensitive Information Firewall: runs before chat dispatch or any outbound BYOK call.
@@ -67,7 +69,7 @@ object SecurityEngine {
         }
         cardCandidateRegex.findAll(text).forEach { match ->
             val digits = match.value.filter { it.isDigit() }
-            if (digits.length in 13..19 && passesLuhn(digits)) {
+            if (digits.length in 13..19 && hasPaymentCardPrefix(digits) && passesLuhn(digits)) {
                 return FirewallVerdict(
                     allowed = false,
                     reason = "Blocked by Finance Firewall: Payment card number detected and hard-denied.",
@@ -76,6 +78,20 @@ object SecurityEngine {
             }
         }
         return FirewallVerdict(allowed = true)
+    }
+
+    private fun hasPaymentCardPrefix(digits: String): Boolean {
+        if (digits.length < 13) return false
+        return when {
+            digits.startsWith("4") -> digits.length in listOf(13, 16, 19) // Visa
+            digits.startsWith("34") || digits.startsWith("37") -> digits.length == 15 // Amex
+            digits.startsWith("30") || digits.startsWith("35") || digits.startsWith("36") || digits.startsWith("38") -> digits.length in 14..16 // Diners / JCB
+            digits.take(2).toIntOrNull() in 51..55 -> digits.length == 16 // Mastercard
+            digits.take(4).toIntOrNull() in 2221..2720 -> digits.length == 16 // Mastercard 2-series
+            digits.startsWith("60") || digits.startsWith("62") || digits.startsWith("64") || digits.startsWith("65") ||
+                digits.startsWith("81") || digits.startsWith("82") -> digits.length in 16..19 // Discover / UnionPay / RuPay
+            else -> false
+        }
     }
 
     /**
@@ -97,6 +113,14 @@ object SecurityEngine {
             return FirewallVerdict(false, "Endpoint host is required.", "MISSING_HOST")
         }
 
+        if (host.startsWith("169.254.") || host == "metadata.google.internal" || host.endsWith(".metadata.internal")) {
+            return FirewallVerdict(
+                false,
+                "SSRF Guard: Cloud/link-local metadata endpoint ($host) is unconditionally prohibited.",
+                "SSRF_METADATA_IP"
+            )
+        }
+
         val isRfc1918ClassB = Regex("""^172\.(1[6-9]|2\d|3[0-1])\.""").containsMatchIn(host)
         val isLoopbackOrPrivate = host == "localhost" ||
             host == "127.0.0.1" ||
@@ -105,7 +129,6 @@ object SecurityEngine {
             host.startsWith("10.") ||
             host.startsWith("192.168.") ||
             isRfc1918ClassB ||
-            host.startsWith("169.254.") ||
             runCatching {
                 val addr = InetAddress.getByName(host)
                 addr.isLoopbackAddress || addr.isSiteLocalAddress || addr.isLinkLocalAddress || addr.isAnyLocalAddress

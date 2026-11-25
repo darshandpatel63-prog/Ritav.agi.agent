@@ -1,10 +1,13 @@
 package ai.ritav.agiagent.data
 
+import ai.ritav.agiagent.data.vector.LocalVectorMemoryRepository
 import ai.ritav.agiagent.data.vector.UserPreferenceContextEntity
 import ai.ritav.agiagent.data.vector.VectorSearchHit
 import ai.ritav.agiagent.domain.AgentNode
+import ai.ritav.agiagent.domain.AiBudgetAndPrivacyPolicy
 import ai.ritav.agiagent.domain.ApiKeyRecord
 import ai.ritav.agiagent.domain.KeyState
+import ai.ritav.agiagent.domain.ModelRegistryEntry
 import ai.ritav.agiagent.domain.Project
 import ai.ritav.agiagent.domain.ProviderType
 import ai.ritav.agiagent.security.AgentLifecycleBootstrap
@@ -26,7 +29,12 @@ data class AgentReplyResult(
     val switchedNotice: String? = null,
     val blockedByFirewall: Boolean = false,
     val usedKeyId: String? = null,
-    val updatedKeyState: KeyState? = null
+    val updatedKeyState: KeyState? = null,
+    val inputTokens: Int = 0,
+    val outputTokens: Int = 0,
+    val estimatedCostUsd: Double = 0.0,
+    val redactionCount: Int = 0,
+    val dataFlowBadge: String = "Local Device"
 )
 
 data class KeyTestOutcome(
@@ -69,11 +77,31 @@ interface AiIntelligenceRepository {
         modelId: String,
         isLocalServer: Boolean
     ): KeyTestOutcome
+
+    fun updateRuntimePolicy(
+        policy: AiBudgetAndPrivacyPolicy,
+        registry: List<ModelRegistryEntry>
+    ) {}
 }
 
 class LocalAndByokIntelligenceRepository(
-    private val vault: KeystoreSecretVault
+    private val vault: KeystoreSecretVault,
+    private val vectorRepo: LocalVectorMemoryRepository? = null
 ) : AiIntelligenceRepository {
+
+    @Volatile
+    private var activeBudgetPolicy: AiBudgetAndPrivacyPolicy = AiBudgetAndPrivacyPolicy()
+
+    @Volatile
+    private var activeModelRegistry: List<ModelRegistryEntry> = emptyList()
+
+    override fun updateRuntimePolicy(
+        policy: AiBudgetAndPrivacyPolicy,
+        registry: List<ModelRegistryEntry>
+    ) {
+        activeBudgetPolicy = policy
+        activeModelRegistry = registry
+    }
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -165,21 +193,67 @@ class LocalAndByokIntelligenceRepository(
 
         var switchNotice: String? = null
         val attemptedErrors = mutableListOf<String>()
+        val policy = AiModelRuntimeEngine.normalizedPolicyForToday(activeBudgetPolicy)
+        val mergedCatalog = AiModelRuntimeEngine.mergedCatalog(activeModelRegistry)
+        val baseInputTokens = AiModelRuntimeEngine.estimateTokens(userMessage)
+
         for ((index, keyRecord) in roleMatchedKeys.withIndex()) {
+            val isLocalServerTarget = keyRecord.isLocalServer || keyRecord.providerType == ProviderType.LOCAL_SERVER
             val baseUrl = keyRecord.customBaseUrl.ifBlank { keyRecord.providerType.defaultBaseUrl }
             val urlCheck = SecurityEngine.validateEndpointUrl(
                 baseUrl,
-                keyRecord.isLocalServer || keyRecord.providerType == ProviderType.LOCAL_SERVER
+                isLocalServerTarget
             )
             if (!urlCheck.allowed) {
                 attemptedErrors += "${keyRecord.label}: ${urlCheck.reason}"
                 continue
             }
 
+            // Phase 4: Daily Token & Cost Budget Enforcement (Local servers cost $0 and are never blocked!)
+            val budgetVerdict = AiModelRuntimeEngine.evaluateBudget(
+                policy = policy,
+                estimatedInputTokens = baseInputTokens,
+                isLocalExecution = isLocalServerTarget
+            )
+            if (!budgetVerdict.allowed) {
+                if (policy.fallbackToLocalOnBudgetExceeded) {
+                    return@withContext buildOnDeviceLocalResponse(
+                        project = project,
+                        agent = agent,
+                        userMessage = userMessage,
+                        prefix = injectionPrefix + "> **Budget Guard Active**: ${budgetVerdict.reason} Auto-switched to $0 On-Device Local Runtime.\n\n",
+                        reasonNote = "On-Device Fallback (Budget Limit Reached)",
+                        retrievedMemories = retrievedMemories,
+                        userPreferences = userPreferences
+                    )
+                } else {
+                    return@withContext AgentReplyResult(
+                        replyText = "## Daily AI Budget Limit Reached\n> ${budgetVerdict.reason}\n\nIncrease your daily limit or reset usage in **Settings → AI Model Registry & Budgets**, or switch this agent to a **$0 Local Ollama / On-Device** model.",
+                        provenance = "Budget Guard (${keyRecord.modelId})",
+                        blockedByFirewall = true,
+                        dataFlowBadge = "Blocked by Budget"
+                    )
+                }
+            }
+
             val secret = if (keyRecord.providerType.requiresKey) vault.readSecret(keyRecord.id) else "local"
             if (keyRecord.providerType.requiresKey && secret.isNullOrBlank()) {
                 attemptedErrors += "${keyRecord.label}: API key missing in Keystore (please re-save key)"
                 continue
+            }
+
+            // Phase 4: Outbound Data Minimization (PII redaction before cloud egress)
+            val shouldMinimize = (!isLocalServerTarget && policy.dataMinimizationEnabled) ||
+                (isLocalServerTarget && policy.redactBeforeLocalServer)
+            val minimizedUser = if (shouldMinimize) {
+                AiModelRuntimeEngine.minimizeOutboundPrompt(userMessage)
+            } else {
+                DataMinimizationResult(userMessage, 0, emptyList())
+            }
+            val effectiveHistory = if (shouldMinimize) {
+                recentHistory.map { (r, t) -> r to AiModelRuntimeEngine.minimizeOutboundPrompt(t).sanitizedText }
+            } else {
+                recentHistory
             }
 
             val remoteOutcome = callProviderSmart(
@@ -189,18 +263,66 @@ class LocalAndByokIntelligenceRepository(
                 apiKey = secret.orEmpty(),
                 agent = agent,
                 project = project,
-                userMessage = userMessage,
-                recentHistory = recentHistory,
+                userMessage = minimizedUser.sanitizedText,
+                recentHistory = effectiveHistory,
                 retrievedMemories = retrievedMemories,
                 userPreferences = userPreferences
             )
 
             if (remoteOutcome.isSuccess) {
+                var finalText = remoteOutcome.getOrThrow()
+                // Phase 4: Structured Agent Tool-Calling post-execution if model emitted [[TOOL_CALL: ...]]
+                val toolCalls = AiModelRuntimeEngine.parseStructuredToolCalls(
+                    text = finalText,
+                    maxCalls = policy.maxToolCallSteps
+                )
+                if (toolCalls.isNotEmpty()) {
+                    val traces = toolCalls.mapIndexed { idx, call ->
+                        AiModelRuntimeEngine.executeBuiltInTool(
+                            invocation = call,
+                            stepIndex = idx + 1,
+                            projectId = project.id,
+                            vectorRepo = vectorRepo
+                        )
+                    }
+                    finalText = buildString {
+                        append(finalText)
+                        append("\n\n### Executed Local Tools (${traces.size})\n")
+                        traces.forEach { tr ->
+                            append("- **${tr.toolName}** (`${tr.argumentsSummary}`) → `${tr.output.take(220)}` (${tr.durationMs}ms)\n")
+                        }
+                    }
+                }
+
+                val outTokens = AiModelRuntimeEngine.estimateTokens(finalText)
+                val regEntry = mergedCatalog.firstOrNull {
+                    it.modelId.equals(keyRecord.modelId, ignoreCase = true)
+                }
+                val estCost = AiModelRuntimeEngine.estimateCostUsd(
+                    inputTokens = baseInputTokens,
+                    outputTokens = outTokens,
+                    entry = regEntry,
+                    isLocal = isLocalServerTarget
+                )
+                val redactionNote = if (minimizedUser.redactionCount > 0) {
+                    " • ${minimizedUser.redactionCount} PII redacted"
+                } else ""
+                val flowBadge = if (isLocalServerTarget) {
+                    "Local Server (${keyRecord.modelId})"
+                } else {
+                    "Cloud API (${keyRecord.providerType.displayName}$redactionNote)"
+                }
+
                 return@withContext AgentReplyResult(
-                    replyText = injectionPrefix + remoteOutcome.getOrThrow(),
-                    provenance = "${keyRecord.label} • ${keyRecord.modelId} (${keyRecord.providerType.displayName})",
+                    replyText = injectionPrefix + finalText,
+                    provenance = "${keyRecord.label} • ${keyRecord.modelId} (${keyRecord.providerType.displayName}$redactionNote)",
                     switchedNotice = switchNotice,
-                    usedKeyId = keyRecord.id
+                    usedKeyId = keyRecord.id,
+                    inputTokens = baseInputTokens,
+                    outputTokens = outTokens,
+                    estimatedCostUsd = estCost,
+                    redactionCount = minimizedUser.redactionCount,
+                    dataFlowBadge = flowBadge
                 )
             } else {
                 val errMsg = remoteOutcome.exceptionOrNull()?.message.orEmpty().ifBlank { "Unknown API error" }
@@ -347,6 +469,28 @@ class LocalAndByokIntelligenceRepository(
             )
             return if (compatRes.isSuccess) compatRes else nativeRes
         }
+        // For Native Ollama servers (e.g. http://127.0.0.1:11434 without /v1), try native /api/chat first,
+        // then fall back cleanly to OpenAI-compatible /v1/chat/completions.
+        if (providerType == ProviderType.LOCAL_SERVER && !baseUrl.trimEnd('/').endsWith("/v1")) {
+            val ollamaNative = callNativeOllamaChat(
+                baseUrl = baseUrl,
+                modelId = modelId,
+                systemPrompt = systemPrompt,
+                userMessage = userMessage,
+                recentHistory = recentHistory
+            )
+            if (ollamaNative.isSuccess) return ollamaNative
+            val openAiCompat = callOpenAiCompatibleProvider(
+                baseUrl = baseUrl.trimEnd('/') + "/v1",
+                providerType = providerType,
+                modelId = modelId,
+                apiKey = apiKey,
+                systemPrompt = systemPrompt,
+                userMessage = userMessage,
+                recentHistory = recentHistory
+            )
+            return if (openAiCompat.isSuccess) openAiCompat else ollamaNative
+        }
         return callOpenAiCompatibleProvider(
             baseUrl = baseUrl,
             providerType = providerType,
@@ -356,6 +500,46 @@ class LocalAndByokIntelligenceRepository(
             userMessage = userMessage,
             recentHistory = recentHistory
         )
+    }
+
+    private fun callNativeOllamaChat(
+        baseUrl: String,
+        modelId: String,
+        systemPrompt: String,
+        userMessage: String,
+        recentHistory: List<Pair<String, String>>
+    ): Result<String> = runCatching {
+        val endpoint = baseUrl.trimEnd('/') + "/api/chat"
+        val msgs = JSONArray()
+        msgs.put(JSONObject().put("role", "system").put("content", systemPrompt))
+        recentHistory.takeLast(6).forEach { (role, text) ->
+            if (text.isNotBlank()) {
+                msgs.put(JSONObject().put("role", if (role == "user") "user" else "assistant").put("content", text))
+            }
+        }
+        msgs.put(JSONObject().put("role", "user").put("content", userMessage))
+
+        val bodyJson = JSONObject()
+            .put("model", modelId)
+            .put("stream", false)
+            .put("messages", msgs)
+
+        val req = Request.Builder()
+            .url(endpoint)
+            .post(bodyJson.toString().toRequestBody(jsonMediaType))
+            .header("Content-Type", "application/json")
+            .build()
+
+        httpClient.newCall(req).execute().use { response ->
+            val raw = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                error("Ollama HTTP ${response.code}: ${extractProviderErrorMessage(raw)}")
+            }
+            val parsed = JSONObject(raw)
+            parsed.optJSONObject("message")?.optString("content").orEmpty()
+                .ifBlank { parsed.optString("response") }
+                .ifBlank { error("Ollama returned empty message content") }
+        }
     }
 
     private fun buildSystemPrompt(

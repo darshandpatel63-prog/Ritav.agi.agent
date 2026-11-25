@@ -8,18 +8,19 @@ import ai.ritav.agiagent.domain.ApiKeyRecord
 import ai.ritav.agiagent.domain.GraphWire
 import ai.ritav.agiagent.domain.NodeCategory
 import ai.ritav.agiagent.domain.Project
+import ai.ritav.agiagent.domain.SavedIntegrationConnector
 import ai.ritav.agiagent.domain.WireFlowDirection
+import ai.ritav.agiagent.domain.WorkflowCheckpoint
 import ai.ritav.agiagent.domain.WorkflowExecutionRun
 import ai.ritav.agiagent.domain.WorkflowRunStatus
 import ai.ritav.agiagent.domain.WorkflowStepRecord
-import ai.ritav.agiagent.security.SecurityEngine
+import ai.ritav.agiagent.notifications.RitavNotificationCategory
+import ai.ritav.agiagent.notifications.RitavNotificationManager
+import ai.ritav.agiagent.security.KeystoreSecretVault
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -28,42 +29,26 @@ data class WorkflowRunResult(
     val run: WorkflowExecutionRun,
     val finalOutput: String,
     val pausedForApprovalNode: AgentNode? = null,
+    val savedCheckpoint: WorkflowCheckpoint? = null,
     val agentOutputsByNodeId: Map<String, String> = emptyMap()
 )
 
 /**
- * Real Visual Workflow Execution Engine (n8n / Make / LangGraph / Temporal inspired):
- * - Traverses actual connected GraphWires in topological order with cycle & hop guards.
- * - Executes REAL node operations:
- *     HTTP_REQUEST (real OkHttp call with SSRF/HTTPS guard),
- *     DATA_TRANSFORM (real template/JSON field extraction),
- *     CONDITION_IF (real conditional branch router),
- *     KNOWLEDGE_RAG (real Room Vector DB semantic search),
- *     APPROVAL_GATE (real pause & human approval boundary),
- *     AGENT (real BYOK Gemini/OpenAI/Claude or Local Runtime execution),
- *     OUTPUT (verified deliverable sink).
- * - Supports REAL Bidirectional Return-Review Loops:
- *     When a downstream specialist agent finishes work on a bidirectional wire, it sends its
- *     completed deliverable BACK UP (WireFlowDirection.REVERSE) along that exact wire to the
- *     upstream supervisor agent for genuine review & verification!
- * - Emits ActiveWirePacket progress ONLY on the exact wire currently carrying real data
- *   in the exact travel direction (ZERO fake idle particle animations).
+ * Real Durable Visual Workflow Execution Engine (Phase 2 — n8n / Make / Temporal / Kestra / LangGraph):
+ * - Executes ALL real node families:
+ *     INPUT, SCHEDULE_TRIGGER, HTTP_REQUEST, DATA_TRANSFORM, CONDITION_IF, SWITCH_ROUTER,
+ *     LOOP_ITERATOR, MERGE_JOIN, DELAY_TIMER, NOTIFICATION, ERROR_HANDLER, SUB_WORKFLOW,
+ *     KNOWLEDGE_RAG, APPROVAL_GATE, APP/BROWSER/WEBSITE CONNECTOR, AGENT, OUTPUT.
+ * - Supports REAL Bidirectional Return-Review Loops (WireFlowDirection.REVERSE).
+ * - Supports Durable Checkpoints (survives process restart & Approval Gate pause/resume).
+ * - Supports Per-Node Retry with Exponential Backoff + Error-Handler fallback routes.
+ * - Emits ActiveWirePacket progress ONLY on the exact active wire in true travel direction.
  */
 class WorkflowExecutionEngine(
     private val context: Context?,
     private val aiRepo: AiIntelligenceRepository,
     private val vectorRepo: LocalVectorMemoryRepository
 ) {
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .writeTimeout(12, TimeUnit.SECONDS)
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .build()
-
-    private val jsonType = "application/json; charset=utf-8".toMediaType()
-
     suspend fun executeGraph(
         project: Project,
         nodes: List<AgentNode>,
@@ -75,13 +60,25 @@ class WorkflowExecutionEngine(
         isCancelled: () -> Boolean,
         onNodeActive: (nodeId: String, summary: String, progress: Float) -> Unit,
         onNodeDone: (nodeId: String, summary: String, success: Boolean) -> Unit,
-        onWirePacket: (ActiveWirePacket?) -> Unit
+        onWirePacket: (ActiveWirePacket?) -> Unit,
+        resumeFromCheckpoint: WorkflowCheckpoint? = null,
+        onCheckpointSaved: (WorkflowCheckpoint) -> Unit = {},
+        allProjects: List<Project> = emptyList(),
+        allWorkspaceNodes: List<AgentNode> = emptyList(),
+        allWorkspaceWires: List<GraphWire> = emptyList(),
+        subWorkflowDepth: Int = 0,
+        vault: KeystoreSecretVault? = null,
+        savedIntegrations: List<SavedIntegrationConnector> = emptyList()
     ): WorkflowRunResult {
-        val runId = "run_${UUID.randomUUID().toString().take(8)}"
+        val runId = resumeFromCheckpoint?.runId ?: "run_${UUID.randomUUID().toString().take(8)}"
         val startedAt = System.currentTimeMillis()
         val steps = mutableListOf<WorkflowStepRecord>()
+        if (resumeFromCheckpoint != null) {
+            steps.addAll(resumeFromCheckpoint.completedSteps)
+        }
         val nodeOutputs = mutableMapOf<String, String>()
         val locationsUsed = linkedSetOf<String>()
+        val mergeBuffers = mutableMapOf<String, MutableList<String>>()
 
         val executableNodes = nodes.filter { it.category != NodeCategory.GROUP_FRAME }
         if (executableNodes.isEmpty()) {
@@ -115,30 +112,60 @@ class WorkflowExecutionEngine(
         val outgoingByNode = wires.groupBy { it.sourceNodeId }
         val incomingByNode = wires.groupBy { it.targetNodeId }
 
-        // Determine root nodes (explicit INPUT/SCHEDULE_TRIGGER first, then nodes with no incoming wires, else first agent)
-        val roots = buildList {
-            executableNodes.filter { it.category == NodeCategory.INPUT || it.category == NodeCategory.SCHEDULE_TRIGGER }
-                .forEach { add(it) }
-            if (isEmpty()) {
-                executableNodes.filter { incomingByNode[it.id].isNullOrEmpty() }.forEach { add(it) }
-            }
-            if (isEmpty()) {
-                add(executableNodes.first())
-            }
-        }
-
         data class QueueEntry(val nodeId: String, val payload: String, val incomingWire: GraphWire?)
 
         val queue = ArrayDeque<QueueEntry>()
-        roots.forEach { queue.add(QueueEntry(it.id, initialInput, null)) }
+        if (resumeFromCheckpoint != null && resumeFromCheckpoint.nextNodeIds.isNotEmpty()) {
+            resumeFromCheckpoint.nextNodeIds.forEach { nid ->
+                val p = resumeFromCheckpoint.nextPayloadsByNodeId[nid] ?: resumeFromCheckpoint.triggerInput
+                queue.add(QueueEntry(nid, p, null))
+            }
+        } else {
+            val roots = buildList {
+                executableNodes.filter {
+                    it.category == NodeCategory.INPUT || it.category == NodeCategory.SCHEDULE_TRIGGER
+                }.forEach { add(it) }
+                if (isEmpty()) {
+                    executableNodes.filter {
+                        incomingByNode[it.id].isNullOrEmpty() && it.category != NodeCategory.ERROR_HANDLER
+                    }.forEach { add(it) }
+                }
+                if (isEmpty()) {
+                    add(executableNodes.first())
+                }
+            }
+            roots.forEach { queue.add(QueueEntry(it.id, initialInput, null)) }
+        }
+
         val visitedCount = mutableMapOf<String, Int>()
-        var lastOutput = initialInput
-        var stepCounter = 0
+        var lastOutput = resumeFromCheckpoint?.completedSteps?.lastOrNull()?.outputPreview ?: initialInput
+        var stepCounter = steps.size
+
+        fun buildCheckpoint(
+            pausedNodeId: String? = null,
+            reason: String = "Step checkpoint"
+        ): WorkflowCheckpoint {
+            val nextIds = queue.map { it.nodeId }
+            val nextPayloads = queue.associate { it.nodeId to it.payload }
+            return WorkflowCheckpoint(
+                runId = runId,
+                projectId = project.id,
+                triggerInput = initialInput,
+                nextNodeIds = nextIds,
+                nextPayloadsByNodeId = nextPayloads,
+                completedSteps = steps.toList(),
+                pausedAtNodeId = pausedNodeId,
+                reason = reason,
+                updatedAtMs = System.currentTimeMillis()
+            )
+        }
 
         try {
             while (queue.isNotEmpty()) {
                 if (isCancelled()) {
                     onWirePacket(null)
+                    val cp = buildCheckpoint(reason = "Cancelled — resumable checkpoint")
+                    onCheckpointSaved(cp)
                     return WorkflowRunResult(
                         run = WorkflowExecutionRun(
                             id = runId,
@@ -148,15 +175,36 @@ class WorkflowExecutionEngine(
                             startedAtMs = startedAt,
                             finishedAtMs = System.currentTimeMillis(),
                             executionLocationSummary = locationsUsed.joinToString(" + ").ifBlank { "This Device (Local)" },
-                            steps = steps
+                            steps = steps,
+                            checkpointId = cp.runId
                         ),
                         finalOutput = lastOutput,
+                        savedCheckpoint = cp,
                         agentOutputsByNodeId = nodeOutputs
                     )
                 }
 
                 val entry = queue.removeFirst()
                 val node = nodeById[entry.nodeId] ?: continue
+
+                // MERGE_JOIN fan-in buffer: collect multiple upstream payloads cleanly
+                val effectivePayload = if (node.category == NodeCategory.MERGE_JOIN) {
+                    val buf = mergeBuffers.getOrPut(node.id) { mutableListOf() }
+                    buf.add(entry.payload)
+                    val expectedInputs = incomingByNode[node.id].orEmpty().size.coerceAtLeast(1)
+                    if (buf.size < expectedInputs && queue.any { it.nodeId == node.id }) {
+                        // Wait until remaining already-queued branch payloads arrive
+                        continue
+                    }
+                    val sep = node.nodeConfig["separator"].orEmpty().ifBlank { "\n---\n" }
+                    val dedup = node.nodeConfig["deduplicate"]?.equals("true", ignoreCase = true) == true
+                    val merged = if (dedup) buf.distinct() else buf.toList()
+                    buf.clear()
+                    merged.joinToString(sep)
+                } else {
+                    entry.payload
+                }
+
                 val visits = visitedCount.getOrDefault(node.id, 0)
                 if (visits >= 2) continue // Cycle & runaway protection
                 visitedCount[node.id] = visits + 1
@@ -164,17 +212,47 @@ class WorkflowExecutionEngine(
                 val t0 = System.currentTimeMillis()
                 onNodeActive(node.id, "Running ${node.category.name.replace('_', ' ')}...", 0.35f)
 
-                val stepEval = executeSingleNode(
-                    project = project,
-                    node = node,
-                    inputPayload = entry.payload,
-                    availableKeys = availableKeys,
-                    autoSwitchOnLimit = autoSwitchOnLimit
-                )
+                // Retry policy with exponential backoff (Temporal/Kestra style)
+                val maxRetries = node.nodeConfig["retryMaxAttempts"]?.toIntOrNull()?.coerceIn(0, 4) ?: 0
+                val baseBackoffMs = node.nodeConfig["retryBackoffMs"]?.toLongOrNull()?.coerceIn(50L, 4000L) ?: 250L
+                var attempt = 0
+                var stepEval: SingleNodeOutcome
+                while (true) {
+                    attempt++
+                    stepEval = executeSingleNode(
+                        project = project,
+                        node = node,
+                        inputPayload = effectivePayload,
+                        availableKeys = availableKeys,
+                        autoSwitchOnLimit = autoSwitchOnLimit,
+                        isCancelled = isCancelled,
+                        allProjects = allProjects,
+                        allWorkspaceNodes = allWorkspaceNodes,
+                        allWorkspaceWires = allWorkspaceWires,
+                        subWorkflowDepth = subWorkflowDepth,
+                        reducedMotion = reducedMotion,
+                        onNodeActive = onNodeActive,
+                        onNodeDone = onNodeDone,
+                        onWirePacket = onWirePacket,
+                        vault = vault,
+                        savedIntegrations = savedIntegrations
+                    )
+                    val isHardSecurityBlock = stepEval.error?.contains("LOCAL-ONLY", ignoreCase = true) == true ||
+                        stepEval.error?.contains("SSRF", ignoreCase = true) == true ||
+                        stepEval.error?.contains("Blocked:", ignoreCase = true) == true
+                    if (stepEval.error == null || isHardSecurityBlock || attempt > maxRetries || isCancelled()) {
+                        break
+                    }
+                    val backoff = (baseBackoffMs * (1L shl (attempt - 1))).coerceAtMost(5000L)
+                    onNodeActive(node.id, "Retrying (${attempt}/${maxRetries}) after ${backoff}ms...", 0.45f)
+                    delay(backoff)
+                }
+
                 val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
                 locationsUsed.add(stepEval.location)
                 stepCounter++
 
+                // Durable Pause at Human Approval Gate — save downstream nodes into Checkpoint!
                 if (stepEval.pauseForApproval) {
                     steps.add(
                         WorkflowStepRecord(
@@ -184,12 +262,32 @@ class WorkflowExecutionEngine(
                             categoryLabel = node.category.name.replace('_', ' '),
                             direction = "FORWARD",
                             status = "WAITING_APPROVAL",
-                            inputPreview = entry.payload.take(160),
+                            inputPreview = effectivePayload.take(160),
                             outputPreview = stepEval.output.take(260),
                             executionLocation = stepEval.location,
-                            durationMs = elapsed
+                            durationMs = elapsed,
+                            attempts = attempt
                         )
                     )
+                    val downstreamAfterGate = outgoingByNode[node.id].orEmpty()
+                        .filter { nodeById[it.targetNodeId]?.category != NodeCategory.ERROR_HANDLER }
+                    val gateNextIds = downstreamAfterGate.map { it.targetNodeId } + queue.map { it.nodeId }
+                    val gatePayloads = buildMap {
+                        queue.forEach { put(it.nodeId, it.payload) }
+                        downstreamAfterGate.forEach { put(it.targetNodeId, effectivePayload) }
+                    }
+                    val cp = WorkflowCheckpoint(
+                        runId = runId,
+                        projectId = project.id,
+                        triggerInput = initialInput,
+                        nextNodeIds = gateNextIds.distinct(),
+                        nextPayloadsByNodeId = gatePayloads,
+                        completedSteps = steps.toList(),
+                        pausedAtNodeId = node.id,
+                        reason = "Waiting human approval at '${node.name}'",
+                        updatedAtMs = System.currentTimeMillis()
+                    )
+                    onCheckpointSaved(cp)
                     onNodeDone(node.id, "Paused at Approval Gate — review in Trust tab", true)
                     onWirePacket(null)
                     return WorkflowRunResult(
@@ -201,10 +299,12 @@ class WorkflowExecutionEngine(
                             startedAtMs = startedAt,
                             finishedAtMs = System.currentTimeMillis(),
                             executionLocationSummary = locationsUsed.joinToString(" + "),
-                            steps = steps
+                            steps = steps,
+                            checkpointId = cp.runId
                         ),
                         finalOutput = stepEval.output,
                         pausedForApprovalNode = node,
+                        savedCheckpoint = cp,
                         agentOutputsByNodeId = nodeOutputs
                     )
                 }
@@ -217,16 +317,39 @@ class WorkflowExecutionEngine(
                         categoryLabel = node.category.name.replace('_', ' '),
                         direction = "FORWARD",
                         status = if (stepEval.error == null) "OK" else "ERROR",
-                        inputPreview = entry.payload.take(160),
+                        inputPreview = effectivePayload.take(160),
                         outputPreview = stepEval.output.take(360),
                         executionLocation = stepEval.location,
                         durationMs = elapsed,
-                        errorMessage = stepEval.error
+                        errorMessage = stepEval.error,
+                        attempts = attempt
                     )
                 )
 
+                // Route errors to ERROR_HANDLER nodes if wired!
                 if (stepEval.error != null) {
-                    onNodeDone(node.id, "Error: ${stepEval.error.take(60)}", false)
+                    onNodeDone(node.id, "Error (${attempt}x): ${stepEval.error.take(60)}", false)
+                    val errorWires = outgoingByNode[node.id].orEmpty().filter { w ->
+                        val target = nodeById[w.targetNodeId]
+                        target?.category == NodeCategory.ERROR_HANDLER ||
+                            w.label.contains("error", ignoreCase = true) ||
+                            w.label.contains("catch", ignoreCase = true) ||
+                            w.label.contains("fallback", ignoreCase = true)
+                    }
+                    if (errorWires.isNotEmpty()) {
+                        val errEnvelope = "[ERROR CAUGHT from ${node.name}]: ${stepEval.error}\nOriginal Input: ${effectivePayload.take(400)}"
+                        for (ew in errorWires) {
+                            animatePacketOnWire(
+                                wire = ew,
+                                direction = WireFlowDirection.FORWARD,
+                                label = "Error Catch →",
+                                reducedMotion = reducedMotion,
+                                isCancelled = isCancelled,
+                                onWirePacket = onWirePacket
+                            )
+                            queue.add(QueueEntry(ew.targetNodeId, errEnvelope, ew))
+                        }
+                    }
                     continue
                 }
 
@@ -235,8 +358,6 @@ class WorkflowExecutionEngine(
                 onNodeDone(node.id, "Completed (${elapsed}ms)", true)
 
                 // BIDIRECTIONAL RETURN-REVIEW LOOP:
-                // If this downstream AGENT finished work from an upstream AGENT over a bidirectional wire,
-                // animate the completed result traveling BACK UP (REVERSE) to the parent/supervisor agent for review!
                 val incWire = entry.incomingWire
                 if (incWire != null && incWire.isBidirectional && node.category == NodeCategory.AGENT) {
                     val upstreamNode = nodeById[incWire.sourceNodeId]
@@ -289,16 +410,39 @@ class WorkflowExecutionEngine(
                     }
                 }
 
-                // Route FORWARD along outgoing wires (respecting CONDITION_IF match result!)
-                val outWires = outgoingByNode[node.id].orEmpty()
-                for (wire in outWires) {
-                    if (isCancelled()) break
-                    if (node.category == NodeCategory.CONDITION_IF) {
+                // Route FORWARD along outgoing wires (CONDITION_IF + SWITCH_ROUTER + skip ERROR_HANDLER on success!)
+                val outWires = outgoingByNode[node.id].orEmpty().filter { w ->
+                    val target = nodeById[w.targetNodeId]
+                    val isErrWire = target?.category == NodeCategory.ERROR_HANDLER ||
+                        w.label.equals("error", ignoreCase = true) ||
+                        w.label.equals("catch", ignoreCase = true)
+                    !isErrWire
+                }
+
+                val selectedOutWires = when (node.category) {
+                    NodeCategory.CONDITION_IF -> outWires.filter { wire ->
                         val ruleLower = (wire.label + " " + wire.filterRule).lowercase()
                         val isFalseBranch = "false" in ruleLower || "else" in ruleLower || "no" == ruleLower.trim()
-                        if (stepEval.conditionMatched && isFalseBranch) continue
-                        if (!stepEval.conditionMatched && !isFalseBranch) continue
+                        if (stepEval.conditionMatched) !isFalseBranch else isFalseBranch
                     }
+                    NodeCategory.SWITCH_ROUTER -> {
+                        val routeKey = stepEval.matchedRouteTag.orEmpty().trim().lowercase()
+                        val direct = outWires.filter { w ->
+                            val hay = (w.label + " " + w.filterRule).lowercase()
+                            routeKey.isNotBlank() && routeKey in hay
+                        }
+                        direct.ifEmpty {
+                            outWires.filter { w ->
+                                val hay = (w.label + " " + w.filterRule).lowercase()
+                                "default" in hay || "else" in hay || "fallback" in hay
+                            }
+                        }
+                    }
+                    else -> outWires
+                }
+
+                for (wire in selectedOutWires) {
+                    if (isCancelled()) break
                     animatePacketOnWire(
                         wire = wire,
                         direction = WireFlowDirection.FORWARD,
@@ -309,16 +453,20 @@ class WorkflowExecutionEngine(
                     )
                     queue.add(QueueEntry(wire.targetNodeId, lastOutput, wire))
                 }
+
+                // Durable incremental checkpoint after every committed step
+                if (queue.isNotEmpty()) {
+                    onCheckpointSaved(buildCheckpoint(reason = "After step #$stepCounter (${node.name})"))
+                }
             }
         } finally {
             onWirePacket(null)
         }
 
-        val finalStatus = if (steps.any { it.status == "ERROR" } && steps.none { it.status == "OK" }) {
-            WorkflowRunStatus.FAILED
-        } else {
-            WorkflowRunStatus.COMPLETED
-        }
+        val hadUncaughtErrorOnly = steps.any { it.status == "ERROR" } &&
+            steps.none { it.categoryLabel == "ERROR HANDLER" && it.status == "OK" } &&
+            steps.none { it.status == "OK" }
+        val finalStatus = if (hadUncaughtErrorOnly) WorkflowRunStatus.FAILED else WorkflowRunStatus.COMPLETED
 
         return WorkflowRunResult(
             run = WorkflowExecutionRun(
@@ -346,11 +494,11 @@ class WorkflowExecutionEngine(
     ) {
         if (reducedMotion) {
             onWirePacket(ActiveWirePacket(wire.id, direction, label, 0.5f, wire.portType))
-            delay(180L)
+            delay(120L)
             onWirePacket(null)
             return
         }
-        val frames = 16
+        val frames = 14
         for (i in 0..frames) {
             if (isCancelled()) break
             val progress = i.toFloat() / frames.toFloat()
@@ -363,7 +511,7 @@ class WorkflowExecutionEngine(
                     portType = wire.portType
                 )
             )
-            delay(36L)
+            delay(32L)
         }
         onWirePacket(null)
     }
@@ -372,6 +520,7 @@ class WorkflowExecutionEngine(
         val output: String,
         val location: String,
         val conditionMatched: Boolean = true,
+        val matchedRouteTag: String? = null,
         val pauseForApproval: Boolean = false,
         val error: String? = null
     )
@@ -381,12 +530,29 @@ class WorkflowExecutionEngine(
         node: AgentNode,
         inputPayload: String,
         availableKeys: List<ApiKeyRecord>,
-        autoSwitchOnLimit: Boolean
+        autoSwitchOnLimit: Boolean,
+        isCancelled: () -> Boolean,
+        allProjects: List<Project>,
+        allWorkspaceNodes: List<AgentNode>,
+        allWorkspaceWires: List<GraphWire>,
+        subWorkflowDepth: Int,
+        reducedMotion: Boolean,
+        onNodeActive: (nodeId: String, summary: String, progress: Float) -> Unit,
+        onNodeDone: (nodeId: String, summary: String, success: Boolean) -> Unit,
+        onWirePacket: (ActiveWirePacket?) -> Unit,
+        vault: KeystoreSecretVault? = null,
+        savedIntegrations: List<SavedIntegrationConnector> = emptyList()
     ): SingleNodeOutcome = withContext(Dispatchers.IO) {
         when (node.category) {
             NodeCategory.INPUT, NodeCategory.SCHEDULE_TRIGGER -> {
                 val seedPayload = node.nodeConfig["payload"]?.takeIf { it.isNotBlank() } ?: inputPayload
-                SingleNodeOutcome(output = seedPayload, location = "This Device (Local Trigger)")
+                val loc = if (node.category == NodeCategory.SCHEDULE_TRIGGER) {
+                    val mins = node.nodeConfig["intervalMinutes"].orEmpty().ifBlank { "manual" }
+                    "This Device (Schedule Trigger • ${mins}m)"
+                } else {
+                    "This Device (Local Trigger)"
+                }
+                SingleNodeOutcome(output = seedPayload, location = loc)
             }
 
             NodeCategory.OUTPUT -> {
@@ -405,52 +571,56 @@ class WorkflowExecutionEngine(
             }
 
             NodeCategory.HTTP_REQUEST -> {
-                if (project.isLocalOnly) {
-                    return@withContext SingleNodeOutcome(
-                        output = "",
-                        location = "LOCAL-ONLY Guard",
-                        error = "Blocked: Project '${project.name}' is LOCAL-ONLY. Outbound HTTP requests are forbidden."
-                    )
+                val connectorId = node.nodeConfig["connectorId"].orEmpty().trim()
+                val connector = savedIntegrations.firstOrNull { it.id == connectorId && it.enabled }
+                val rawUrl = node.nodeConfig["url"].orEmpty().replace("{{input}}", inputPayload).trim()
+                val method = node.nodeConfig["method"].orEmpty().ifBlank {
+                    connector?.preset?.defaultMethod ?: "GET"
+                }.uppercase()
+                val headers = IntegrationConnectorEngine.parseHeadersBlock(
+                    node.nodeConfig["headers"].orEmpty().replace("{{input}}", inputPayload)
+                )
+                val queryParams = IntegrationConnectorEngine.parseQueryParamsBlock(
+                    node.nodeConfig["queryParams"].orEmpty().replace("{{input}}", inputPayload)
+                )
+                val rawBody = node.nodeConfig["body"]?.replace("{{input}}", inputPayload).orEmpty()
+                val bodyToSend = if (rawBody.isBlank() && method in listOf("POST", "PUT", "PATCH")) {
+                    val presetBody = connector?.preset?.sampleBody.orEmpty()
+                    if (presetBody.isNotBlank()) presetBody.replace("{{input}}", inputPayload)
+                    else JSONObject().put("input", inputPayload).toString()
+                } else {
+                    rawBody
                 }
-                val url = node.nodeConfig["url"].orEmpty().trim()
-                val method = node.nodeConfig["method"].orEmpty().ifBlank { "GET" }.uppercase()
-                if (url.isBlank()) {
-                    return@withContext SingleNodeOutcome(
-                        output = "",
-                        location = "HTTP Node",
-                        error = "Configure a target HTTPS URL on node '${node.name}'."
-                    )
-                }
-                val check = SecurityEngine.validateEndpointUrl(url, markedAsLocalServer = false)
-                if (!check.allowed) {
-                    return@withContext SingleNodeOutcome(output = "", location = "SSRF Firewall", error = check.reason)
-                }
-                runCatching {
-                    val reqBuilder = Request.Builder().url(url)
-                    if (method == "POST" || method == "PUT") {
-                        val bodyTemplate = node.nodeConfig["body"]?.replace("{{input}}", inputPayload)
-                            ?: JSONObject().put("input", inputPayload).toString()
-                        reqBuilder.method(method, bodyTemplate.toRequestBody(jsonType))
+                val gqlVars = node.nodeConfig["graphqlVariables"]?.replace("{{input}}", inputPayload).orEmpty()
+                val jsonPath = node.nodeConfig["responseJsonPath"].orEmpty().trim()
+
+                val resp = IntegrationConnectorEngine.executeUniversalRequest(
+                    request = UniversalApiRequest(
+                        url = rawUrl,
+                        method = method,
+                        headers = headers,
+                        queryParams = queryParams,
+                        body = bodyToSend,
+                        graphqlVariables = gqlVars,
+                        connector = connector,
+                        isLocalOnlyProject = project.isLocalOnly,
+                        responseJsonPath = jsonPath
+                    ),
+                    vault = vault
+                )
+                if (resp.success) {
+                    val outText = if (!resp.extractedValue.isNullOrBlank()) {
+                        resp.extractedValue
                     } else {
-                        reqBuilder.get()
+                        "HTTP ${resp.httpCode} (${resp.latencyMs}ms):\n${resp.responseBody.take(2400)}"
                     }
-                    httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                        val body = resp.body?.string().orEmpty()
-                        if (resp.isSuccessful) {
-                            SingleNodeOutcome(
-                                output = "HTTP ${resp.code} ($url):\n${body.take(2000)}",
-                                location = "HTTP API (${resp.request.url.host})"
-                            )
-                        } else {
-                            SingleNodeOutcome(
-                                output = "",
-                                location = "HTTP API (${resp.request.url.host})",
-                                error = "HTTP ${resp.code}: ${body.take(240)}"
-                            )
-                        }
-                    }
-                }.getOrElse { err ->
-                    SingleNodeOutcome(output = "", location = "HTTP API", error = err.message ?: err.javaClass.simpleName)
+                    SingleNodeOutcome(output = outText, location = resp.locationLabel)
+                } else {
+                    SingleNodeOutcome(
+                        output = "",
+                        location = resp.locationLabel,
+                        error = resp.errorMessage ?: "HTTP request failed."
+                    )
                 }
             }
 
@@ -474,26 +644,181 @@ class WorkflowExecutionEngine(
                     "word_count" -> "Word Count: ${transformed.trim().split(Regex("\\s+")).filter { it.isNotBlank() }.size}\n$transformed"
                     else -> transformed
                 }
-                if (template.isNotBlank()) {
-                    transformed = template.replace("{{input}}", transformed)
+                val finalVal = if (template.isNotBlank()) {
+                    template.replace("{{input}}", transformed)
+                } else {
+                    transformed
                 }
-                SingleNodeOutcome(output = transformed, location = "This Device (Local Transform)")
+                SingleNodeOutcome(output = finalVal, location = "This Device (Transform)")
             }
 
             NodeCategory.CONDITION_IF -> {
-                val operator = node.nodeConfig["operator"].orEmpty().ifBlank { "contains" }.lowercase()
+                val op = node.nodeConfig["operator"].orEmpty().ifBlank { "contains" }.lowercase()
                 val expected = node.nodeConfig["value"].orEmpty()
-                val matched = when (operator) {
-                    "equals" -> inputPayload.trim().equals(expected.trim(), ignoreCase = true)
+                val matched = when (op) {
+                    "contains" -> inputPayload.contains(expected, ignoreCase = true)
                     "not_contains" -> !inputPayload.contains(expected, ignoreCase = true)
+                    "equals" -> inputPayload.trim().equals(expected.trim(), ignoreCase = true)
                     "not_empty" -> inputPayload.isNotBlank()
                     "min_length" -> inputPayload.length >= (expected.toIntOrNull() ?: 1)
-                    else -> expected.isBlank() || inputPayload.contains(expected, ignoreCase = true)
+                    else -> inputPayload.contains(expected, ignoreCase = true)
                 }
                 SingleNodeOutcome(
-                    output = "Condition [${operator} '$expected'] => ${if (matched) "TRUE" else "FALSE"}\n$inputPayload",
+                    output = "IF ($op '$expected') -> ${if (matched) "TRUE" else "FALSE"}\n$inputPayload",
                     location = "This Device (Condition Router)",
                     conditionMatched = matched
+                )
+            }
+
+            NodeCategory.SWITCH_ROUTER -> {
+                // Format: "urgent=Alert;code=Dev;billing=Finance;default=General"
+                val rawRoutes = node.nodeConfig["routes"].orEmpty()
+                val rules = rawRoutes.split(";", "\n")
+                    .mapNotNull { entry ->
+                        val idx = entry.indexOf('=')
+                        if (idx <= 0) null else entry.substring(0, idx).trim() to entry.substring(idx + 1).trim()
+                    }
+                var chosen = "default"
+                for ((needle, routeTag) in rules) {
+                    if (needle.equals("default", ignoreCase = true)) {
+                        if (chosen == "default") chosen = routeTag
+                    } else if (needle.isNotBlank() && inputPayload.contains(needle, ignoreCase = true)) {
+                        chosen = routeTag
+                        break
+                    }
+                }
+                SingleNodeOutcome(
+                    output = "SWITCH matched route '$chosen'\n$inputPayload",
+                    location = "This Device (Switch Router)",
+                    matchedRouteTag = chosen
+                )
+            }
+
+            NodeCategory.LOOP_ITERATOR -> {
+                val delimMode = node.nodeConfig["delimiter"].orEmpty().ifBlank { "newline" }.lowercase()
+                val maxIter = node.nodeConfig["maxIterations"]?.toIntOrNull()?.coerceIn(1, 50) ?: 20
+                val itemTemplate = node.nodeConfig["itemTemplate"].orEmpty().ifBlank { "{{index}}. {{item}}" }
+                val rawItems: List<String> = when (delimMode) {
+                    "comma" -> inputPayload.split(",").map { it.trim() }.filter { it.isNotBlank() }
+                    "json_array" -> runCatching {
+                        val arrStart = inputPayload.indexOf('[')
+                        val arr = JSONArray(if (arrStart >= 0) inputPayload.substring(arrStart) else inputPayload)
+                        (0 until arr.length()).map { arr.opt(it)?.toString().orEmpty() }.filter { it.isNotBlank() }
+                    }.getOrElse { inputPayload.lines().map { it.trim() }.filter { it.isNotBlank() } }
+                    else -> inputPayload.lines().map { it.trim() }.filter { it.isNotBlank() }
+                }
+                val bounded = rawItems.take(maxIter)
+                val rendered = bounded.mapIndexed { idx, item ->
+                    itemTemplate
+                        .replace("{{index}}", (idx + 1).toString())
+                        .replace("{{item}}", item)
+                }
+                SingleNodeOutcome(
+                    output = "Loop processed ${bounded.size}/${rawItems.size} item(s):\n${rendered.joinToString("\n")}",
+                    location = "This Device (Loop Iterator)"
+                )
+            }
+
+            NodeCategory.MERGE_JOIN -> {
+                SingleNodeOutcome(
+                    output = "Merged Branch Payload:\n$inputPayload",
+                    location = "This Device (Merge Join)"
+                )
+            }
+
+            NodeCategory.DELAY_TIMER -> {
+                val secs = node.nodeConfig["delaySeconds"]?.toIntOrNull()?.coerceIn(1, 60) ?: 2
+                val totalMs = secs * 1000L
+                var waited = 0L
+                while (waited < totalMs && !isCancelled()) {
+                    val step = minOf(200L, totalMs - waited)
+                    delay(step)
+                    waited += step
+                }
+                SingleNodeOutcome(
+                    output = "Timer waited ${waited / 1000.0}s cleanly.\n$inputPayload",
+                    location = "This Device (Delay Timer)"
+                )
+            }
+
+            NodeCategory.NOTIFICATION -> {
+                val title = node.nodeConfig["title"].orEmpty().ifBlank { "Ritav Workflow: ${node.name}" }
+                val bodyTemplate = node.nodeConfig["bodyTemplate"].orEmpty().ifBlank { "{{input}}" }
+                val formattedBody = bodyTemplate.replace("{{input}}", inputPayload.take(300))
+                val posted = if (context != null) {
+                    RitavNotificationManager.postNotification(
+                        context = context,
+                        category = RitavNotificationCategory.AGENT_REPLIES,
+                        title = title,
+                        body = formattedBody
+                    )
+                } else {
+                    true
+                }
+                SingleNodeOutcome(
+                    output = if (posted) "Notification delivered: '$title'\n$formattedBody"
+                    else "Notification skipped (OS permission not granted): '$title'\n$formattedBody",
+                    location = "This Device (OS Notification)"
+                )
+            }
+
+            NodeCategory.ERROR_HANDLER -> {
+                val fallbackMsg = node.nodeConfig["fallbackOutput"].orEmpty()
+                val recovered = if (fallbackMsg.isNotBlank()) {
+                    fallbackMsg.replace("{{input}}", inputPayload)
+                } else {
+                    "Recovered by Error Handler '${node.name}':\n$inputPayload"
+                }
+                SingleNodeOutcome(
+                    output = recovered,
+                    location = "This Device (Error Recovery)"
+                )
+            }
+
+            NodeCategory.SUB_WORKFLOW -> {
+                if (subWorkflowDepth >= 2) {
+                    return@withContext SingleNodeOutcome(
+                        output = "",
+                        location = "Sub-Workflow Guard",
+                        error = "Blocked: Maximum Sub-Workflow recursion depth (2) reached."
+                    )
+                }
+                val targetRef = node.nodeConfig["targetProjectId"].orEmpty().trim()
+                val targetProject = allProjects.firstOrNull {
+                    it.id.equals(targetRef, ignoreCase = true) || it.name.equals(targetRef, ignoreCase = true)
+                }
+                if (targetProject == null) {
+                    return@withContext SingleNodeOutcome(
+                        output = "",
+                        location = "Sub-Workflow",
+                        error = "Sub-Workflow target project '$targetRef' not found. Configure a valid project ID or name."
+                    )
+                }
+                val subNodes = allWorkspaceNodes.filter { it.projectId == targetProject.id }
+                val subWires = allWorkspaceWires.filter { it.projectId == targetProject.id }
+                val subResult = executeGraph(
+                    project = targetProject,
+                    nodes = subNodes,
+                    wires = subWires,
+                    initialInput = inputPayload,
+                    availableKeys = availableKeys,
+                    autoSwitchOnLimit = autoSwitchOnLimit,
+                    reducedMotion = reducedMotion,
+                    isCancelled = isCancelled,
+                    onNodeActive = onNodeActive,
+                    onNodeDone = onNodeDone,
+                    onWirePacket = onWirePacket,
+                    allProjects = allProjects,
+                    allWorkspaceNodes = allWorkspaceNodes,
+                    allWorkspaceWires = allWorkspaceWires,
+                    subWorkflowDepth = subWorkflowDepth + 1,
+                    vault = vault,
+                    savedIntegrations = savedIntegrations
+                )
+                SingleNodeOutcome(
+                    output = "Sub-Workflow '${targetProject.name}' (${subResult.run.status.label}, ${subResult.run.steps.size} steps):\n${subResult.finalOutput}",
+                    location = "Sub-Workflow (${targetProject.name})",
+                    error = if (subResult.run.status == WorkflowRunStatus.FAILED) "Sub-Workflow '${targetProject.name}' failed." else null
                 )
             }
 

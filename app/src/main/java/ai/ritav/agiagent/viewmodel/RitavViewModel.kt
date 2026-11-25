@@ -1,20 +1,38 @@
 package ai.ritav.agiagent.viewmodel
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import ai.ritav.agiagent.data.AiModelRuntimeEngine
 import ai.ritav.agiagent.data.AppThemeMode
+import ai.ritav.agiagent.data.ComputerUseAndCodingEngine
 import ai.ritav.agiagent.data.DeviceControlBridge
 import ai.ritav.agiagent.data.DeviceTelemetryProvider
+import ai.ritav.agiagent.data.DocumentIngestOutcome
+import ai.ritav.agiagent.data.EcosystemMarketplaceEngine
+import ai.ritav.agiagent.data.IntegrationConnectorEngine
 import ai.ritav.agiagent.data.KeyTestOutcome
+import ai.ritav.agiagent.data.KnowledgeRagEngine
 import ai.ritav.agiagent.data.LocalAndByokIntelligenceRepository
 import ai.ritav.agiagent.data.LocalWorkspaceRepository
+import ai.ritav.agiagent.data.MultiAgentTeamEngine
+import ai.ritav.agiagent.data.ParsedOpenApiSpec
+import ai.ritav.agiagent.data.ParsedToolInvocation
+import ai.ritav.agiagent.data.PersonalHostEngine
+import ai.ritav.agiagent.data.RagCitation
 import ai.ritav.agiagent.data.PreferencesRepository
 import ai.ritav.agiagent.data.ProjectWorkspaceManager
 import ai.ritav.agiagent.data.RitavLocalDatabase
 import ai.ritav.agiagent.data.SeedWorkspaceFactory
+import ai.ritav.agiagent.data.TeamAndSelfHostedEngine
+import ai.ritav.agiagent.data.ToolCallTraceEntry
+import ai.ritav.agiagent.data.UniversalApiRequest
+import ai.ritav.agiagent.data.UniversalApiResponse
 import ai.ritav.agiagent.data.UserSettingsState
 import ai.ritav.agiagent.data.WorkflowExecutionEngine
+import ai.ritav.agiagent.data.WorkflowPortabilityManager
+import ai.ritav.agiagent.data.WorkflowScheduleManager
 import ai.ritav.agiagent.data.vector.LocalVectorMemoryRepository
 import ai.ritav.agiagent.data.vector.UserPreferenceContextEntity
 import ai.ritav.agiagent.data.vector.VectorDbStats
@@ -25,44 +43,77 @@ import ai.ritav.agiagent.domain.AgentNode
 import ai.ritav.agiagent.domain.AgentPort
 import ai.ritav.agiagent.domain.AgentSpecies
 import ai.ritav.agiagent.domain.AgentStatus
+import ai.ritav.agiagent.domain.AiBudgetAndPrivacyPolicy
 import ai.ritav.agiagent.domain.ApiKeyRecord
 import ai.ritav.agiagent.domain.ApprovalRequest
 import ai.ritav.agiagent.domain.AuditEvent
 import ai.ritav.agiagent.domain.AutoResumeChecklistState
+import ai.ritav.agiagent.domain.BrowserActionType
+import ai.ritav.agiagent.domain.BrowserDomActionRecord
+import ai.ritav.agiagent.domain.BuiltInConnectorPreset
 import ai.ritav.agiagent.domain.CeoConflictProposal
 import ai.ritav.agiagent.domain.ChatGroup
 import ai.ritav.agiagent.domain.ChatMessage
+import ai.ritav.agiagent.domain.CodingDiffProposal
 import ai.ritav.agiagent.domain.ComputerUseRunState
+import ai.ritav.agiagent.domain.ConnectorAuthType
 import ai.ritav.agiagent.domain.ConnectorEntry
 import ai.ritav.agiagent.domain.ConnectorStatus
 import ai.ritav.agiagent.domain.DeviceCapabilityProfile
 import ai.ritav.agiagent.domain.DiscoveredAndroidApp
+import ai.ritav.agiagent.domain.EvaluationBenchmarkRecord
 import ai.ritav.agiagent.domain.FactoryBlueprintProposal
+import ai.ritav.agiagent.domain.GitSandboxCommit
 import ai.ritav.agiagent.domain.GovernorMode
 import ai.ritav.agiagent.domain.GraphWire
 import ai.ritav.agiagent.domain.GroupFrame
+import ai.ritav.agiagent.domain.HostCapabilityScope
 import ai.ritav.agiagent.domain.HysteresisGovernorState
 import ai.ritav.agiagent.domain.KeyState
+import ai.ritav.agiagent.domain.KnowledgeDocumentRecord
+import ai.ritav.agiagent.domain.KnowledgeScope
+import ai.ritav.agiagent.domain.LocalDeviceIdentity
+import ai.ritav.agiagent.domain.LocalLlmBackend
 import ai.ritav.agiagent.domain.LocalModelManifest
 import ai.ritav.agiagent.domain.MemoryClass
 import ai.ritav.agiagent.domain.MemoryRecord
+import ai.ritav.agiagent.domain.ModelRegistryEntry
+import ai.ritav.agiagent.domain.MultiAgentRunTrace
+import ai.ritav.agiagent.domain.MultiAgentTeamMode
 import ai.ritav.agiagent.domain.NodeCategory
+import ai.ritav.agiagent.domain.PluginPermissionScope
 import ai.ritav.agiagent.domain.PortType
 import ai.ritav.agiagent.domain.Project
 import ai.ritav.agiagent.domain.ProjectArtifactFile
 import ai.ritav.agiagent.domain.ProjectBridge
 import ai.ritav.agiagent.domain.ProposedFactoryAgent
+import ai.ritav.agiagent.domain.ProtocolInteropEndpoint
 import ai.ritav.agiagent.domain.ProviderType
+import ai.ritav.agiagent.domain.RagEvaluationResult
 import ai.ritav.agiagent.domain.RemoteDeviceBridgeConfig
+import ai.ritav.agiagent.domain.RemoteHostStatus
 import ai.ritav.agiagent.domain.RemoteOsPlatform
+import ai.ritav.agiagent.domain.RemoteTaskDispatchLog
+import ai.ritav.agiagent.domain.RemoteTransportMode
+import ai.ritav.agiagent.domain.SandboxCommandAuditLog
+import ai.ritav.agiagent.domain.SandboxExecutionMode
+import ai.ritav.agiagent.domain.SavedIntegrationConnector
+import ai.ritav.agiagent.domain.ScopedTeamSecretRecord
+import ai.ritav.agiagent.domain.SelfHostedServerNode
+import ai.ritav.agiagent.domain.SignedPluginManifest
 import ai.ritav.agiagent.domain.TaskItem
 import ai.ritav.agiagent.domain.TaskLifecycleState
+import ai.ritav.agiagent.domain.TeamApprovalAndAuditRecord
+import ai.ritav.agiagent.domain.TeamMemberRole
+import ai.ritav.agiagent.domain.TeamPermissionAction
+import ai.ritav.agiagent.domain.TeamWorkspaceMember
 import ai.ritav.agiagent.domain.TelemetrySample
 import ai.ritav.agiagent.domain.TrustZone
 import ai.ritav.agiagent.domain.UserAccountProfile
 import ai.ritav.agiagent.domain.WebsiteCapability
 import ai.ritav.agiagent.domain.WebsitePermissionChoice
 import ai.ritav.agiagent.domain.WireFlowDirection
+import ai.ritav.agiagent.domain.WorkflowCheckpoint
 import ai.ritav.agiagent.domain.WorkflowExecutionRun
 import ai.ritav.agiagent.domain.WorkflowRunStatus
 import ai.ritav.agiagent.domain.WorkspaceSnapshot
@@ -127,6 +178,7 @@ data class RitavUiState(
     val autoResumeState: AutoResumeChecklistState = AutoResumeChecklistState(),
     val workspaceSleepSecondsRemaining: Int = 0,
     val testingKeyId: String? = null,
+    val testingConnectorId: String? = null,
     val lastKeyTestResults: Map<String, String> = emptyMap(),
     val activeWirePackets: Map<String, ActiveWirePacket> = emptyMap(),
     val isWorkflowRunning: Boolean = false,
@@ -175,6 +227,65 @@ data class RitavUiState(
             .filter { it.projectId == activeProject?.id }
             .sortedByDescending { it.startedAtMs }
 
+    val activeProjectWorkflowCheckpoints: List<WorkflowCheckpoint>
+        get() = workspace.workflowCheckpoints
+            .filter { it.projectId == activeProject?.id }
+            .sortedByDescending { it.updatedAtMs }
+
+    val activeProjectIntegrations: List<SavedIntegrationConnector>
+        get() = workspace.savedIntegrations
+            .filter { it.projectId == activeProject?.id }
+
+    val activeProjectKnowledgeDocs: List<KnowledgeDocumentRecord>
+        get() = workspace.knowledgeDocuments
+            .filter { it.projectId == activeProject?.id || it.scope == KnowledgeScope.GLOBAL_VERIFIED }
+            .sortedByDescending { it.indexedAtMs }
+
+    val activeProjectMultiAgentTraces: List<MultiAgentRunTrace>
+        get() = workspace.multiAgentTraces
+            .filter { it.projectId == activeProject?.id }
+            .sortedByDescending { it.startedAtMs }
+
+    val activeProjectRagEvaluations: List<RagEvaluationResult>
+        get() = workspace.ragEvaluations
+            .filter { it.projectId == activeProject?.id }
+            .sortedByDescending { it.timestampMs }
+
+    val activeProjectBrowserLogs: List<BrowserDomActionRecord>
+        get() = workspace.browserActionLogs
+            .filter { it.projectId == activeProject?.id }
+            .sortedByDescending { it.timestampMs }
+
+    val activeProjectDiffProposals: List<CodingDiffProposal>
+        get() = workspace.codingDiffProposals
+            .filter { it.projectId == activeProject?.id }
+            .sortedByDescending { it.createdAtMs }
+
+    val activeProjectGitCommits: List<GitSandboxCommit>
+        get() = workspace.gitCommits
+            .filter { it.projectId == activeProject?.id }
+            .sortedByDescending { it.timestampMs }
+
+    val activeProjectSandboxLogs: List<SandboxCommandAuditLog>
+        get() = workspace.sandboxCommandLogs
+            .filter { it.projectId == activeProject?.id }
+            .sortedByDescending { it.timestampMs }
+
+    val activeProjectScopedSecrets: List<ScopedTeamSecretRecord>
+        get() = workspace.scopedTeamSecrets
+            .filter { it.projectId == activeProject?.id }
+            .sortedByDescending { it.createdAtMs }
+
+    val activeProjectTeamAudits: List<TeamApprovalAndAuditRecord>
+        get() = workspace.teamAuditRecords
+            .filter { it.projectId == activeProject?.id || it.projectId == "*" }
+            .sortedByDescending { it.timestampMs }
+
+    val activeProjectEvaluationBenchmarks: List<EvaluationBenchmarkRecord>
+        get() = workspace.evaluationBenchmarks
+            .filter { it.projectId == activeProject?.id }
+            .sortedByDescending { it.timestampMs }
+
     val pendingApprovalCount: Int
         get() = workspace.approvals.count { it.resolvedChoice == null }
 }
@@ -187,7 +298,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
     private val prefsRepo = PreferencesRepository(application)
     private val telemetryProvider = DeviceTelemetryProvider(application)
     private val vault = KeystoreSecretVault(application)
-    private val aiRepo = LocalAndByokIntelligenceRepository(vault)
+    private val aiRepo = LocalAndByokIntelligenceRepository(vault, vectorRepo)
     private val workflowEngine = WorkflowExecutionEngine(application, aiRepo, vectorRepo)
     private val researchHttpClient = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
@@ -238,7 +349,13 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
-            val loaded = workspaceRepo.loadOrSeed { SeedWorkspaceFactory.createInitialWorkspace() }
+            val loadedRaw = workspaceRepo.loadOrSeed { SeedWorkspaceFactory.createInitialWorkspace() }
+            val loaded = if (loadedRaw.localDeviceIdentity == null) {
+                loadedRaw.copy(localDeviceIdentity = PersonalHostEngine.createLocalDeviceIdentity()).also {
+                    workspaceRepo.saveWorkspace(it)
+                }
+            } else loadedRaw
+            aiRepo.updateRuntimePolicy(loaded.aiBudgetPolicy, loaded.modelRegistry)
             if (loaded.artifacts.isNotEmpty() && loaded.activeProjectId.isNotBlank()) {
                 ProjectWorkspaceManager.syncArtifactsToDisk(application, loaded.activeProjectId, loaded.artifacts)
             }
@@ -342,6 +459,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val current = _uiState.value.workspace
         val updated = transform(current)
+        aiRepo.updateRuntimePolicy(updated.aiBudgetPolicy, updated.modelRegistry)
         if (recordUndo) {
             undoStack.addLast(current)
             if (undoStack.size > 25) undoStack.removeFirst()
@@ -884,7 +1002,10 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                 AgentPort("in_appr", "Approval", PortType.APPROVAL, true),
                 AgentPort("in_task", "Task", PortType.TASK, true)
             )
-            NodeCategory.HTTP_REQUEST, NodeCategory.DATA_TRANSFORM, NodeCategory.CONDITION_IF, NodeCategory.KNOWLEDGE_RAG -> listOf(
+            NodeCategory.HTTP_REQUEST, NodeCategory.DATA_TRANSFORM, NodeCategory.CONDITION_IF,
+            NodeCategory.KNOWLEDGE_RAG, NodeCategory.SWITCH_ROUTER, NodeCategory.LOOP_ITERATOR,
+            NodeCategory.MERGE_JOIN, NodeCategory.DELAY_TIMER, NodeCategory.NOTIFICATION,
+            NodeCategory.ERROR_HANDLER, NodeCategory.SUB_WORKFLOW -> listOf(
                 AgentPort("in_data", "Data", PortType.DATA, true),
                 AgentPort("in_task", "Task", PortType.TASK, true),
                 AgentPort("in_msg", "Message", PortType.MESSAGE, true)
@@ -909,7 +1030,10 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                 AgentPort("out_msg", "Message", PortType.MESSAGE, false),
                 AgentPort("out_data", "Data", PortType.DATA, false)
             )
-            NodeCategory.HTTP_REQUEST, NodeCategory.DATA_TRANSFORM, NodeCategory.CONDITION_IF, NodeCategory.KNOWLEDGE_RAG -> listOf(
+            NodeCategory.HTTP_REQUEST, NodeCategory.DATA_TRANSFORM, NodeCategory.CONDITION_IF,
+            NodeCategory.KNOWLEDGE_RAG, NodeCategory.SWITCH_ROUTER, NodeCategory.LOOP_ITERATOR,
+            NodeCategory.MERGE_JOIN, NodeCategory.DELAY_TIMER, NodeCategory.NOTIFICATION,
+            NodeCategory.ERROR_HANDLER, NodeCategory.SUB_WORKFLOW -> listOf(
                 AgentPort("out_data", "Data", PortType.DATA, false),
                 AgentPort("out_task", "Task", PortType.TASK, false),
                 AgentPort("out_out", "Output", PortType.OUTPUT, false)
@@ -938,26 +1062,59 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
         commitWorkspace { ws ->
             ws.copy(agents = ws.agents + node)
         }
-        showBanner("Added ${category.name.replace('_', ' ')}: '${node.name}'")
+        if (category == NodeCategory.SCHEDULE_TRIGGER && nodeConfig["enabled"] == "true") {
+            val mins = nodeConfig["intervalMinutes"]?.toLongOrNull() ?: 60L
+            val applied = WorkflowScheduleManager.schedulePeriodicWorkflow(
+                context = getApplication(),
+                projectId = proj.id,
+                nodeId = node.id,
+                intervalMinutes = mins,
+                triggerPayload = nodeConfig["payload"].orEmpty()
+            )
+            showBanner("Added & scheduled '${node.name}' via WorkManager (every ${applied}m).")
+        } else {
+            showBanner("Added ${category.name.replace('_', ' ')}: '${node.name}'")
+        }
     }
 
     fun updateNodeConfig(nodeId: String, newConfig: Map<String, String>) {
+        var scheduleNote: String? = null
+        val targetNode = _uiState.value.workspace.agents.firstOrNull { it.id == nodeId }
+        if (targetNode != null && targetNode.category == NodeCategory.SCHEDULE_TRIGGER) {
+            if (newConfig["enabled"] == "true") {
+                val mins = newConfig["intervalMinutes"]?.toLongOrNull() ?: 60L
+                val applied = WorkflowScheduleManager.schedulePeriodicWorkflow(
+                    context = getApplication(),
+                    projectId = targetNode.projectId,
+                    nodeId = targetNode.id,
+                    intervalMinutes = mins,
+                    triggerPayload = newConfig["payload"].orEmpty()
+                )
+                scheduleNote = "WorkManager schedule active (every ${applied}m)."
+            } else {
+                WorkflowScheduleManager.cancelScheduledWorkflow(getApplication(), targetNode.projectId, targetNode.id)
+                scheduleNote = "WorkManager schedule paused."
+            }
+        }
         commitWorkspace { ws ->
             ws.copy(
                 agents = ws.agents.map { ag ->
                     if (ag.id == nodeId) {
                         val summaryDetail = newConfig["url"]?.takeIf { it.isNotBlank() }
+                            ?: newConfig["routes"]?.take(28)?.takeIf { it.isNotBlank() }
                             ?: newConfig["template"]?.take(28)?.takeIf { it.isNotBlank() }
                             ?: newConfig["value"]?.takeIf { it.isNotBlank() }
                             ?: newConfig["query"]?.takeIf { it.isNotBlank() }
+                            ?: newConfig["targetProjectId"]?.takeIf { it.isNotBlank() }
                             ?: newConfig["target"]?.takeIf { it.isNotBlank() }
+                            ?: scheduleNote
                             ?: ag.currentTaskSummary
                         ag.copy(nodeConfig = newConfig, currentTaskSummary = summaryDetail)
                     } else ag
                 }
             )
         }
-        showBanner("Saved node configuration.")
+        showBanner(scheduleNote ?: "Saved node configuration.")
     }
 
     /**
@@ -965,9 +1122,17 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
      * Executes wired nodes in real order, animates packets ONLY on the exact active wire in its true direction
      * (FORWARD source→target or REVERSE target→source for bidirectional supervisor review), and saves full trace!
      */
-    fun runActiveProjectWorkflow(triggerPrompt: String) {
+    fun runActiveProjectWorkflow(
+        triggerPrompt: String,
+        resumeFromCheckpoint: WorkflowCheckpoint? = null
+    ) {
         val state = _uiState.value
-        val project = state.activeProject ?: return
+        val project = if (resumeFromCheckpoint != null) {
+            state.workspace.projects.firstOrNull { it.id == resumeFromCheckpoint.projectId } ?: state.activeProject
+        } else {
+            state.activeProject
+        } ?: return
+
         if (state.emergencyStopActive) {
             showBanner("Emergency Stop is active. Release E-Stop before running workflows.")
             return
@@ -976,8 +1141,8 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             showBanner("A workflow run is already in progress. Stop it first or wait for completion.")
             return
         }
-        val nodes = state.activeProjectAgents
-        val wires = state.activeProjectWires
+        val nodes = state.workspace.agents.filter { it.projectId == project.id }
+        val wires = state.workspace.wires.filter { it.projectId == project.id }
         if (nodes.isEmpty()) {
             showBanner("Add at least one node to the Blueprint Graph first.")
             return
@@ -988,17 +1153,22 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 isWorkflowRunning = true,
                 activeWirePackets = emptyMap(),
-                bannerMessage = "Running Blueprint Graph (${nodes.size} nodes, ${wires.size} wires)..."
+                bannerMessage = if (resumeFromCheckpoint != null) {
+                    "Resuming durable checkpoint ${resumeFromCheckpoint.runId} (${resumeFromCheckpoint.nextNodeIds.size} queued node(s))..."
+                } else {
+                    "Running Blueprint Graph (${nodes.size} nodes, ${wires.size} wires)..."
+                }
             )
         }
 
         workflowJob = viewModelScope.launch {
+            val wsSnapshot = _uiState.value.workspace
             val result = workflowEngine.executeGraph(
                 project = project,
                 nodes = nodes,
                 wires = wires,
                 initialInput = triggerPrompt,
-                availableKeys = _uiState.value.workspace.apiKeys,
+                availableKeys = wsSnapshot.apiKeys,
                 autoSwitchOnLimit = _uiState.value.settings.globalAutoSwitch || project.autoSwitchOnLimit,
                 reducedMotion = _uiState.value.settings.reducedMotion,
                 isCancelled = { workflowCancelledFlag || _uiState.value.emergencyStopActive },
@@ -1037,7 +1207,20 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                             activeWirePackets = if (packet != null) mapOf(packet.wireId to packet) else emptyMap()
                         )
                     }
-                }
+                },
+                resumeFromCheckpoint = resumeFromCheckpoint,
+                onCheckpointSaved = { cp ->
+                    commitWorkspace(recordUndo = false) { ws ->
+                        ws.copy(
+                            workflowCheckpoints = (listOf(cp) + ws.workflowCheckpoints.filterNot { it.runId == cp.runId }).take(15)
+                        )
+                    }
+                },
+                allProjects = wsSnapshot.projects,
+                allWorkspaceNodes = wsSnapshot.agents,
+                allWorkspaceWires = wsSnapshot.wires,
+                vault = vault,
+                savedIntegrations = wsSnapshot.savedIntegrations
             )
 
             // Persist any artifacts extracted from agent outputs during the run
@@ -1068,13 +1251,23 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
 
+            val linkedCheckpoint = result.savedCheckpoint?.let { cp ->
+                if (approvalReq != null) cp.copy(waitingApprovalId = approvalReq.id) else cp
+            }
+
             commitWorkspace(recordUndo = false) { ws ->
                 val mergedArtifacts = if (newArtifacts.isEmpty()) ws.artifacts else {
                     val replacedPaths = newArtifacts.map { "${it.projectId}:${it.relativePath.lowercase()}" }.toSet()
                     ws.artifacts.filterNot { "${it.projectId}:${it.relativePath.lowercase()}" in replacedPaths } + newArtifacts
                 }
+                val updatedCheckpoints = when {
+                    linkedCheckpoint != null -> (listOf(linkedCheckpoint) + ws.workflowCheckpoints.filterNot { it.runId == linkedCheckpoint.runId }).take(15)
+                    result.run.status == WorkflowRunStatus.COMPLETED -> ws.workflowCheckpoints.filterNot { it.runId == result.run.id }
+                    else -> ws.workflowCheckpoints
+                }
                 ws.copy(
-                    workflowRuns = (listOf(result.run) + ws.workflowRuns).take(30),
+                    workflowRuns = (listOf(result.run) + ws.workflowRuns.filterNot { it.id == result.run.id }).take(35),
+                    workflowCheckpoints = updatedCheckpoints,
                     artifacts = mergedArtifacts,
                     approvals = if (approvalReq != null) listOf(approvalReq) + ws.approvals else ws.approvals,
                     audits = listOf(
@@ -1102,8 +1295,8 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                     activeWirePackets = emptyMap(),
                     bannerMessage = when (result.run.status) {
                         WorkflowRunStatus.COMPLETED -> "Workflow completed (${result.run.steps.size} real steps)! Tap 'Runs' to inspect."
-                        WorkflowRunStatus.PAUSED_APPROVAL -> "Workflow paused at Approval Gate — review & approve in Trust tab."
-                        WorkflowRunStatus.CANCELLED -> "Workflow run stopped cleanly."
+                        WorkflowRunStatus.PAUSED_APPROVAL -> "Workflow checkpoint saved at Approval Gate — approve in Trust tab to auto-resume."
+                        WorkflowRunStatus.CANCELLED -> "Workflow stopped — durable checkpoint saved for resume."
                         else -> "Workflow finished with error — open 'Runs' to inspect details."
                     }
                 )
@@ -1120,6 +1313,351 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                 body = "${result.run.steps.size} step(s) executed (${result.run.executionLocationSummary})."
             )
         }
+    }
+
+    fun resumeWorkflowCheckpoint(checkpoint: WorkflowCheckpoint) {
+        runActiveProjectWorkflow(
+            triggerPrompt = checkpoint.triggerInput,
+            resumeFromCheckpoint = checkpoint
+        )
+    }
+
+    fun exportActiveProjectWorkflowJson(): Result<String> {
+        val state = _uiState.value
+        val project = state.activeProject ?: return Result.failure(IllegalStateException("No active project"))
+        return WorkflowPortabilityManager.exportProjectWorkflowJson(
+            project = project,
+            nodes = state.activeProjectAgents,
+            wires = state.activeProjectWires,
+            frames = state.activeProjectFrames
+        )
+    }
+
+    fun importWorkflowJsonIntoActiveProject(rawJson: String, replaceCurrent: Boolean) {
+        val project = _uiState.value.activeProject ?: return
+        val parsed = WorkflowPortabilityManager.parseAndValidateImport(rawJson, project.id)
+        parsed.onSuccess { imported ->
+            commitWorkspace { ws ->
+                val keptNodes = if (replaceCurrent) ws.agents.filterNot { it.projectId == project.id } else ws.agents
+                val keptWires = if (replaceCurrent) ws.wires.filterNot { it.projectId == project.id } else ws.wires
+                val keptFrames = if (replaceCurrent) ws.frames.filterNot { it.projectId == project.id } else ws.frames
+                ws.copy(
+                    agents = keptNodes + imported.remappedNodes,
+                    wires = keptWires + imported.remappedWires,
+                    frames = keptFrames + imported.remappedFrames,
+                    audits = listOf(
+                        AuditEvent(
+                            id = "aud_${UUID.randomUUID().toString().take(6)}",
+                            projectId = project.id,
+                            category = "WORKFLOW_IMPORT",
+                            summary = "Imported schema v${imported.bundle.schemaVersion} workflow '${imported.bundle.projectName}' (${imported.remappedNodes.size} nodes, ${imported.remappedWires.size} wires).",
+                            provenance = "WorkflowPortabilityManager",
+                            timestampMs = System.currentTimeMillis()
+                        )
+                    ) + ws.audits
+                )
+            }
+            showBanner("Imported ${imported.remappedNodes.size} node(s) & ${imported.remappedWires.size} wire(s) cleanly!")
+        }.onFailure { err ->
+            showBanner("Import rejected: ${err.message}")
+        }
+    }
+
+    // --- Phase 3: Saved Integration Connectors, Universal REST/GraphQL Console & OpenAPI 3.x ---
+
+    fun saveIntegrationConnector(
+        name: String,
+        preset: BuiltInConnectorPreset,
+        baseUrl: String,
+        authType: ConnectorAuthType,
+        authHeaderName: String,
+        authQueryParamName: String,
+        rawSecret: String,
+        defaultHeadersRaw: String,
+        isLocalServer: Boolean
+    ) {
+        val project = _uiState.value.activeProject ?: return
+        val cleanUrl = baseUrl.trim()
+        val urlVerdict = SecurityEngine.validateEndpointUrl(cleanUrl, markedAsLocalServer = isLocalServer)
+        if (!urlVerdict.allowed) {
+            showBanner("Connector rejected: ${urlVerdict.reason}")
+            return
+        }
+        val id = "conn_${UUID.randomUUID().toString().take(8)}"
+        val maskedTail = if (authType != ConnectorAuthType.NONE && rawSecret.isNotBlank()) {
+            vault.storeSecret(IntegrationConnectorEngine.vaultSecretKey(id), rawSecret.trim())
+        } else {
+            ""
+        }
+        val headers = IntegrationConnectorEngine.parseHeadersBlock(defaultHeadersRaw)
+        val connector = SavedIntegrationConnector(
+            id = id,
+            projectId = project.id,
+            name = name.trim(),
+            preset = preset,
+            baseUrl = cleanUrl,
+            authType = authType,
+            authHeaderName = authHeaderName.trim().ifBlank { "Authorization" },
+            authQueryParamName = authQueryParamName.trim().ifBlank { "api_key" },
+            maskedSecretTail = maskedTail,
+            defaultHeaders = headers,
+            isLocalServer = isLocalServer
+        )
+        commitWorkspace { ws ->
+            ws.copy(
+                savedIntegrations = listOf(connector) + ws.savedIntegrations,
+                audits = listOf(
+                    AuditEvent(
+                        id = "aud_${UUID.randomUUID().toString().take(6)}",
+                        projectId = project.id,
+                        category = "INTEGRATION_CONNECTOR",
+                        summary = "Saved encrypted connector '${connector.name}' (${connector.preset.displayName}, auth=${connector.authType.label}).",
+                        provenance = "KeystoreSecretVault",
+                        timestampMs = System.currentTimeMillis()
+                    )
+                ) + ws.audits
+            )
+        }
+        showBanner("Saved connector '${connector.name}' (credentials encrypted in Android Keystore).")
+    }
+
+    fun deleteIntegrationConnector(connectorId: String) {
+        val project = _uiState.value.activeProject ?: return
+        val existing = _uiState.value.workspace.savedIntegrations.firstOrNull { it.id == connectorId } ?: return
+        vault.wipeSecret(IntegrationConnectorEngine.vaultSecretKey(connectorId))
+        commitWorkspace { ws ->
+            ws.copy(
+                savedIntegrations = ws.savedIntegrations.filterNot { it.id == connectorId },
+                audits = listOf(
+                    AuditEvent(
+                        id = "aud_${UUID.randomUUID().toString().take(6)}",
+                        projectId = project.id,
+                        category = "INTEGRATION_CONNECTOR",
+                        summary = "Deleted connector '${existing.name}' and wiped its Keystore secret.",
+                        provenance = "KeystoreSecretVault",
+                        timestampMs = System.currentTimeMillis()
+                    )
+                ) + ws.audits
+            )
+        }
+        showBanner("Deleted '${existing.name}' & wiped Keystore secret.")
+    }
+
+    fun testIntegrationConnector(connectorId: String) {
+        val state = _uiState.value
+        val project = state.activeProject ?: return
+        val connector = state.workspace.savedIntegrations.firstOrNull { it.id == connectorId } ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(testingConnectorId = connectorId) }
+            val testMethod = if (connector.preset == BuiltInConnectorPreset.SLACK_WEBHOOK || connector.preset == BuiltInConnectorPreset.DISCORD_WEBHOOK) {
+                "POST"
+            } else {
+                connector.preset.defaultMethod
+            }
+            val testBody = if (testMethod != "GET") {
+                connector.preset.sampleBody.replace("{{input}}", "Ritav Agi-Agent live connector ping")
+            } else {
+                ""
+            }
+            val resp = IntegrationConnectorEngine.executeUniversalRequest(
+                request = UniversalApiRequest(
+                    url = connector.preset.testPath,
+                    method = testMethod,
+                    body = testBody,
+                    connector = connector,
+                    isLocalOnlyProject = project.isLocalOnly
+                ),
+                vault = vault
+            )
+            val statusLabel = if (resp.success) {
+                "OK HTTP ${resp.httpCode} (${resp.latencyMs}ms)"
+            } else {
+                "FAIL: ${(resp.errorMessage ?: "Error").take(80)}"
+            }
+            commitWorkspace(recordUndo = false) { ws ->
+                ws.copy(
+                    savedIntegrations = ws.savedIntegrations.map { c ->
+                        if (c.id == connectorId) c.copy(lastTestStatus = statusLabel, lastTestedAtMs = System.currentTimeMillis())
+                        else c
+                    }
+                )
+            }
+            _uiState.update { it.copy(testingConnectorId = null, bannerMessage = "${connector.name}: $statusLabel") }
+        }
+    }
+
+    suspend fun executeApiConsoleRequest(request: UniversalApiRequest): UniversalApiResponse {
+        val project = _uiState.value.activeProject
+        val effectiveReq = request.copy(isLocalOnlyProject = project?.isLocalOnly ?: true)
+        return IntegrationConnectorEngine.executeUniversalRequest(effectiveReq, vault)
+    }
+
+    suspend fun fetchOpenApiSpecFromUrl(specUrl: String): Result<ParsedOpenApiSpec> {
+        val project = _uiState.value.activeProject
+        return IntegrationConnectorEngine.fetchAndParseOpenApiFromUrl(
+            specUrl = specUrl,
+            isLocalOnlyProject = project?.isLocalOnly ?: true
+        )
+    }
+
+    fun spawnHttpNodeFromIntegration(
+        nodeName: String,
+        subtitle: String,
+        config: Map<String, String>
+    ) {
+        createSpecialNode(
+            category = NodeCategory.HTTP_REQUEST,
+            name = nodeName,
+            subtitle = subtitle,
+            nodeConfig = config
+        )
+    }
+
+    // --- Phase 4: AI Model Registry, Local Ollama / LM Studio Discovery, Budgets & Tool Sandbox ---
+
+    suspend fun discoverAndRegisterLocalModels(
+        backend: LocalLlmBackend,
+        baseUrl: String
+    ): Result<List<ModelRegistryEntry>> {
+        val result = AiModelRuntimeEngine.discoverLocalServerModels(backend, baseUrl)
+        result.onSuccess { discovered ->
+            val projectId = _uiState.value.activeProject?.id.orEmpty()
+            commitWorkspace(recordUndo = false) { ws ->
+                val byId = linkedMapOf<String, ModelRegistryEntry>()
+                discovered.forEach { byId[it.id] = it }
+                ws.modelRegistry.forEach { byId.putIfAbsent(it.id, it) }
+                ws.copy(
+                    modelRegistry = byId.values.toList().take(80),
+                    audits = listOf(
+                        AuditEvent(
+                            id = "aud_${UUID.randomUUID().toString().take(6)}",
+                            projectId = projectId,
+                            category = "MODEL_REGISTRY",
+                            summary = "Discovered ${discovered.size} local model(s) from ${backend.displayName} at $baseUrl.",
+                            provenance = "AiModelRuntimeEngine",
+                            timestampMs = System.currentTimeMillis()
+                        )
+                    ) + ws.audits
+                )
+            }
+            showBanner("Discovered ${discovered.size} live local model(s) from ${backend.displayName}!")
+        }
+        return result
+    }
+
+    fun assignRegistryModelToAgent(agentId: String, entry: ModelRegistryEntry) {
+        val state = _uiState.value
+        val agent = state.workspace.agents.firstOrNull { it.id == agentId } ?: return
+        commitWorkspace { ws ->
+            var updatedKeys = ws.apiKeys
+            val targetKeyId: String? = when {
+                entry.providerType == ProviderType.ON_DEVICE_LOCAL -> LocalAndByokIntelligenceRepository.FORCE_LOCAL_SENTINEL
+                entry.providerType == ProviderType.LOCAL_SERVER -> {
+                    val existingLocal = ws.apiKeys.firstOrNull {
+                        it.providerType == ProviderType.LOCAL_SERVER &&
+                            it.modelId.equals(entry.modelId, ignoreCase = true) &&
+                            it.customBaseUrl.trimEnd('/').equals(entry.endpointUrl.trimEnd('/'), ignoreCase = true)
+                    }
+                    if (existingLocal != null) {
+                        existingLocal.id
+                    } else {
+                        val newKeyId = "local_${UUID.randomUUID().toString().take(8)}"
+                        val newLocalKey = ApiKeyRecord(
+                            id = newKeyId,
+                            label = entry.displayName,
+                            providerType = ProviderType.LOCAL_SERVER,
+                            customBaseUrl = entry.endpointUrl.ifBlank { LocalLlmBackend.OLLAMA.defaultBaseUrl },
+                            modelId = entry.modelId,
+                            maskedTail = "LOCAL",
+                            priority = 1,
+                            state = KeyState.ACTIVE,
+                            isLocalServer = true,
+                            dailyRequestLimit = 10_000,
+                            assignedRoleTags = listOf("All Roles")
+                        )
+                        updatedKeys = listOf(newLocalKey) + ws.apiKeys
+                        newKeyId
+                    }
+                }
+                else -> {
+                    // Bind to an existing active key of that provider if one exists
+                    ws.apiKeys.firstOrNull {
+                        it.providerType == entry.providerType && it.state == KeyState.ACTIVE
+                    }?.id
+                }
+            }
+
+            ws.copy(
+                apiKeys = updatedKeys,
+                agents = ws.agents.map { ag ->
+                    if (ag.id == agentId) {
+                        ag.copy(
+                            providerType = entry.providerType,
+                            modelLabel = entry.displayName,
+                            assignedKeyId = targetKeyId
+                        )
+                    } else ag
+                },
+                audits = listOf(
+                    AuditEvent(
+                        id = "aud_${UUID.randomUUID().toString().take(6)}",
+                        projectId = agent.projectId,
+                        category = "MODEL_ASSIGNMENT",
+                        summary = "Assigned '${entry.displayName}' (${entry.modelId}) to agent '${agent.name}'.",
+                        provenance = "ModelRegistry",
+                        timestampMs = System.currentTimeMillis()
+                    )
+                ) + ws.audits
+            )
+        }
+        showBanner("Assigned ${entry.displayName} to ${agent.name}!")
+    }
+
+    fun updateAiBudgetPolicy(policy: AiBudgetAndPrivacyPolicy) {
+        val projectId = _uiState.value.activeProject?.id.orEmpty()
+        val normalized = AiModelRuntimeEngine.normalizedPolicyForToday(policy)
+        commitWorkspace(recordUndo = false) { ws ->
+            ws.copy(
+                aiBudgetPolicy = normalized,
+                audits = listOf(
+                    AuditEvent(
+                        id = "aud_${UUID.randomUUID().toString().take(6)}",
+                        projectId = projectId,
+                        category = "BUDGET_PRIVACY",
+                        summary = "Updated AI budget (${normalized.dailyTokenLimit} tokens / $${normalized.dailyCostLimitUsd}/day, Data Minimization=${normalized.dataMinimizationEnabled}).",
+                        provenance = "AiBudgetPolicy",
+                        timestampMs = System.currentTimeMillis()
+                    )
+                ) + ws.audits
+            )
+        }
+        showBanner("Saved AI Budget & Data Minimization policy.")
+    }
+
+    fun resetDailyAiBudgetUsage() {
+        val current = _uiState.value.workspace.aiBudgetPolicy
+        updateAiBudgetPolicy(
+            current.copy(
+                tokensUsedToday = 0,
+                estimatedCostUsdToday = 0.0,
+                requestsCountToday = 0,
+                lastResetDayKey = AiModelRuntimeEngine.currentDayKey()
+            )
+        )
+        showBanner("Daily AI usage counters reset to 0.")
+    }
+
+    suspend fun runToolCallSandbox(
+        toolName: String,
+        arguments: Map<String, String>
+    ): ToolCallTraceEntry {
+        val projectId = _uiState.value.activeProject?.id.orEmpty()
+        return AiModelRuntimeEngine.executeBuiltInTool(
+            invocation = ParsedToolInvocation(toolName = toolName, arguments = arguments),
+            stepIndex = 1,
+            projectId = projectId,
+            vectorRepo = vectorRepo
+        )
     }
 
     fun cancelActiveWorkflow() {
@@ -2007,11 +2545,9 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(bannerMessage = "Learned locally in Room Vector DB: $learnedTitle") }
             }
 
+            val ragVerifiableCitations = KnowledgeRagEngine.buildVerifiableCitations(recall.hits, maxCitations = 4)
             val citations = buildList {
-                recall.hits.take(3).forEach { hit ->
-                    val pct = (hit.hybridScore * 100).toInt()
-                    add("${pct}% • ${hit.entity.trustZone} • ${hit.entity.title}")
-                }
+                addAll(KnowledgeRagEngine.formatCitationBadges(ragVerifiableCitations))
                 recall.matchingPreferences.take(2).forEach { pref ->
                     add("PREF • ${pref.keyName}: ${pref.valueText.take(36)}")
                 }
@@ -2084,10 +2620,20 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                     } + extractedArtifacts
                 }
 
+                val updatedBudget = if (result.inputTokens > 0 || result.outputTokens > 0) {
+                    val basePol = AiModelRuntimeEngine.normalizedPolicyForToday(ws.aiBudgetPolicy)
+                    basePol.copy(
+                        tokensUsedToday = basePol.tokensUsedToday + result.inputTokens + result.outputTokens,
+                        estimatedCostUsdToday = basePol.estimatedCostUsdToday + result.estimatedCostUsd,
+                        requestsCountToday = basePol.requestsCountToday + 1
+                    )
+                } else ws.aiBudgetPolicy
+
                 ws.copy(
                     messages = ws.messages + notices + replyMsg,
                     apiKeys = updatedKeys,
-                    artifacts = mergedArtifacts
+                    artifacts = mergedArtifacts,
+                    aiBudgetPolicy = updatedBudget
                 )
             }
 
@@ -2639,10 +3185,24 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
         selectedCapabilities: List<WebsiteCapability>? = null
     ) {
         val now = System.currentTimeMillis()
+        val denied = choice == WebsitePermissionChoice.DENY
+        val pausedCheckpoint = _uiState.value.workspace.workflowCheckpoints
+            .firstOrNull { it.waitingApprovalId == approvalId }
+
         commitWorkspace { ws ->
             val target = ws.approvals.firstOrNull { it.id == approvalId }
-            val denied = choice == WebsitePermissionChoice.DENY
             val grantedCaps = selectedCapabilities?.takeIf { it.isNotEmpty() } ?: target?.requestedCapabilities.orEmpty()
+            val updatedRuns = if (denied && pausedCheckpoint != null) {
+                ws.workflowRuns.map { run ->
+                    if (run.id == pausedCheckpoint.runId) {
+                        run.copy(status = WorkflowRunStatus.CANCELLED, finishedAtMs = now)
+                    } else run
+                }
+            } else ws.workflowRuns
+            val updatedCheckpoints = if (denied && pausedCheckpoint != null) {
+                ws.workflowCheckpoints.filterNot { it.runId == pausedCheckpoint.runId }
+            } else ws.workflowCheckpoints
+
             ws.copy(
                 approvals = ws.approvals.map {
                     if (it.id == approvalId) {
@@ -2652,12 +3212,14 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     } else it
                 },
+                workflowRuns = updatedRuns,
+                workflowCheckpoints = updatedCheckpoints,
                 agents = ws.agents.map { ag ->
                     if (target != null && ag.id == target.agentId) {
                         ag.copy(
-                            status = if (denied) AgentStatus.PAUSED else AgentStatus.WORKING,
+                            status = if (denied) AgentStatus.PAUSED else AgentStatus.READY,
                             hasPendingApproval = false,
-                            currentTaskSummary = if (denied) "Action denied by user — standby" else "Resumed from checkpoint after approval"
+                            currentTaskSummary = if (denied) "Action denied by user — downstream blocked" else "Approved — ready"
                         )
                     } else ag
                 },
@@ -2681,7 +3243,15 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                 ) + ws.audits
             )
         }
-        showBanner("Permission decision recorded: ${choice.label}")
+
+        if (pausedCheckpoint != null && !denied) {
+            showBanner("Approval granted — resuming paused workflow from durable checkpoint!")
+            resumeWorkflowCheckpoint(pausedCheckpoint)
+        } else if (pausedCheckpoint != null && denied) {
+            showBanner("Approval denied — paused workflow cancelled; downstream nodes did NOT run.")
+        } else {
+            showBanner("Permission decision recorded: ${choice.label}")
+        }
     }
 
     fun connectDiscoveredApp(app: DiscoveredAndroidApp) {
@@ -2755,28 +3325,134 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
         showBanner(outcome.message)
     }
 
+    private fun ensureControllerIdentity(): LocalDeviceIdentity {
+        return _uiState.value.workspace.localDeviceIdentity
+            ?: PersonalHostEngine.createLocalDeviceIdentity().also { created ->
+                commitWorkspace(recordUndo = false) { ws -> ws.copy(localDeviceIdentity = created) }
+            }
+    }
+
     fun addRemoteDeviceBridge(
         name: String,
         platform: RemoteOsPlatform,
         hostUrl: String,
         pairingToken: String
     ) {
-        val cleanName = name.trim().ifBlank { "${platform.label} Device" }
-        val cleanHost = hostUrl.trim().trimEnd('/')
+        addPersonalHostMultiTransport(
+            name = name,
+            platform = platform,
+            lanUrl = hostUrl,
+            vpnMeshUrl = "",
+            relayUrl = "",
+            pairingToken = pairingToken,
+            transportMode = RemoteTransportMode.AUTO_FAILOVER
+        )
+    }
+
+    fun pairHostFromQrUri(rawUri: String): String {
+        val parsed = PersonalHostEngine.parseQrPairingUri(rawUri).getOrElse { err ->
+            val msg = err.message ?: "Invalid QR pairing URI."
+            showBanner(msg)
+            return msg
+        }
+        val devId = parsed.hostId
+        vault.storeSecret(PersonalHostEngine.vaultKeyForHost(devId), parsed.pairingToken)
+        val config = RemoteDeviceBridgeConfig(
+            id = devId,
+            name = parsed.name,
+            platform = parsed.platform,
+            hostUrl = parsed.lanUrl,
+            pairingToken = "",
+            isConnected = false,
+            lastStatusNote = "QR Paired • Probing LAN / VPN / Relay...",
+            transportMode = RemoteTransportMode.AUTO_FAILOVER,
+            vpnMeshUrl = parsed.vpnMeshUrl,
+            relayUrl = parsed.relayUrl,
+            hostPublicFingerprint = parsed.hostPublicFingerprint,
+            hostStatus = RemoteHostStatus.OFFLINE,
+            revoked = false,
+            hasVaultSecret = true
+        )
+        commitWorkspace { ws ->
+            ws.copy(
+                remoteDevices = listOf(config) + ws.remoteDevices.filterNot { it.id == devId },
+                audits = listOf(
+                    AuditEvent(
+                        id = "aud_${UUID.randomUUID().toString().take(6)}",
+                        projectId = ws.activeProjectId,
+                        category = "PERSONAL_HOST_QR_PAIRED",
+                        summary = "QR-paired ${parsed.platform.label} host '${parsed.name}' (FP ${parsed.hostPublicFingerprint.take(12)}…, secret sealed in Keystore).",
+                        provenance = "PersonalHostEngine",
+                        timestampMs = System.currentTimeMillis()
+                    )
+                ) + ws.audits
+            )
+        }
+        val msg = "Paired '${parsed.name}' via signed QR URI. Probing transports..."
+        showBanner(msg)
+        pingRemoteDevice(devId)
+        return msg
+    }
+
+    fun addPersonalHostMultiTransport(
+        name: String,
+        platform: RemoteOsPlatform,
+        lanUrl: String,
+        vpnMeshUrl: String,
+        relayUrl: String,
+        pairingToken: String,
+        transportMode: RemoteTransportMode
+    ) {
+        val cleanName = name.trim().ifBlank { "${platform.label} Personal Host" }
+        val cleanLan = lanUrl.trim().trimEnd('/')
+        val cleanVpn = vpnMeshUrl.trim().trimEnd('/')
+        val cleanRelay = relayUrl.trim().trimEnd('/')
         val cleanToken = pairingToken.trim()
-        val urlCheck = SecurityEngine.validateEndpointUrl(cleanHost, markedAsLocalServer = true)
-        if (!urlCheck.allowed) {
-            showBanner(urlCheck.reason)
+
+        if (cleanLan.isBlank() && cleanVpn.isBlank() && cleanRelay.isBlank()) {
+            showBanner("Provide at least one LAN, VPN/Mesh, or HTTPS Relay endpoint.")
             return
         }
+        if (cleanLan.isNotBlank()) {
+            val check = SecurityEngine.validateEndpointUrl(cleanLan, markedAsLocalServer = true)
+            if (!check.allowed) {
+                showBanner("LAN URL blocked: ${check.reason}")
+                return
+            }
+        }
+        if (cleanVpn.isNotBlank()) {
+            val check = SecurityEngine.validateEndpointUrl(cleanVpn, markedAsLocalServer = true)
+            if (!check.allowed) {
+                showBanner("VPN/Mesh URL blocked: ${check.reason}")
+                return
+            }
+        }
+        if (cleanRelay.isNotBlank()) {
+            val check = SecurityEngine.validateEndpointUrl(cleanRelay, markedAsLocalServer = false)
+            if (!check.allowed) {
+                showBanner("Relay URL must be public HTTPS: ${check.reason}")
+                return
+            }
+        }
+
+        val devId = "dev_${UUID.randomUUID().toString().take(8)}"
+        if (cleanToken.isNotBlank()) {
+            vault.storeSecret(PersonalHostEngine.vaultKeyForHost(devId), cleanToken)
+        }
         val config = RemoteDeviceBridgeConfig(
-            id = "dev_${UUID.randomUUID().toString().take(8)}",
+            id = devId,
             name = cleanName,
             platform = platform,
-            hostUrl = cleanHost,
-            pairingToken = cleanToken,
+            hostUrl = cleanLan,
+            pairingToken = "",
             isConnected = false,
-            lastStatusNote = "Added • Tap Ping to verify connection"
+            lastStatusNote = "Added • Probing ${transportMode.label}...",
+            transportMode = transportMode,
+            vpnMeshUrl = cleanVpn,
+            relayUrl = cleanRelay,
+            hostStatus = RemoteHostStatus.OFFLINE,
+            revoked = false,
+            hasVaultSecret = cleanToken.isNotBlank()
         )
         commitWorkspace { ws ->
             ws.copy(
@@ -2786,36 +3462,100 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                         id = "aud_${UUID.randomUUID().toString().take(6)}",
                         projectId = ws.activeProjectId,
                         category = "REMOTE_OS_PAIRED",
-                        summary = "Paired ${platform.label} device '$cleanName' ($cleanHost).",
-                        provenance = "Multi-OS Bridge",
+                        summary = "Paired ${platform.label} Personal Host '$cleanName' (${transportMode.label}, Keystore-protected).",
+                        provenance = "PersonalHostEngine",
                         timestampMs = System.currentTimeMillis()
                     )
                 ) + ws.audits
             )
         }
-        showBanner("Paired ${platform.label} device '$cleanName'. Verifying connection...")
+        showBanner("Paired ${platform.label} host '$cleanName'. Probing transports...")
         pingRemoteDevice(config.id)
     }
 
+    fun updateRemoteHostTransportMode(deviceId: String, mode: RemoteTransportMode) {
+        commitWorkspace(recordUndo = false) { ws ->
+            ws.copy(
+                remoteDevices = ws.remoteDevices.map { d ->
+                    if (d.id == deviceId) d.copy(transportMode = mode) else d
+                }
+            )
+        }
+        showBanner("Host transport switched to ${mode.label}.")
+    }
+
+    fun toggleRemoteHostCapability(deviceId: String, cap: HostCapabilityScope) {
+        commitWorkspace(recordUndo = false) { ws ->
+            ws.copy(
+                remoteDevices = ws.remoteDevices.map { d ->
+                    if (d.id == deviceId) {
+                        val updated = if (cap in d.allowedCapabilities) d.allowedCapabilities - cap else d.allowedCapabilities + cap
+                        d.copy(allowedCapabilities = updated)
+                    } else d
+                }
+            )
+        }
+    }
+
+    fun setRemoteHostRevoked(deviceId: String, revoked: Boolean) {
+        val hostName = _uiState.value.workspace.remoteDevices.firstOrNull { it.id == deviceId }?.name ?: "Host"
+        commitWorkspace(recordUndo = false) { ws ->
+            ws.copy(
+                remoteDevices = ws.remoteDevices.map { d ->
+                    if (d.id == deviceId) {
+                        d.copy(
+                            revoked = revoked,
+                            isConnected = if (revoked) false else d.isConnected,
+                            hostStatus = if (revoked) RemoteHostStatus.REVOKED else RemoteHostStatus.OFFLINE,
+                            lastStatusNote = if (revoked) "Access REVOKED on this device — commands hard-blocked." else "Access restored — tap Probe to verify."
+                        )
+                    } else d
+                },
+                audits = listOf(
+                    AuditEvent(
+                        id = "aud_${UUID.randomUUID().toString().take(6)}",
+                        projectId = ws.activeProjectId,
+                        category = if (revoked) "HOST_REVOKED" else "HOST_RESTORED",
+                        summary = if (revoked) "Revoked remote control access for '$hostName'." else "Restored remote control access for '$hostName'.",
+                        provenance = "PersonalHostEngine",
+                        timestampMs = System.currentTimeMillis(),
+                        severity = if (revoked) "WARN" else "INFO"
+                    )
+                ) + ws.audits
+            )
+        }
+        showBanner(if (revoked) "Revoked '$hostName' immediately." else "Restored '$hostName'.")
+    }
+
     fun removeRemoteDeviceBridge(deviceId: String) {
+        vault.wipeSecret(PersonalHostEngine.vaultKeyForHost(deviceId))
         commitWorkspace { ws ->
             ws.copy(remoteDevices = ws.remoteDevices.filterNot { it.id == deviceId })
         }
-        showBanner("Removed paired OS device.")
+        showBanner("Unpaired host & wiped Keystore pairing token.")
     }
 
     fun pingRemoteDevice(deviceId: String) {
         val device = _uiState.value.workspace.remoteDevices.firstOrNull { it.id == deviceId } ?: return
+        val identity = ensureControllerIdentity()
         viewModelScope.launch {
-            val outcome = DeviceControlBridge.pingRemoteOsDevice(device)
+            val outcome = PersonalHostEngine.probeHostTransports(device, identity, vault)
             commitWorkspace(recordUndo = false) { ws ->
                 ws.copy(
                     remoteDevices = ws.remoteDevices.map { d ->
-                        if (d.id == deviceId) d.copy(isConnected = outcome.success, lastStatusNote = outcome.message) else d
-                    }
+                        if (d.id == deviceId) {
+                            d.copy(
+                                isConnected = outcome.resolvedHostStatus == RemoteHostStatus.ONLINE,
+                                hostStatus = outcome.resolvedHostStatus,
+                                lastSeenAtMs = if (outcome.resolvedHostStatus == RemoteHostStatus.ONLINE) System.currentTimeMillis() else d.lastSeenAtMs,
+                                lastStatusNote = outcome.log.outputPreview
+                            )
+                        } else d
+                    },
+                    remoteTaskLogs = (listOf(outcome.log) + ws.remoteTaskLogs).take(60)
                 )
             }
-            showBanner(outcome.message)
+            showBanner(outcome.log.outputPreview)
         }
     }
 
@@ -2826,26 +3566,36 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             showBanner("Enter an app name, URL, or command for ${device.name}.")
             return
         }
+        val identity = ensureControllerIdentity()
         viewModelScope.launch {
-            val outcome = DeviceControlBridge.executeRemoteOsControl(device, action, cleanTarget)
+            val outcome = PersonalHostEngine.dispatchRemoteTask(device, action, cleanTarget, identity, vault)
             commitWorkspace(recordUndo = false) { ws ->
                 ws.copy(
                     remoteDevices = ws.remoteDevices.map { d ->
-                        if (d.id == deviceId) d.copy(isConnected = outcome.success, lastStatusNote = outcome.message) else d
+                        if (d.id == deviceId) {
+                            d.copy(
+                                isConnected = outcome.resolvedHostStatus == RemoteHostStatus.ONLINE,
+                                hostStatus = outcome.resolvedHostStatus,
+                                lastSeenAtMs = if (outcome.resolvedHostStatus == RemoteHostStatus.ONLINE) System.currentTimeMillis() else d.lastSeenAtMs,
+                                lastStatusNote = outcome.log.outputPreview
+                            )
+                        } else d
                     },
+                    remoteTaskLogs = (listOf(outcome.log) + ws.remoteTaskLogs).take(60),
                     audits = listOf(
                         AuditEvent(
                             id = "aud_${UUID.randomUUID().toString().take(6)}",
                             projectId = ws.activeProjectId,
                             category = "REMOTE_OS_ACTION",
-                            summary = "${device.platform.label} '${device.name}' [$action]: ${outcome.message.take(140)}",
-                            provenance = "DeviceControlBridge",
-                            timestampMs = System.currentTimeMillis()
+                            summary = "${device.platform.label} '${device.name}' [$action → ${outcome.log.status}]: ${outcome.log.outputPreview.take(120)}",
+                            provenance = "PersonalHostEngine (${outcome.log.transportUsed})",
+                            timestampMs = System.currentTimeMillis(),
+                            severity = if (outcome.log.status == "EXECUTED") "INFO" else "WARN"
                         )
                     ) + ws.audits
                 )
             }
-            showBanner(outcome.message)
+            showBanner(outcome.log.outputPreview)
         }
     }
 
@@ -4148,5 +4898,1007 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
         val msg = "Restored ${parsed.projects.size} project(s) & ${parsed.agents.size} agent(s) cleanly!"
         showBanner(msg)
         return Result.success(msg)
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 5 — Knowledge Hub (SAF Document RAG), Multi-Agent Crew & Evaluations
+    // -------------------------------------------------------------------------
+
+    suspend fun importKnowledgeDocumentFromUri(
+        uri: Uri,
+        scope: KnowledgeScope,
+        agentId: String?
+    ): DocumentIngestOutcome {
+        val projectId = _uiState.value.activeProject?.id ?: _uiState.value.workspace.activeProjectId
+        val outcome = KnowledgeRagEngine.ingestSafUri(
+            context = getApplication(),
+            uri = uri,
+            projectId = projectId,
+            agentId = agentId,
+            scope = scope,
+            vectorRepo = vectorRepo
+        )
+        outcome.record?.let { rec ->
+            commitWorkspace(recordUndo = false) { ws ->
+                ws.copy(
+                    knowledgeDocuments = listOf(rec) + ws.knowledgeDocuments.filterNot { it.id == rec.id },
+                    audits = listOf(
+                        AuditEvent(
+                            id = "aud_${UUID.randomUUID().toString().take(6)}",
+                            projectId = projectId,
+                            category = "KNOWLEDGE_RAG",
+                            summary = outcome.message,
+                            provenance = "KnowledgeRagEngine (SAF)",
+                            timestampMs = System.currentTimeMillis()
+                        )
+                    ) + ws.audits
+                )
+            }
+        }
+        showBanner(outcome.message)
+        return outcome
+    }
+
+    suspend fun ingestPastedKnowledgeDocument(
+        title: String,
+        fileName: String,
+        content: String,
+        scope: KnowledgeScope,
+        agentId: String?
+    ): DocumentIngestOutcome {
+        val projectId = _uiState.value.activeProject?.id ?: _uiState.value.workspace.activeProjectId
+        val outcome = KnowledgeRagEngine.ingestRawTextDocument(
+            title = title,
+            fileName = fileName,
+            mimeType = "text/markdown",
+            rawText = content,
+            projectId = projectId,
+            agentId = agentId,
+            scope = scope,
+            vectorRepo = vectorRepo
+        )
+        outcome.record?.let { rec ->
+            commitWorkspace(recordUndo = false) { ws ->
+                ws.copy(
+                    knowledgeDocuments = listOf(rec) + ws.knowledgeDocuments.filterNot { it.id == rec.id },
+                    audits = listOf(
+                        AuditEvent(
+                            id = "aud_${UUID.randomUUID().toString().take(6)}",
+                            projectId = projectId,
+                            category = "KNOWLEDGE_RAG",
+                            summary = outcome.message,
+                            provenance = "KnowledgeRagEngine",
+                            timestampMs = System.currentTimeMillis()
+                        )
+                    ) + ws.audits
+                )
+            }
+        }
+        showBanner(outcome.message)
+        return outcome
+    }
+
+    fun deleteKnowledgeDocument(docId: String) {
+        val doc = _uiState.value.workspace.knowledgeDocuments.firstOrNull { it.id == docId } ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            vectorRepo.deleteMemoriesByIds(doc.vectorIds)
+            commitWorkspace(recordUndo = false) { ws ->
+                ws.copy(
+                    knowledgeDocuments = ws.knowledgeDocuments.filterNot { it.id == docId },
+                    audits = listOf(
+                        AuditEvent(
+                            id = "aud_${UUID.randomUUID().toString().take(6)}",
+                            projectId = doc.projectId,
+                            category = "KNOWLEDGE_RAG",
+                            summary = "Deleted knowledge document '${doc.fileName}' and purged ${doc.vectorIds.size} indexed vector chunk(s).",
+                            provenance = "KnowledgeRagEngine",
+                            timestampMs = System.currentTimeMillis()
+                        )
+                    ) + ws.audits
+                )
+            }
+            showBanner("Removed '${doc.fileName}' & purged ${doc.vectorIds.size} local vector chunks.")
+        }
+    }
+
+    suspend fun runRagCitationTestAndEval(query: String): Pair<List<RagCitation>, RagEvaluationResult> {
+        val projectId = _uiState.value.activeProject?.id ?: _uiState.value.workspace.activeProjectId
+        val recall = vectorRepo.semanticSearch(
+            query = query,
+            projectId = projectId,
+            agentId = null,
+            includeQuarantined = false,
+            topK = 5,
+            minScore = 0.14f
+        )
+        val citations = KnowledgeRagEngine.buildVerifiableCitations(recall.hits, maxCitations = 4)
+        val synthesizedPreview = citations.joinToString(" ") { "[${it.index}] ${it.sourceTitle}: ${it.snippet}" }
+        val eval = KnowledgeRagEngine.evaluateRagGrounding(
+            projectId = projectId,
+            query = query,
+            answerText = synthesizedPreview,
+            hits = recall.hits,
+            latencyMs = recall.latencyMs
+        )
+        commitWorkspace(recordUndo = false) { ws ->
+            ws.copy(
+                ragEvaluations = (listOf(eval) + ws.ragEvaluations).take(40)
+            )
+        }
+        return citations to eval
+    }
+
+    suspend fun runMultiAgentTeamMission(
+        mode: MultiAgentTeamMode,
+        goal: String,
+        maxHandoffs: Int,
+        onStep: (String) -> Unit
+    ): MultiAgentRunTrace {
+        val wsNow = _uiState.value.workspace
+        val project = _uiState.value.activeProject ?: wsNow.projects.first()
+        val projectAgents = _uiState.value.activeProjectAgents
+        val trace = MultiAgentTeamEngine.runTeamMission(
+            project = project,
+            agents = projectAgents,
+            mode = mode,
+            goal = goal,
+            maxHandoffs = maxHandoffs,
+            availableKeys = wsNow.apiKeys,
+            autoSwitchOnLimit = _uiState.value.settings.globalAutoSwitch || project.autoSwitchOnLimit,
+            aiRepo = aiRepo,
+            vectorRepo = vectorRepo,
+            onProgressStep = onStep
+        )
+        commitWorkspace(recordUndo = false) { ws ->
+            val normPolicy = AiModelRuntimeEngine.normalizedPolicyForToday(ws.aiBudgetPolicy)
+            ws.copy(
+                multiAgentTraces = (listOf(trace) + ws.multiAgentTraces).take(30),
+                aiBudgetPolicy = normPolicy.copy(
+                    tokensUsedToday = normPolicy.tokensUsedToday + trace.totalTokens,
+                    requestsCountToday = normPolicy.requestsCountToday + trace.steps.size
+                ),
+                audits = listOf(
+                    AuditEvent(
+                        id = "aud_${UUID.randomUUID().toString().take(6)}",
+                        projectId = project.id,
+                        category = "MULTI_AGENT_TEAM",
+                        summary = "${mode.displayName} finished in ${trace.steps.size} handoffs (grounded ${trace.groundednessScorePct}%, ${trace.citations.size} citations).",
+                        provenance = "MultiAgentTeamEngine",
+                        timestampMs = System.currentTimeMillis()
+                    )
+                ) + ws.audits
+            )
+        }
+        showBanner("${mode.displayName} completed (${trace.steps.size} traceable handoffs, ${trace.groundednessScorePct}% grounded).")
+        return trace
+    }
+
+    // --- Phase 7: Computer-Use Browser DOM, Sandboxed Terminal, Coding Diff Gates & Git Commits ---
+
+    suspend fun runBrowserDomAction(
+        url: String,
+        actionType: BrowserActionType,
+        selector: String = "",
+        inputValue: String = "",
+        approved: Boolean = false,
+        hostId: String? = null
+    ): BrowserDomActionRecord {
+        val state = _uiState.value
+        val project = state.activeProject ?: state.workspace.projects.first()
+        val host = hostId?.let { id -> state.workspace.remoteDevices.firstOrNull { it.id == id } }
+            ?: state.workspace.remoteDevices.firstOrNull { !it.revoked }
+        val identity = state.workspace.localDeviceIdentity ?: PersonalHostEngine.createLocalDeviceIdentity()
+
+        val record = ComputerUseAndCodingEngine.executeBrowserDomAction(
+            projectId = project.id,
+            isLocalOnlyProject = project.isLocalOnly,
+            url = url,
+            actionType = actionType,
+            selector = selector,
+            inputValue = inputValue,
+            approved = approved,
+            pairedHost = host,
+            controllerIdentity = identity,
+            vault = vault
+        )
+
+        commitWorkspace(recordUndo = false) { ws ->
+            ws.copy(
+                browserActionLogs = (listOf(record) + ws.browserActionLogs).take(50),
+                audits = listOf(
+                    AuditEvent(
+                        id = "aud_${UUID.randomUUID().toString().take(6)}",
+                        projectId = project.id,
+                        category = "BROWSER_DOM",
+                        summary = "${actionType.label} on ${record.url.take(48)} -> ${record.status}",
+                        provenance = "ComputerUseAndCodingEngine",
+                        timestampMs = System.currentTimeMillis(),
+                        severity = if (record.status == "EXECUTED") "INFO" else "WARN"
+                    )
+                ) + ws.audits
+            )
+        }
+        showBanner("Browser ${actionType.label}: ${record.status}")
+        return record
+    }
+
+    suspend fun runSandboxCommand(
+        command: String,
+        mode: SandboxExecutionMode,
+        approved: Boolean = false,
+        hostId: String? = null
+    ): SandboxCommandAuditLog {
+        val state = _uiState.value
+        val project = state.activeProject ?: state.workspace.projects.first()
+        val host = hostId?.let { id -> state.workspace.remoteDevices.firstOrNull { it.id == id } }
+            ?: state.workspace.remoteDevices.firstOrNull { !it.revoked }
+        val identity = state.workspace.localDeviceIdentity ?: PersonalHostEngine.createLocalDeviceIdentity()
+
+        val log = ComputerUseAndCodingEngine.executeSandboxedCommand(
+            projectId = project.id,
+            command = command,
+            mode = mode,
+            artifacts = state.workspace.artifacts,
+            commits = state.workspace.gitCommits,
+            approved = approved,
+            pairedHost = host,
+            controllerIdentity = identity,
+            vault = vault
+        )
+
+        commitWorkspace(recordUndo = false) { ws ->
+            ws.copy(
+                sandboxCommandLogs = (listOf(log) + ws.sandboxCommandLogs).take(60),
+                audits = listOf(
+                    AuditEvent(
+                        id = "aud_${UUID.randomUUID().toString().take(6)}",
+                        projectId = project.id,
+                        category = "CODING_SANDBOX",
+                        summary = "[${mode.label}] '$command' -> ${log.status} (exit ${log.exitCode})",
+                        provenance = "ComputerUseAndCodingEngine",
+                        timestampMs = System.currentTimeMillis(),
+                        severity = if (log.status == "EXECUTED" && log.exitCode == 0) "INFO" else "WARN"
+                    )
+                ) + ws.audits
+            )
+        }
+        return log
+    }
+
+    fun proposeCodingDiff(
+        relativePath: String,
+        summary: String,
+        proposedContent: String
+    ): CodingDiffProposal {
+        val state = _uiState.value
+        val project = state.activeProject ?: state.workspace.projects.first()
+        val cleanPath = relativePath.trim().ifBlank { "src/Main.kt" }
+        val existing = state.workspace.artifacts.firstOrNull {
+            it.projectId == project.id && it.relativePath.equals(cleanPath, ignoreCase = true)
+        }
+        val proposal = ComputerUseAndCodingEngine.createDiffProposal(
+            projectId = project.id,
+            relativePath = cleanPath,
+            summary = summary,
+            originalContent = existing?.content.orEmpty(),
+            proposedContent = proposedContent
+        )
+        commitWorkspace(recordUndo = false) { ws ->
+            ws.copy(
+                codingDiffProposals = (listOf(proposal) + ws.codingDiffProposals).take(40),
+                audits = listOf(
+                    AuditEvent(
+                        id = "aud_${UUID.randomUUID().toString().take(6)}",
+                        projectId = project.id,
+                        category = "DIFF_PROPOSAL",
+                        summary = "Proposed diff for $cleanPath (+${proposal.linesAdded}/-${proposal.linesRemoved}, ${proposal.riskLevel} risk, checks=${if (proposal.testsPassed) "PASS" else "FAIL"}).",
+                        provenance = "ComputerUseAndCodingEngine",
+                        timestampMs = System.currentTimeMillis()
+                    )
+                ) + ws.audits
+            )
+        }
+        showBanner("Diff created for $cleanPath (${if (proposal.testsPassed) "checks passed" else "check errors found"}). Review to apply.")
+        return proposal
+    }
+
+    fun resolveCodingDiffProposal(proposalId: String, approve: Boolean) {
+        val state = _uiState.value
+        val prop = state.workspace.codingDiffProposals.firstOrNull { it.id == proposalId } ?: return
+        if (approve && !prop.testsPassed) {
+            showBanner("Cannot apply diff while static safety/syntax checks are failing.")
+            return
+        }
+        val now = System.currentTimeMillis()
+        val ext = prop.relativePath.substringAfterLast('.', "").lowercase()
+        val lang = when (ext) {
+            "kt" -> "kotlin"
+            "java" -> "java"
+            "py" -> "python"
+            "js", "ts" -> "javascript"
+            "html", "htm" -> "html"
+            "css" -> "css"
+            "json" -> "json"
+            "md" -> "markdown"
+            else -> "text"
+        }
+        val isWeb = ext in setOf("html", "htm")
+
+        commitWorkspace { ws ->
+            val updatedArtifacts = if (approve) {
+                val existing = ws.artifacts.firstOrNull {
+                    it.projectId == prop.projectId && it.relativePath.equals(prop.relativePath, ignoreCase = true)
+                }
+                val newArtifact = ProjectArtifactFile(
+                    id = existing?.id ?: "art_${UUID.randomUUID().toString().take(8)}",
+                    projectId = prop.projectId,
+                    relativePath = prop.relativePath,
+                    language = existing?.language ?: lang,
+                    content = prop.proposedContent,
+                    createdByAgent = "Ritav Coding Sandbox (Approved)",
+                    updatedAtMs = now,
+                    isPreviewableWeb = existing?.isPreviewableWeb ?: isWeb
+                )
+                ws.artifacts.filterNot {
+                    it.projectId == prop.projectId && it.relativePath.equals(prop.relativePath, ignoreCase = true)
+                } + newArtifact
+            } else ws.artifacts
+
+            ws.copy(
+                artifacts = updatedArtifacts,
+                codingDiffProposals = ws.codingDiffProposals.map { item ->
+                    if (item.id == proposalId) {
+                        item.copy(status = if (approve) "APPROVED_APPLIED" else "REJECTED")
+                    } else item
+                },
+                audits = listOf(
+                    AuditEvent(
+                        id = "aud_${UUID.randomUUID().toString().take(6)}",
+                        projectId = prop.projectId,
+                        category = "DIFF_GATE",
+                        summary = "${if (approve) "Approved & applied" else "Rejected"} diff for ${prop.relativePath}.",
+                        provenance = "Human Diff Gate",
+                        timestampMs = now
+                    )
+                ) + ws.audits
+            )
+        }
+        if (approve) {
+            ProjectWorkspaceManager.syncArtifactsToDisk(getApplication(), prop.projectId, _uiState.value.workspace.artifacts)
+            showBanner("Applied approved diff to ${prop.relativePath} & synced workspace.")
+        } else {
+            showBanner("Rejected diff proposal for ${prop.relativePath}.")
+        }
+    }
+
+    fun createProjectGitCommit(branch: String, message: String) {
+        val state = _uiState.value
+        val project = state.activeProject ?: state.workspace.projects.first()
+        val commit = ComputerUseAndCodingEngine.createGitCommit(
+            projectId = project.id,
+            branch = branch,
+            message = message,
+            artifacts = state.workspace.artifacts
+        )
+        commitWorkspace(recordUndo = false) { ws ->
+            ws.copy(
+                gitCommits = (listOf(commit) + ws.gitCommits).take(50),
+                audits = listOf(
+                    AuditEvent(
+                        id = "aud_${UUID.randomUUID().toString().take(6)}",
+                        projectId = project.id,
+                        category = "GIT_COMMIT",
+                        summary = "Committed ${commit.shortHash} on ${commit.branch}: ${commit.message} (${commit.changedFiles.size} file(s)).",
+                        provenance = "Local Git Sandbox",
+                        timestampMs = commit.timestampMs
+                    )
+                ) + ws.audits
+            )
+        }
+        showBanner("Committed snapshot ${commit.shortHash} (${commit.branch}).")
+    }
+
+    // --- Phase 8: Team Workspaces, RBAC, Self-Hosted Control Plane, Worker Pools & Scoped Secrets ---
+
+    private fun resolveTeamMembersWithOwner(ws: WorkspaceSnapshot): List<TeamWorkspaceMember> {
+        return ws.teamMembers.ifEmpty {
+            listOf(
+                TeamAndSelfHostedEngine.defaultOwnerMember(
+                    displayName = ws.accountProfile.displayName,
+                    email = ws.accountProfile.email
+                )
+            )
+        }
+    }
+
+    fun inviteTeamMember(
+        displayName: String,
+        email: String,
+        role: TeamMemberRole,
+        ttlDays: Int?,
+        scopedToCurrentProjectOnly: Boolean,
+        allowedServerIds: List<String>
+    ) {
+        val state = _uiState.value
+        val project = state.activeProject ?: state.workspace.projects.first()
+        val now = System.currentTimeMillis()
+        val cleanName = displayName.trim()
+        if (cleanName.isBlank()) return
+        val allowedProjects = if (scopedToCurrentProjectOnly) listOf(project.id)
+        else state.workspace.projects.map { it.id }
+        val expiresMs = ttlDays?.let { now + it.toLong() * 86_400_000L }
+
+        val newMember = TeamWorkspaceMember(
+            id = "mem_${UUID.randomUUID().toString().take(8)}",
+            displayName = cleanName,
+            email = email.trim(),
+            role = role,
+            allowedProjectIds = allowedProjects,
+            allowedServerIds = allowedServerIds.distinct(),
+            invitedBy = state.workspace.accountProfile.displayName,
+            expiresAtMs = expiresMs,
+            revoked = false,
+            createdAtMs = now
+        )
+
+        commitWorkspace(recordUndo = false) { ws ->
+            val currentMembers = resolveTeamMembersWithOwner(ws)
+            val actor = currentMembers.first()
+            val auditRec = TeamAndSelfHostedEngine.buildAuditRecord(
+                projectId = project.id,
+                actor = actor,
+                actionLabel = "INVITE_MEMBER",
+                targetSummary = "${newMember.displayName} (${role.label})",
+                decision = "ALLOWED",
+                reason = "Invited ${newMember.displayName} as ${role.label} (${allowedProjects.size} project(s), TTL=${ttlDays ?: "none"}d)."
+            )
+            ws.copy(
+                teamMembers = currentMembers + newMember,
+                teamAuditRecords = (listOf(auditRec) + ws.teamAuditRecords).take(80),
+                audits = listOf(
+                    AuditEvent(
+                        id = "aud_${UUID.randomUUID().toString().take(6)}",
+                        projectId = project.id,
+                        category = "TEAM_RBAC",
+                        summary = auditRec.reason,
+                        provenance = "TeamAndSelfHostedEngine",
+                        timestampMs = now
+                    )
+                ) + ws.audits
+            )
+        }
+        showBanner("Invited $cleanName as ${role.label} with scoped permissions.")
+    }
+
+    fun setTeamMemberRevoked(memberId: String, revoked: Boolean) {
+        val projectId = _uiState.value.activeProject?.id ?: _uiState.value.workspace.activeProjectId
+        val now = System.currentTimeMillis()
+        commitWorkspace(recordUndo = false) { ws ->
+            val currentMembers = resolveTeamMembersWithOwner(ws)
+            val target = currentMembers.firstOrNull { it.id == memberId } ?: return@commitWorkspace ws
+            if (target.role == TeamMemberRole.OWNER) return@commitWorkspace ws
+            val actor = currentMembers.first()
+            val auditRec = TeamAndSelfHostedEngine.buildAuditRecord(
+                projectId = projectId,
+                actor = actor,
+                actionLabel = if (revoked) "REVOKE_MEMBER" else "RESTORE_MEMBER",
+                targetSummary = target.displayName,
+                decision = if (revoked) "REVOKED" else "ALLOWED",
+                reason = "${if (revoked) "Revoked" else "Restored"} workspace access for ${target.displayName} (${target.role.label})."
+            )
+            ws.copy(
+                teamMembers = currentMembers.map { if (it.id == memberId) it.copy(revoked = revoked) else it },
+                teamAuditRecords = (listOf(auditRec) + ws.teamAuditRecords).take(80),
+                audits = listOf(
+                    AuditEvent(
+                        id = "aud_${UUID.randomUUID().toString().take(6)}",
+                        projectId = projectId,
+                        category = "TEAM_RBAC",
+                        summary = auditRec.reason,
+                        provenance = "TeamAndSelfHostedEngine",
+                        timestampMs = now,
+                        severity = if (revoked) "WARN" else "INFO"
+                    )
+                ) + ws.audits
+            )
+        }
+        showBanner(if (revoked) "Member access revoked immediately." else "Member access restored.")
+    }
+
+    fun registerSelfHostedServer(
+        name: String,
+        controlPlaneUrl: String,
+        poolTag: String,
+        maxJobs: Int,
+        authToken: String,
+        ownerMemberId: String
+    ) {
+        val state = _uiState.value
+        val project = state.activeProject ?: state.workspace.projects.first()
+        val cleanUrl = controlPlaneUrl.trim()
+        val urlCheck = SecurityEngine.validateEndpointUrl(cleanUrl, markedAsLocalServer = true)
+        if (!urlCheck.allowed) {
+            showBanner("Blocked server URL: ${urlCheck.reason}")
+            return
+        }
+        val srvId = "srv_${UUID.randomUUID().toString().take(8)}"
+        val hasTok = authToken.trim().isNotEmpty()
+        if (hasTok) {
+            vault.storeSecret("srv_tok_$srvId", authToken.trim())
+        }
+        val node = SelfHostedServerNode(
+            id = srvId,
+            name = name.trim().ifBlank { "Self-Hosted Node" },
+            controlPlaneUrl = cleanUrl,
+            poolTag = poolTag.trim().ifBlank { "default-pool" },
+            ownerMemberId = ownerMemberId,
+            allowedProjectIds = listOf(project.id),
+            maxConcurrentJobs = maxJobs.coerceIn(1, 64),
+            status = "OFFLINE",
+            hasVaultAuthToken = hasTok,
+            lastStatusNote = "Registered — tap Probe /health to verify live connectivity."
+        )
+        val now = System.currentTimeMillis()
+        commitWorkspace(recordUndo = false) { ws ->
+            val members = resolveTeamMembersWithOwner(ws)
+            val actor = members.firstOrNull { it.id == ownerMemberId } ?: members.first()
+            val auditRec = TeamAndSelfHostedEngine.buildAuditRecord(
+                projectId = project.id,
+                actor = actor,
+                actionLabel = "REGISTER_SERVER",
+                targetSummary = "${node.name} [${node.poolTag}]",
+                decision = "ALLOWED",
+                reason = "Registered user-owned server '${node.name}' (${node.controlPlaneUrl}) scoped to '${project.name}'."
+            )
+            ws.copy(
+                teamMembers = members,
+                selfHostedServers = listOf(node) + ws.selfHostedServers,
+                teamAuditRecords = (listOf(auditRec) + ws.teamAuditRecords).take(80),
+                audits = listOf(
+                    AuditEvent(
+                        id = "aud_${UUID.randomUUID().toString().take(6)}",
+                        projectId = project.id,
+                        category = "SELF_HOSTED_SERVER",
+                        summary = auditRec.reason,
+                        provenance = "TeamAndSelfHostedEngine",
+                        timestampMs = now
+                    )
+                ) + ws.audits
+            )
+        }
+        showBanner("Registered self-hosted server '${node.name}' in pool '${node.poolTag}'.")
+    }
+
+    fun toggleServerOwnerCapability(serverId: String, cap: HostCapabilityScope, actingMemberId: String) {
+        val state = _uiState.value
+        val projectId = state.activeProject?.id ?: state.workspace.activeProjectId
+        val members = resolveTeamMembersWithOwner(state.workspace)
+        val actor = members.firstOrNull { it.id == actingMemberId } ?: members.first()
+        val server = state.workspace.selfHostedServers.firstOrNull { it.id == serverId } ?: return
+
+        // Host-Owner Sovereignty: only the host owner can enable/disable device capabilities!
+        if (actor.id != server.ownerMemberId && actor.role != TeamMemberRole.OWNER) {
+            val deniedRec = TeamAndSelfHostedEngine.buildAuditRecord(
+                projectId = projectId,
+                actor = actor,
+                actionLabel = "MODIFY_HOST_CAPABILITY",
+                targetSummary = "${server.name} • ${cap.label}",
+                decision = "DENIED",
+                reason = "Host-owner sovereignty enforced: ${actor.displayName} (${actor.role.label}) cannot bypass host owner's capability controls."
+            )
+            commitWorkspace(recordUndo = false) { ws ->
+                ws.copy(teamAuditRecords = (listOf(deniedRec) + ws.teamAuditRecords).take(80))
+            }
+            showBanner(deniedRec.reason)
+            return
+        }
+
+        commitWorkspace(recordUndo = false) { ws ->
+            val updated = ws.selfHostedServers.map { s ->
+                if (s.id == serverId) {
+                    val nextCaps = if (cap in s.ownerApprovedCapabilities) {
+                        s.ownerApprovedCapabilities - cap
+                    } else {
+                        s.ownerApprovedCapabilities + cap
+                    }
+                    s.copy(ownerApprovedCapabilities = nextCaps)
+                } else s
+            }
+            val auditRec = TeamAndSelfHostedEngine.buildAuditRecord(
+                projectId = projectId,
+                actor = actor,
+                actionLabel = "MODIFY_HOST_CAPABILITY",
+                targetSummary = "${server.name} • ${cap.label}",
+                decision = "ALLOWED",
+                reason = "Host owner toggled '${cap.label}' on '${server.name}'."
+            )
+            ws.copy(
+                selfHostedServers = updated,
+                teamAuditRecords = (listOf(auditRec) + ws.teamAuditRecords).take(80)
+            )
+        }
+    }
+
+    suspend fun probeSelfHostedServerLive(serverId: String) {
+        val state = _uiState.value
+        val projectId = state.activeProject?.id ?: state.workspace.activeProjectId
+        val server = state.workspace.selfHostedServers.firstOrNull { it.id == serverId } ?: return
+        val res = TeamAndSelfHostedEngine.probeSelfHostedServer(server, vault)
+        val now = System.currentTimeMillis()
+        commitWorkspace(recordUndo = false) { ws ->
+            val members = resolveTeamMembersWithOwner(ws)
+            val auditRec = TeamAndSelfHostedEngine.buildAuditRecord(
+                projectId = projectId,
+                actor = members.first(),
+                actionLabel = "PROBE_SERVER",
+                targetSummary = server.name,
+                decision = "PROBED",
+                reason = "${res.status}: ${res.detail}"
+            )
+            ws.copy(
+                selfHostedServers = ws.selfHostedServers.map { s ->
+                    if (s.id == serverId) {
+                        s.copy(
+                            status = if (res.status == "ONLINE") "ONLINE" else "OFFLINE",
+                            lastHealthLatencyMs = res.latencyMs,
+                            lastCheckedAtMs = now,
+                            lastStatusNote = res.detail
+                        )
+                    } else s
+                },
+                teamAuditRecords = (listOf(auditRec) + ws.teamAuditRecords).take(80)
+            )
+        }
+        showBanner("${server.name}: ${res.status} (${res.latencyMs}ms)")
+    }
+
+    fun setSelfHostedServerStatus(serverId: String, status: String) {
+        commitWorkspace(recordUndo = false) { ws ->
+            ws.copy(
+                selfHostedServers = ws.selfHostedServers.map { s ->
+                    if (s.id == serverId) s.copy(status = status, lastStatusNote = "Operator set status to $status.") else s
+                }
+            )
+        }
+    }
+
+    fun dispatchTeamWorkerJob(
+        actingMemberId: String,
+        requiredCap: HostCapabilityScope,
+        preferredPoolTag: String
+    ): String {
+        val state = _uiState.value
+        val project = state.activeProject ?: state.workspace.projects.first()
+        val members = resolveTeamMembersWithOwner(state.workspace)
+        val actor = members.firstOrNull { it.id == actingMemberId } ?: members.first()
+        val res = TeamAndSelfHostedEngine.selectWorkerServerForProject(
+            member = actor,
+            projectId = project.id,
+            servers = state.workspace.selfHostedServers,
+            requiredCapability = requiredCap,
+            preferredPoolTag = preferredPoolTag
+        )
+        val auditRec = TeamAndSelfHostedEngine.buildAuditRecord(
+            projectId = project.id,
+            actor = actor,
+            actionLabel = "DISPATCH_POOL_JOB",
+            targetSummary = res.selectedServer?.name ?: (preferredPoolTag.ifBlank { "default-pool" }),
+            decision = if (res.status == "ROUTED") "ALLOWED" else "DENIED",
+            reason = res.reason
+        )
+        commitWorkspace(recordUndo = false) { ws ->
+            ws.copy(teamAuditRecords = (listOf(auditRec) + ws.teamAuditRecords).take(80))
+        }
+        return "${res.status}: ${res.reason}"
+    }
+
+    fun addScopedTeamSecret(
+        name: String,
+        rawSecret: String,
+        allowedRoles: List<TeamMemberRole>,
+        actingMemberId: String
+    ) {
+        val state = _uiState.value
+        val project = state.activeProject ?: state.workspace.projects.first()
+        val members = resolveTeamMembersWithOwner(state.workspace)
+        val actor = members.firstOrNull { it.id == actingMemberId } ?: members.first()
+        val check = TeamAndSelfHostedEngine.evaluateMemberAccess(
+            member = actor,
+            action = TeamPermissionAction.MANAGE_SECRETS,
+            projectId = project.id
+        )
+        if (!check.allowed) {
+            showBanner(check.reason)
+            return
+        }
+        val cleanName = name.trim()
+        val cleanVal = rawSecret.trim()
+        if (cleanName.isBlank() || cleanVal.isBlank()) return
+
+        val secId = "tsec_${UUID.randomUUID().toString().take(8)}"
+        val masked = vault.storeSecret("team_sec_$secId", cleanVal)
+        val now = System.currentTimeMillis()
+        val rec = ScopedTeamSecretRecord(
+            id = secId,
+            projectId = project.id,
+            name = cleanName,
+            maskedTail = masked,
+            allowedRoles = allowedRoles.distinct().ifEmpty { listOf(TeamMemberRole.OWNER) },
+            createdByMemberId = actor.id,
+            createdAtMs = now
+        )
+        val auditRec = TeamAndSelfHostedEngine.buildAuditRecord(
+            projectId = project.id,
+            actor = actor,
+            actionLabel = "STORE_SCOPED_SECRET",
+            targetSummary = "$cleanName ($masked)",
+            decision = "ALLOWED",
+            reason = "Stored Keystore-backed secret '$cleanName' scoped strictly to '${project.name}'."
+        )
+        commitWorkspace(recordUndo = false) { ws ->
+            ws.copy(
+                scopedTeamSecrets = listOf(rec) + ws.scopedTeamSecrets,
+                teamAuditRecords = (listOf(auditRec) + ws.teamAuditRecords).take(80),
+                audits = listOf(
+                    AuditEvent(
+                        id = "aud_${UUID.randomUUID().toString().take(6)}",
+                        projectId = project.id,
+                        category = "SCOPED_SECRET",
+                        summary = auditRec.reason,
+                        provenance = "KeystoreSecretVault",
+                        timestampMs = now
+                    )
+                ) + ws.audits
+            )
+        }
+        showBanner("Stored project-scoped secret '$cleanName' safely in Keystore Vault.")
+    }
+
+    fun verifyScopedSecretAccess(secretId: String, actingMemberId: String): String {
+        val state = _uiState.value
+        val project = state.activeProject ?: state.workspace.projects.first()
+        val members = resolveTeamMembersWithOwner(state.workspace)
+        val actor = members.firstOrNull { it.id == actingMemberId } ?: members.first()
+        val secret = state.workspace.scopedTeamSecrets.firstOrNull { it.id == secretId }
+            ?: return "DENIED: Secret not found."
+
+        val decision = TeamAndSelfHostedEngine.checkScopedSecretAccess(actor, secret, project.id)
+        val now = System.currentTimeMillis()
+        val auditRec = TeamAndSelfHostedEngine.buildAuditRecord(
+            projectId = project.id,
+            actor = actor,
+            actionLabel = "VERIFY_SCOPED_SECRET",
+            targetSummary = secret.name,
+            decision = if (decision.allowed) "ALLOWED" else "DENIED",
+            reason = decision.reason
+        )
+        commitWorkspace(recordUndo = false) { ws ->
+            ws.copy(
+                scopedTeamSecrets = ws.scopedTeamSecrets.map { s ->
+                    if (s.id == secretId && decision.allowed) {
+                        s.copy(accessCount = s.accessCount + 1, lastAccessedAtMs = now)
+                    } else s
+                },
+                teamAuditRecords = (listOf(auditRec) + ws.teamAuditRecords).take(80)
+            )
+        }
+        return "${decision.decisionCode}: ${decision.reason}"
+    }
+
+    fun revokeScopedTeamSecret(secretId: String, actingMemberId: String) {
+        val state = _uiState.value
+        val project = state.activeProject ?: state.workspace.projects.first()
+        val members = resolveTeamMembersWithOwner(state.workspace)
+        val actor = members.firstOrNull { it.id == actingMemberId } ?: members.first()
+        val secret = state.workspace.scopedTeamSecrets.firstOrNull { it.id == secretId } ?: return
+        vault.wipeSecret("team_sec_$secretId")
+        val auditRec = TeamAndSelfHostedEngine.buildAuditRecord(
+            projectId = project.id,
+            actor = actor,
+            actionLabel = "REVOKE_SCOPED_SECRET",
+            targetSummary = secret.name,
+            decision = "REVOKED",
+            reason = "Purged Keystore value & revoked scoped secret '${secret.name}'."
+        )
+        commitWorkspace(recordUndo = false) { ws ->
+            ws.copy(
+                scopedTeamSecrets = ws.scopedTeamSecrets.map { if (it.id == secretId) it.copy(revoked = true) else it },
+                teamAuditRecords = (listOf(auditRec) + ws.teamAuditRecords).take(80)
+            )
+        }
+        showBanner("Revoked & purged secret '${secret.name}'.")
+    }
+
+    // --- Phase 9: Signed Marketplace Plugins, Template Gallery, A2A/MCP & Analytics Evaluation ---
+
+    fun installOrUpgradeMarketplacePlugin(
+        plugin: SignedPluginManifest,
+        approvedPermissions: List<PluginPermissionScope>,
+        upgrade: Boolean
+    ) {
+        val projectId = _uiState.value.activeProject?.id ?: _uiState.value.workspace.activeProjectId
+        val result = EcosystemMarketplaceEngine.installOrUpgradePlugin(
+            plugin = plugin,
+            approvedPermissions = approvedPermissions,
+            upgradeToNextVersion = upgrade
+        )
+        result.onSuccess { updated ->
+            commitWorkspace(recordUndo = false) { ws ->
+                ws.copy(
+                    installedPlugins = ws.installedPlugins.filterNot { it.id == updated.id } + updated,
+                    audits = listOf(
+                        AuditEvent(
+                            id = "aud_${UUID.randomUUID().toString().take(6)}",
+                            projectId = projectId,
+                            category = "PLUGIN_MARKETPLACE",
+                            summary = "${if (upgrade) "Upgraded" else "Installed"} verified plugin '${updated.name}' v${updated.currentVersion} (${updated.grantedPermissions.size} permission(s)).",
+                            provenance = "EcosystemMarketplaceEngine",
+                            timestampMs = System.currentTimeMillis()
+                        )
+                    ) + ws.audits
+                )
+            }
+            showBanner("${if (upgrade) "Upgraded" else "Installed"} '${updated.name}' v${updated.currentVersion} (signature verified).")
+        }.onFailure { err ->
+            showBanner("Plugin blocked: ${err.message}")
+        }
+    }
+
+    fun rollbackMarketplacePlugin(pluginId: String) {
+        val projectId = _uiState.value.activeProject?.id ?: _uiState.value.workspace.activeProjectId
+        val target = _uiState.value.workspace.installedPlugins.firstOrNull { it.id == pluginId } ?: return
+        val res = EcosystemMarketplaceEngine.rollbackPlugin(target)
+        res.onSuccess { restored ->
+            commitWorkspace(recordUndo = false) { ws ->
+                ws.copy(
+                    installedPlugins = ws.installedPlugins.map { if (it.id == pluginId) restored else it },
+                    audits = listOf(
+                        AuditEvent(
+                            id = "aud_${UUID.randomUUID().toString().take(6)}",
+                            projectId = projectId,
+                            category = "PLUGIN_ROLLBACK",
+                            summary = "Rolled back plugin '${restored.name}' safely to verified v${restored.currentVersion}.",
+                            provenance = "EcosystemMarketplaceEngine",
+                            timestampMs = System.currentTimeMillis()
+                        )
+                    ) + ws.audits
+                )
+            }
+            showBanner("Rolled back '${restored.name}' to v${restored.currentVersion}.")
+        }.onFailure { err ->
+            showBanner("Rollback failed: ${err.message}")
+        }
+    }
+
+    fun uninstallMarketplacePlugin(pluginId: String) {
+        val projectId = _uiState.value.activeProject?.id ?: _uiState.value.workspace.activeProjectId
+        val target = _uiState.value.workspace.installedPlugins.firstOrNull { it.id == pluginId } ?: return
+        commitWorkspace(recordUndo = false) { ws ->
+            ws.copy(
+                installedPlugins = ws.installedPlugins.filterNot { it.id == pluginId },
+                audits = listOf(
+                    AuditEvent(
+                        id = "aud_${UUID.randomUUID().toString().take(6)}",
+                        projectId = projectId,
+                        category = "PLUGIN_REMOVED",
+                        summary = "Removed plugin '${target.name}' and revoked ${target.grantedPermissions.size} granted permission(s).",
+                        provenance = "EcosystemMarketplaceEngine",
+                        timestampMs = System.currentTimeMillis()
+                    )
+                ) + ws.audits
+            )
+        }
+        showBanner("Removed plugin '${target.name}' cleanly.")
+    }
+
+    fun spawnPluginCustomNode(pluginId: String) {
+        val state = _uiState.value
+        val project = state.activeProject ?: state.workspace.projects.first()
+        val plugin = state.workspace.installedPlugins.firstOrNull { it.id == pluginId } ?: return
+        val yPos = 140f + (state.activeProjectAgents.size % 5) * 140f
+        val node = AgentNode(
+            id = "ag_${UUID.randomUUID().toString().take(8)}",
+            projectId = project.id,
+            name = plugin.name,
+            role = "Plugin v${plugin.currentVersion} (${plugin.category})",
+            species = AgentSpecies.PRISM_FOX,
+            category = plugin.nodeTemplateCategory,
+            personalInstructions = plugin.description,
+            x = 260f,
+            y = yPos,
+            nodeConfig = plugin.defaultNodeConfig
+        )
+        commitWorkspace { ws ->
+            ws.copy(agents = ws.agents + node)
+        }
+        showBanner("Added custom node '${plugin.name}' to Blueprint Graph.")
+    }
+
+    fun installWorkflowTemplate(templateId: String) {
+        val state = _uiState.value
+        val project = state.activeProject ?: state.workspace.projects.first()
+        val template = EcosystemMarketplaceEngine.builtInTemplateGallery().firstOrNull { it.id == templateId } ?: return
+        val yOffset = (state.activeProjectAgents.maxOfOrNull { it.y } ?: 0f) + if (state.activeProjectAgents.isEmpty()) 0f else 220f
+        val (nodes, wires) = EcosystemMarketplaceEngine.instantiateTemplateIntoProject(template, project.id, yOffset)
+        commitWorkspace { ws ->
+            ws.copy(
+                agents = ws.agents + nodes,
+                wires = ws.wires + wires,
+                audits = listOf(
+                    AuditEvent(
+                        id = "aud_${UUID.randomUUID().toString().take(6)}",
+                        projectId = project.id,
+                        category = "TEMPLATE_INSTALLED",
+                        summary = "Installed workflow template '${template.title}' (${nodes.size} nodes, ${wires.size} wires).",
+                        provenance = "EcosystemMarketplaceEngine",
+                        timestampMs = System.currentTimeMillis()
+                    )
+                ) + ws.audits
+            )
+        }
+        showBanner("Installed '${template.title}' (${nodes.size} nodes, ${wires.size} wires) onto graph.")
+    }
+
+    suspend fun registerAndProbeProtocolEndpoint(name: String, protocolType: String, url: String) {
+        val projectId = _uiState.value.activeProject?.id ?: _uiState.value.workspace.activeProjectId
+        val draft = ProtocolInteropEndpoint(
+            id = "proto_${UUID.randomUUID().toString().take(8)}",
+            name = name.trim().ifBlank { "Interop Peer" },
+            protocolType = protocolType,
+            endpointUrl = url.trim()
+        )
+        val probe = EcosystemMarketplaceEngine.probeProtocolEndpoint(draft)
+        val finalEp = draft.copy(
+            capabilities = probe.discoveredCapabilities,
+            verifiedStatus = probe.status,
+            lastCheckedAtMs = System.currentTimeMillis(),
+            lastDetail = probe.detail
+        )
+        commitWorkspace(recordUndo = false) { ws ->
+            ws.copy(
+                protocolEndpoints = (listOf(finalEp) + ws.protocolEndpoints).take(30),
+                audits = listOf(
+                    AuditEvent(
+                        id = "aud_${UUID.randomUUID().toString().take(6)}",
+                        projectId = projectId,
+                        category = "PROTOCOL_INTEROP",
+                        summary = "Probed ${finalEp.protocolType} '${finalEp.name}': ${finalEp.verifiedStatus}.",
+                        provenance = "EcosystemMarketplaceEngine",
+                        timestampMs = finalEp.lastCheckedAtMs
+                    )
+                ) + ws.audits
+            )
+        }
+        showBanner("${finalEp.name}: ${finalEp.verifiedStatus}")
+    }
+
+    fun runWorkspaceEvaluationBenchmark(): EvaluationBenchmarkRecord {
+        val state = _uiState.value
+        val project = state.activeProject ?: state.workspace.projects.first()
+        val rec = EcosystemMarketplaceEngine.computeWorkspaceEvaluation(
+            projectId = project.id,
+            workflowRuns = state.workspace.workflowRuns,
+            ragEvaluations = state.workspace.ragEvaluations,
+            multiAgentTraces = state.workspace.multiAgentTraces,
+            audits = state.workspace.audits,
+            budgetPolicy = state.workspace.aiBudgetPolicy
+        )
+        commitWorkspace(recordUndo = false) { ws ->
+            ws.copy(
+                evaluationBenchmarks = (listOf(rec) + ws.evaluationBenchmarks).take(30),
+                audits = listOf(
+                    AuditEvent(
+                        id = "aud_${UUID.randomUUID().toString().take(6)}",
+                        projectId = project.id,
+                        category = "EVALUATION_SUITE",
+                        summary = "Workspace benchmark Grade ${rec.gradeLabel} (Success ${rec.successRatePct}%, Grounded ${rec.avgGroundednessPct}%).",
+                        provenance = "EcosystemMarketplaceEngine",
+                        timestampMs = rec.timestampMs
+                    )
+                ) + ws.audits
+            )
+        }
+        showBanner("Evaluation Benchmark Grade ${rec.gradeLabel} (${rec.successRatePct}% success, ${rec.avgGroundednessPct}% grounded).")
+        return rec
     }
 }

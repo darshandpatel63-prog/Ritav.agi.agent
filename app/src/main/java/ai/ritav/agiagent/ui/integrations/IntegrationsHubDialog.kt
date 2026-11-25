@@ -1,0 +1,936 @@
+package ai.ritav.agiagent.ui.integrations
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Api
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FileOpen
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.VpnKey
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import ai.ritav.agiagent.data.IntegrationConnectorEngine
+import ai.ritav.agiagent.data.OpenApiEndpointAction
+import ai.ritav.agiagent.data.ParsedOpenApiSpec
+import ai.ritav.agiagent.data.UniversalApiRequest
+import ai.ritav.agiagent.data.UniversalApiResponse
+import ai.ritav.agiagent.domain.BuiltInConnectorPreset
+import ai.ritav.agiagent.domain.ConnectorAuthType
+import ai.ritav.agiagent.domain.SavedIntegrationConnector
+import ai.ritav.agiagent.ui.theme.BiolumCoral
+import ai.ritav.agiagent.ui.theme.ElectricCyan
+import ai.ritav.agiagent.ui.theme.LocalRitavGlass
+import ai.ritav.agiagent.ui.theme.SolarAmber
+import ai.ritav.agiagent.ui.theme.VerifiedMint
+import kotlinx.coroutines.launch
+
+/**
+ * Phase 3 Integrations Hub Dialog:
+ * 1) Saved Connectors (GitHub, Telegram, Slack, Discord, Notion, GraphQL, Custom REST — Keystore-backed auth)
+ * 2) Universal REST & GraphQL Live Test Console
+ * 3) OpenAPI 3.x / Swagger 2.0 Spec Importer (SAF file picker, paste JSON, or HTTPS URL) -> 1-tap Blueprint Node spawner
+ */
+@Composable
+fun IntegrationsHubDialog(
+    projectName: String,
+    isLocalOnly: Boolean,
+    savedIntegrations: List<SavedIntegrationConnector>,
+    testingConnectorId: String?,
+    onSaveConnector: (
+        name: String,
+        preset: BuiltInConnectorPreset,
+        baseUrl: String,
+        authType: ConnectorAuthType,
+        authHeaderName: String,
+        authQueryParamName: String,
+        rawSecret: String,
+        defaultHeadersRaw: String,
+        isLocalServer: Boolean
+    ) -> Unit,
+    onTestConnector: (String) -> Unit,
+    onDeleteConnector: (String) -> Unit,
+    onExecuteConsoleRequest: suspend (UniversalApiRequest) -> UniversalApiResponse,
+    onFetchOpenApiUrl: suspend (String) -> Result<ParsedOpenApiSpec>,
+    onSpawnHttpNode: (
+        nodeName: String,
+        subtitle: String,
+        config: Map<String, String>
+    ) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val glass = LocalRitavGlass.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var selectedTab by remember { mutableIntStateOf(0) }
+
+    // --- Tab 1: Add Connector Form State ---
+    var showAddForm by remember { mutableStateOf(savedIntegrations.isEmpty()) }
+    var selectedPreset by remember { mutableStateOf(BuiltInConnectorPreset.GITHUB) }
+    var connName by remember { mutableStateOf(BuiltInConnectorPreset.GITHUB.displayName) }
+    var connBaseUrl by remember { mutableStateOf(BuiltInConnectorPreset.GITHUB.defaultBaseUrl) }
+    var connAuthType by remember { mutableStateOf(BuiltInConnectorPreset.GITHUB.defaultAuthType) }
+    var connAuthHeader by remember { mutableStateOf(BuiltInConnectorPreset.GITHUB.defaultAuthHeaderName) }
+    var connQueryParam by remember { mutableStateOf("api_key") }
+    var connSecret by remember { mutableStateOf("") }
+    var connHeadersRaw by remember {
+        mutableStateOf(
+            BuiltInConnectorPreset.GITHUB.defaultHeaders.entries.joinToString("\n") { "${it.key}: ${it.value}" }
+        )
+    }
+    var connIsLocalServer by remember { mutableStateOf(false) }
+
+    // --- Tab 2: Live REST / GraphQL Console State ---
+    var consoleMethod by remember { mutableStateOf("GET") }
+    var consoleConnectorId by remember { mutableStateOf("") }
+    var consoleUrl by remember { mutableStateOf("https://api.github.com/zen") }
+    var consoleHeaders by remember { mutableStateOf("Accept: application/json") }
+    var consoleQuery by remember { mutableStateOf("") }
+    var consoleBody by remember { mutableStateOf("") }
+    var consoleGqlVars by remember { mutableStateOf("") }
+    var consoleJsonPath by remember { mutableStateOf("") }
+    var consoleRunning by remember { mutableStateOf(false) }
+    var consoleResponse by remember { mutableStateOf<UniversalApiResponse?>(null) }
+
+    // --- Tab 3: OpenAPI 3.x / Swagger 2.0 Importer State ---
+    var openApiUrl by remember { mutableStateOf("") }
+    var openApiRawJson by remember { mutableStateOf("") }
+    var openApiSearch by remember { mutableStateOf("") }
+    var openApiConnectorId by remember { mutableStateOf("") }
+    var openApiLoading by remember { mutableStateOf(false) }
+    var openApiError by remember { mutableStateOf<String?>(null) }
+    var parsedSpec by remember { mutableStateOf<ParsedOpenApiSpec?>(null) }
+
+    val openApiFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+            }.onSuccess { text ->
+                openApiRawJson = text
+                IntegrationConnectorEngine.parseOpenApiSpecJson(text).onSuccess { spec ->
+                    parsedSpec = spec
+                    openApiError = null
+                }.onFailure { err ->
+                    openApiError = err.message ?: "Invalid OpenAPI JSON"
+                }
+            }.onFailure { err ->
+                openApiError = "Could not read file: ${err.message}"
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Default.Api, contentDescription = null, tint = ElectricCyan)
+                Column {
+                    Text("API & Integrations Hub", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        text = "$projectName • ${if (isLocalOnly) "LOCAL-ONLY (Outbound Blocked)" else "HTTPS + SSRF Guard ON"}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isLocalOnly) SolarAmber else VerifiedMint
+                    )
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 520.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TabRow(selectedTabIndex = selectedTab) {
+                    Tab(
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        text = { Text("Connectors (${savedIntegrations.size})", style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.testTag("integrations_tab_connectors")
+                    )
+                    Tab(
+                        selected = selectedTab == 1,
+                        onClick = { selectedTab = 1 },
+                        text = { Text("API Console", style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.testTag("integrations_tab_console")
+                    )
+                    Tab(
+                        selected = selectedTab == 2,
+                        onClick = { selectedTab = 2 },
+                        text = { Text("OpenAPI 3.x", style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.testTag("integrations_tab_openapi")
+                    )
+                }
+
+                when (selectedTab) {
+                    0 -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (isLocalOnly) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = SolarAmber.copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, SolarAmber.copy(alpha = 0.5f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.Default.Lock, null, tint = SolarAmber, modifier = Modifier.size(16.dp))
+                                        Text(
+                                            text = "Project is LOCAL-ONLY. You can still configure Keystore connectors now; live HTTP dispatch requires a non-local project.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = SolarAmber
+                                        )
+                                    }
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Saved Connectors (${savedIntegrations.size})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                OutlinedButton(
+                                    onClick = { showAddForm = !showAddForm },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                    modifier = Modifier.testTag("toggle_add_connector_btn")
+                                ) {
+                                    Icon(Icons.Default.Add, null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(if (showAddForm) "Hide Form" else "New Connector", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+
+                            if (showAddForm) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = glass.glassTop,
+                                    border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.45f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text("Select Built-in Preset", style = MaterialTheme.typography.labelMedium, color = ElectricCyan, fontWeight = FontWeight.Bold)
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            BuiltInConnectorPreset.entries.forEach { preset ->
+                                                FilterChip(
+                                                    selected = selectedPreset == preset,
+                                                    onClick = {
+                                                        selectedPreset = preset
+                                                        connName = preset.displayName
+                                                        connBaseUrl = preset.defaultBaseUrl
+                                                        connAuthType = preset.defaultAuthType
+                                                        connAuthHeader = preset.defaultAuthHeaderName
+                                                        connHeadersRaw = preset.defaultHeaders.entries.joinToString("\n") { "${it.key}: ${it.value}" }
+                                                    },
+                                                    label = { Text(preset.name.replace('_', ' '), style = MaterialTheme.typography.labelSmall) }
+                                                )
+                                            }
+                                        }
+                                        OutlinedTextField(
+                                            value = connName,
+                                            onValueChange = { connName = it },
+                                            label = { Text("Connector Name *") },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth().testTag("connector_name_input")
+                                        )
+                                        OutlinedTextField(
+                                            value = connBaseUrl,
+                                            onValueChange = { connBaseUrl = it },
+                                            label = { Text("Base HTTPS Endpoint URL *") },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth().testTag("connector_url_input")
+                                        )
+                                        Text("Authentication (Stored in Android Keystore)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            ConnectorAuthType.entries.forEach { auth ->
+                                                FilterChip(
+                                                    selected = connAuthType == auth,
+                                                    onClick = {
+                                                        connAuthType = auth
+                                                        if (auth == ConnectorAuthType.API_KEY_HEADER && connAuthHeader == "Authorization") {
+                                                            connAuthHeader = "X-API-Key"
+                                                        } else if (auth == ConnectorAuthType.BEARER_TOKEN) {
+                                                            connAuthHeader = "Authorization"
+                                                        }
+                                                    },
+                                                    label = { Text(auth.label, style = MaterialTheme.typography.labelSmall) }
+                                                )
+                                            }
+                                        }
+                                        if (connAuthType == ConnectorAuthType.API_KEY_HEADER || connAuthType == ConnectorAuthType.BEARER_TOKEN) {
+                                            OutlinedTextField(
+                                                value = connAuthHeader,
+                                                onValueChange = { connAuthHeader = it },
+                                                label = { Text("Auth Header Name") },
+                                                singleLine = true,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+                                        if (connAuthType == ConnectorAuthType.QUERY_PARAM_KEY) {
+                                            OutlinedTextField(
+                                                value = connQueryParam,
+                                                onValueChange = { connQueryParam = it },
+                                                label = { Text("Query Parameter Name") },
+                                                singleLine = true,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+                                        if (connAuthType != ConnectorAuthType.NONE) {
+                                            OutlinedTextField(
+                                                value = connSecret,
+                                                onValueChange = { connSecret = it },
+                                                label = { Text("Secret Token / Key (Encrypted in Keystore)") },
+                                                visualTransformation = PasswordVisualTransformation(),
+                                                singleLine = true,
+                                                modifier = Modifier.fillMaxWidth().testTag("connector_secret_input")
+                                            )
+                                        }
+                                        OutlinedTextField(
+                                            value = connHeadersRaw,
+                                            onValueChange = { connHeadersRaw = it },
+                                            label = { Text("Default Headers (Key: Value per line)") },
+                                            minLines = 2,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text("Allow Local LAN / Loopback Server", style = MaterialTheme.typography.labelMedium)
+                                                Text("Enable only for self-hosted/LAN APIs", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            Switch(checked = connIsLocalServer, onCheckedChange = { connIsLocalServer = it })
+                                        }
+                                        Button(
+                                            onClick = {
+                                                if (connName.isNotBlank() && connBaseUrl.isNotBlank()) {
+                                                    onSaveConnector(
+                                                        connName.trim(),
+                                                        selectedPreset,
+                                                        connBaseUrl.trim(),
+                                                        connAuthType,
+                                                        connAuthHeader.trim().ifBlank { "Authorization" },
+                                                        connQueryParam.trim().ifBlank { "api_key" },
+                                                        connSecret.trim(),
+                                                        connHeadersRaw.trim(),
+                                                        connIsLocalServer
+                                                    )
+                                                    connSecret = ""
+                                                    showAddForm = false
+                                                }
+                                            },
+                                            enabled = connName.isNotBlank() && connBaseUrl.isNotBlank(),
+                                            colors = ButtonDefaults.buttonColors(containerColor = VerifiedMint, contentColor = Color.Black),
+                                            modifier = Modifier.fillMaxWidth().testTag("save_connector_btn")
+                                        ) {
+                                            Icon(Icons.Default.VpnKey, null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Save Encrypted Connector", fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (savedIntegrations.isEmpty()) {
+                                Text(
+                                    text = "No API connectors saved yet. Add GitHub, Telegram, Slack, Discord, Notion, GraphQL, or any custom REST endpoint above.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                savedIntegrations.forEach { conn ->
+                                    val isTesting = testingConnectorId == conn.id
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = glass.glassTop,
+                                        border = BorderStroke(1.dp, glass.dockBorder),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(conn.name, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                                    Text(
+                                                        text = conn.baseUrl,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontFamily = FontFamily.Monospace,
+                                                        color = ElectricCyan,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                IconButton(
+                                                    onClick = { onDeleteConnector(conn.id) },
+                                                    modifier = Modifier.size(34.dp)
+                                                ) {
+                                                    Icon(Icons.Default.Delete, contentDescription = "Delete connector", tint = BiolumCoral, modifier = Modifier.size(18.dp))
+                                                }
+                                            }
+                                            Text(
+                                                text = "${conn.authType.label}${if (conn.maskedSecretTail.isNotBlank()) " • Keystore ${conn.maskedSecretTail}" else ""} • ${conn.lastTestStatus}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (conn.lastTestStatus.startsWith("OK")) VerifiedMint else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2
+                                            )
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                OutlinedButton(
+                                                    onClick = { onTestConnector(conn.id) },
+                                                    enabled = !isTesting,
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                                ) {
+                                                    if (isTesting) {
+                                                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                                    } else {
+                                                        Icon(Icons.Default.Bolt, null, modifier = Modifier.size(14.dp))
+                                                    }
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text(if (isTesting) "Testing..." else "Test Live", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                                Button(
+                                                    onClick = {
+                                                        onSpawnHttpNode(
+                                                            conn.name,
+                                                            "${conn.preset.defaultMethod} ${conn.preset.testPath.ifBlank { conn.baseUrl.take(36) }}",
+                                                            mapOf(
+                                                                "connectorId" to conn.id,
+                                                                "method" to conn.preset.defaultMethod,
+                                                                "url" to conn.preset.testPath,
+                                                                "body" to conn.preset.sampleBody
+                                                            )
+                                                        )
+                                                        onDismiss()
+                                                    },
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                                    colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = Color.Black)
+                                                ) {
+                                                    Icon(Icons.Default.Add, null, modifier = Modifier.size(14.dp))
+                                                    Spacer(modifier = Modifier.width(3.dp))
+                                                    Text("+ Graph Node", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    1 -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf("GET", "POST", "PUT", "PATCH", "DELETE", "GRAPHQL").forEach { m ->
+                                    FilterChip(
+                                        selected = consoleMethod == m,
+                                        onClick = { consoleMethod = m },
+                                        label = { Text(m, style = MaterialTheme.typography.labelSmall) }
+                                    )
+                                }
+                            }
+                            if (savedIntegrations.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    FilterChip(
+                                        selected = consoleConnectorId.isBlank(),
+                                        onClick = { consoleConnectorId = "" },
+                                        label = { Text("Direct URL", style = MaterialTheme.typography.labelSmall) }
+                                    )
+                                    savedIntegrations.forEach { conn ->
+                                        FilterChip(
+                                            selected = consoleConnectorId == conn.id,
+                                            onClick = {
+                                                consoleConnectorId = conn.id
+                                                consoleUrl = conn.preset.testPath
+                                                consoleMethod = conn.preset.defaultMethod
+                                                if (conn.preset.sampleBody.isNotBlank()) consoleBody = conn.preset.sampleBody
+                                            },
+                                            label = { Text(conn.name, style = MaterialTheme.typography.labelSmall) }
+                                        )
+                                    }
+                                }
+                            }
+                            OutlinedTextField(
+                                value = consoleUrl,
+                                onValueChange = { consoleUrl = it },
+                                label = { Text(if (consoleConnectorId.isNotBlank()) "Relative Path or Full URL" else "HTTPS Endpoint URL *") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("api_console_url_input")
+                            )
+                            OutlinedTextField(
+                                value = consoleHeaders,
+                                onValueChange = { consoleHeaders = it },
+                                label = { Text("Headers (Key: Value per line)") },
+                                minLines = 2,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = consoleQuery,
+                                onValueChange = { consoleQuery = it },
+                                label = { Text("Query Params (key=value)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (consoleMethod != "GET") {
+                                OutlinedTextField(
+                                    value = consoleBody,
+                                    onValueChange = { consoleBody = it },
+                                    label = { Text(if (consoleMethod == "GRAPHQL") "GraphQL Query" else "Request Body (JSON/Text)") },
+                                    minLines = 2,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            if (consoleMethod == "GRAPHQL") {
+                                OutlinedTextField(
+                                    value = consoleGqlVars,
+                                    onValueChange = { consoleGqlVars = it },
+                                    label = { Text("GraphQL Variables JSON (optional)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            OutlinedTextField(
+                                value = consoleJsonPath,
+                                onValueChange = { consoleJsonPath = it },
+                                label = { Text("JSON Dot-Path Extractor (optional, e.g. data.0.name)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = {
+                                        val selectedConn = savedIntegrations.firstOrNull { it.id == consoleConnectorId }
+                                        consoleRunning = true
+                                        scope.launch {
+                                            consoleResponse = onExecuteConsoleRequest(
+                                                UniversalApiRequest(
+                                                    url = consoleUrl.trim(),
+                                                    method = consoleMethod,
+                                                    headers = IntegrationConnectorEngine.parseHeadersBlock(consoleHeaders),
+                                                    queryParams = IntegrationConnectorEngine.parseQueryParamsBlock(consoleQuery),
+                                                    body = consoleBody,
+                                                    graphqlVariables = consoleGqlVars,
+                                                    connector = selectedConn,
+                                                    isLocalOnlyProject = isLocalOnly,
+                                                    responseJsonPath = consoleJsonPath.trim()
+                                                )
+                                            )
+                                            consoleRunning = false
+                                        }
+                                    },
+                                    enabled = !consoleRunning && (consoleUrl.isNotBlank() || consoleConnectorId.isNotBlank()),
+                                    colors = ButtonDefaults.buttonColors(containerColor = VerifiedMint, contentColor = Color.Black),
+                                    modifier = Modifier.weight(1f).testTag("send_console_request_btn")
+                                ) {
+                                    if (consoleRunning) {
+                                        CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.Black)
+                                    } else {
+                                        Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(16.dp))
+                                    }
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(if (consoleRunning) "Sending..." else "Send Request", fontWeight = FontWeight.Bold)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        onSpawnHttpNode(
+                                            "$consoleMethod API",
+                                            consoleUrl.ifBlank { "Connector Call" }.take(38),
+                                            mapOf(
+                                                "connectorId" to consoleConnectorId,
+                                                "method" to consoleMethod,
+                                                "url" to consoleUrl.trim(),
+                                                "headers" to consoleHeaders.trim(),
+                                                "queryParams" to consoleQuery.trim(),
+                                                "body" to consoleBody,
+                                                "graphqlVariables" to consoleGqlVars.trim(),
+                                                "responseJsonPath" to consoleJsonPath.trim()
+                                            )
+                                        )
+                                        onDismiss()
+                                    },
+                                    modifier = Modifier.testTag("save_console_as_node_btn")
+                                ) {
+                                    Icon(Icons.Default.Add, null, modifier = Modifier.size(15.dp))
+                                    Text("Node", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+
+                            consoleResponse?.let { resp ->
+                                val tint = if (resp.success) VerifiedMint else BiolumCoral
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = tint.copy(alpha = 0.10f),
+                                    border = BorderStroke(1.dp, tint.copy(alpha = 0.5f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(
+                                            text = if (resp.success) "HTTP ${resp.httpCode} OK • ${resp.latencyMs}ms • ${resp.locationLabel}"
+                                            else "${resp.locationLabel} • ${resp.errorMessage ?: "Failed"}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = tint,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        if (!resp.extractedValue.isNullOrBlank()) {
+                                            Text(
+                                                text = "Extracted (${consoleJsonPath}): ${resp.extractedValue}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = ElectricCyan,
+                                                fontFamily = FontFamily.Monospace
+                                            )
+                                        }
+                                        if (resp.responseBody.isNotBlank()) {
+                                            Text(
+                                                text = resp.responseBody.take(1200),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontFamily = FontFamily.Monospace,
+                                                maxLines = 10,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    2 -> {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = { openApiFileLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                                    modifier = Modifier.weight(1f).testTag("pick_openapi_file_btn")
+                                ) {
+                                    Icon(Icons.Default.FileOpen, null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Pick JSON File", style = MaterialTheme.typography.labelSmall)
+                                }
+                                Button(
+                                    onClick = {
+                                        IntegrationConnectorEngine.parseOpenApiSpecJson(openApiRawJson).onSuccess { spec ->
+                                            parsedSpec = spec
+                                            openApiError = null
+                                        }.onFailure { err ->
+                                            openApiError = err.message ?: "Parse failed"
+                                        }
+                                    },
+                                    enabled = openApiRawJson.isNotBlank(),
+                                    modifier = Modifier.weight(1f).testTag("parse_openapi_json_btn")
+                                ) {
+                                    Text("Parse Pasted JSON", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                }
+                            }
+
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = openApiUrl,
+                                    onValueChange = { openApiUrl = it },
+                                    label = { Text("HTTPS OpenAPI JSON URL") },
+                                    placeholder = { Text("https://petstore3.swagger.io/api/v3/openapi.json") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        if (openApiUrl.isNotBlank()) {
+                                            openApiLoading = true
+                                            openApiError = null
+                                            scope.launch {
+                                                onFetchOpenApiUrl(openApiUrl.trim()).onSuccess { spec ->
+                                                    parsedSpec = spec
+                                                    openApiError = null
+                                                }.onFailure { err ->
+                                                    openApiError = err.message ?: "Fetch failed"
+                                                }
+                                                openApiLoading = false
+                                            }
+                                        }
+                                    },
+                                    enabled = !openApiLoading && openApiUrl.isNotBlank(),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp)
+                                ) {
+                                    if (openApiLoading) {
+                                        CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Icon(Icons.Default.CloudDownload, contentDescription = "Fetch OpenAPI spec", modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+
+                            if (parsedSpec == null) {
+                                OutlinedTextField(
+                                    value = openApiRawJson,
+                                    onValueChange = { openApiRawJson = it },
+                                    label = { Text("Paste OpenAPI 3.x / Swagger 2.0 JSON") },
+                                    placeholder = { Text("""{"openapi":"3.0.3","info":{"title":"My API"},"servers":[{"url":"https://api.example.com"}],"paths":{"/items":{"get":{"summary":"List items"}}}}""") },
+                                    minLines = 3,
+                                    maxLines = 6,
+                                    modifier = Modifier.fillMaxWidth().testTag("openapi_json_input")
+                                )
+                            }
+
+                            openApiError?.let { err ->
+                                Text(err, style = MaterialTheme.typography.labelSmall, color = BiolumCoral)
+                            }
+
+                            parsedSpec?.let { spec ->
+                                HorizontalDivider()
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${spec.title} v${spec.version} (${spec.endpoints.size} endpoints)",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = VerifiedMint,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        if (spec.baseUrl.isNotBlank()) {
+                                            Text(spec.baseUrl, style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
+                                        }
+                                    }
+                                    TextButton(onClick = { parsedSpec = null }) { Text("Reset") }
+                                }
+                                if (savedIntegrations.isNotEmpty()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        FilterChip(
+                                            selected = openApiConnectorId.isBlank(),
+                                            onClick = { openApiConnectorId = "" },
+                                            label = { Text("No Auth", style = MaterialTheme.typography.labelSmall) }
+                                        )
+                                        savedIntegrations.forEach { c ->
+                                            FilterChip(
+                                                selected = openApiConnectorId == c.id,
+                                                onClick = { openApiConnectorId = c.id },
+                                                label = { Text("Auth: ${c.name}", style = MaterialTheme.typography.labelSmall) }
+                                            )
+                                        }
+                                    }
+                                }
+                                OutlinedTextField(
+                                    value = openApiSearch,
+                                    onValueChange = { openApiSearch = it },
+                                    label = { Text("Filter endpoints...") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                val filtered = remember(spec, openApiSearch) {
+                                    if (openApiSearch.isBlank()) spec.endpoints
+                                    else spec.endpoints.filter {
+                                        it.path.contains(openApiSearch, ignoreCase = true) ||
+                                            it.summary.contains(openApiSearch, ignoreCase = true) ||
+                                            it.method.contains(openApiSearch, ignoreCase = true)
+                                    }
+                                }
+                                LazyColumn(
+                                    modifier = Modifier.heightIn(max = 220.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    items(filtered.take(60), key = { "${it.method}_${it.path}" }) { ep ->
+                                        OpenApiEndpointRow(
+                                            endpoint = ep,
+                                            onAddNode = {
+                                                onSpawnHttpNode(
+                                                    ep.operationId.take(28),
+                                                    "${ep.method} ${ep.path}",
+                                                    mapOf(
+                                                        "connectorId" to openApiConnectorId,
+                                                        "method" to ep.method,
+                                                        "url" to ep.fullUrl,
+                                                        "body" to if (ep.hasRequestBody) """{"input": "{{input}}"}""" else ""
+                                                    )
+                                                )
+                                                onDismiss()
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+    )
+}
+
+@Composable
+private fun OpenApiEndpointRow(
+    endpoint: OpenApiEndpointAction,
+    onAddNode: () -> Unit
+) {
+    val glass = LocalRitavGlass.current
+    val methodColor = when (endpoint.method) {
+        "GET" -> VerifiedMint
+        "POST" -> ElectricCyan
+        "PUT", "PATCH" -> SolarAmber
+        "DELETE" -> BiolumCoral
+        else -> ElectricCyan
+    }
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = glass.glassTop,
+        border = BorderStroke(1.dp, methodColor.copy(alpha = 0.42f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = endpoint.method,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = methodColor,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Text(
+                        text = endpoint.path,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (endpoint.summary.isNotBlank()) {
+                    Text(
+                        text = endpoint.summary,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(6.dp))
+            Button(
+                onClick = onAddNode,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = methodColor, contentColor = Color.Black)
+            ) {
+                Text("+ Node", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}

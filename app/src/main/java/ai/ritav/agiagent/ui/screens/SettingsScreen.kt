@@ -23,12 +23,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.MotionPhotosOff
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PhoneAndroid
@@ -66,10 +69,13 @@ import ai.ritav.agiagent.sensors.LocalDeviceMotionState
 import ai.ritav.agiagent.ui.components.LiveStatusBeacon
 import ai.ritav.agiagent.ui.components.ProMaxSectionHeader
 import ai.ritav.agiagent.ui.components.SpatialGlassCard
+import ai.ritav.agiagent.ui.ecosystem.EcosystemMarketplaceDialog
+import ai.ritav.agiagent.ui.models.ModelRegistryAndBudgetsDialog
 import ai.ritav.agiagent.ui.settings.AddByokKeyProDialog
 import ai.ritav.agiagent.ui.settings.ApiKeysManagerScreen
 import ai.ritav.agiagent.ui.settings.ByokGatewayProSection
 import ai.ritav.agiagent.ui.settings.EncryptedWorkspaceBackupDialog
+import ai.ritav.agiagent.ui.team.TeamAndSelfHostedStudioDialog
 import ai.ritav.agiagent.ui.theme.LocalRitavGlass
 import ai.ritav.agiagent.viewmodel.RitavUiState
 import ai.ritav.agiagent.viewmodel.RitavViewModel
@@ -93,6 +99,9 @@ fun SettingsScreen(
     var showBackupDialog by remember { mutableStateOf(false) }
     var showAvatarStudio by remember { mutableStateOf(false) }
     var showDedicatedApiKeysScreen by remember { mutableStateOf(false) }
+    var showModelRegistryDialog by remember { mutableStateOf(false) }
+    var showTeamSelfHostedDialog by remember { mutableStateOf(false) }
+    var showMarketplaceDialog by remember { mutableStateOf(false) }
 
     var hasOsNotificationPerm by remember {
         mutableStateOf(RitavNotificationManager.hasSystemNotificationPermission(context))
@@ -490,7 +499,116 @@ fun SettingsScreen(
             }
         }
 
-        // 6. BYOK Multi-Provider Gateway Pro + Dedicated API Keys & Role Routing Studio
+        // 6. Phase 4: AI Model Registry, Local Ollama / LM Studio Server & Budgets / Data Minimization
+        item {
+            val pol = uiState.workspace.aiBudgetPolicy
+            SpatialGlassCard(
+                accentColor = glass.neonAmber,
+                onClick = { showModelRegistryDialog = true },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_model_registry_card")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Default.Memory, null, tint = glass.neonAmber, modifier = Modifier.size(26.dp))
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Text(
+                                text = "AI Model Registry, Ollama & Budgets",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Local Ollama/LM Studio discovery • ${pol.tokensUsedToday}/${pol.dailyTokenLimit} tokens • PII Redaction ${if (pol.dataMinimizationEnabled) "ON" else "OFF"}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = glass.neonCyan
+                            )
+                        }
+                    }
+                    Text("Open", style = MaterialTheme.typography.labelLarge, color = glass.neonAmber)
+                }
+            }
+        }
+
+        // 6.5. Phase 8: Team Workspaces, RBAC & User-Owned Self-Hosted Server Control Plane
+        item {
+            SpatialGlassCard(
+                accentColor = glass.neonCyan,
+                onClick = { showTeamSelfHostedDialog = true },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_team_self_hosted_card")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Default.AdminPanelSettings, null, tint = glass.neonCyan, modifier = Modifier.size(26.dp))
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Text(
+                                text = "Team RBAC & Self-Hosted Servers",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "${uiState.workspace.teamMembers.size.coerceAtLeast(1)} member(s) • ${uiState.workspace.selfHostedServers.size} server(s) • ${uiState.activeProjectScopedSecrets.size} scoped secret(s)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = glass.neonCyan
+                            )
+                        }
+                    }
+                    Text("Open", style = MaterialTheme.typography.labelLarge, color = glass.neonCyan)
+                }
+            }
+        }
+
+        // 6.8. Phase 9: Marketplace, Signed Plugins, Templates, A2A/MCP & Analytics
+        item {
+            SpatialGlassCard(
+                accentColor = glass.neonAmber,
+                onClick = { showMarketplaceDialog = true },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_marketplace_card")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Default.Extension, null, tint = glass.neonAmber, modifier = Modifier.size(26.dp))
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Text(
+                                text = "Marketplace, Plugins, A2A & Analytics",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "${uiState.workspace.installedPlugins.size} plugin(s) • ${uiState.workspace.protocolEndpoints.size} A2A/MCP peer(s) • ${uiState.activeProjectEvaluationBenchmarks.firstOrNull()?.gradeLabel?.let { "Grade $it" } ?: "Eval Ready"}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = glass.neonAmber
+                            )
+                        }
+                    }
+                    Text("Open", style = MaterialTheme.typography.labelLarge, color = glass.neonAmber)
+                }
+            }
+        }
+
+        // 7. BYOK Multi-Provider Gateway Pro + Dedicated API Keys & Role Routing Studio
         item {
             ByokGatewayProSection(
                 apiKeys = uiState.workspace.apiKeys,
@@ -576,6 +694,94 @@ fun SettingsScreen(
                 viewModel.addByokKey(provider, label, secret, model, url, cap, localSrv, roles, verified)
                 showAddKeyDialog = false
             }
+        )
+    }
+
+    if (showModelRegistryDialog) {
+        val activeProject = uiState.workspace.projects.firstOrNull { it.id == uiState.workspace.activeProjectId }
+        val activeAgents = uiState.workspace.agents.filter { it.projectId == uiState.workspace.activeProjectId }
+        ModelRegistryAndBudgetsDialog(
+            projectName = activeProject?.name ?: "Ritav Workspace",
+            activeAgents = activeAgents,
+            modelRegistry = uiState.workspace.modelRegistry,
+            budgetPolicy = uiState.workspace.aiBudgetPolicy,
+            onDiscoverLocalModels = { backend, url ->
+                viewModel.discoverAndRegisterLocalModels(backend, url)
+            },
+            onAssignModelToAgent = { agentId, entry ->
+                viewModel.assignRegistryModelToAgent(agentId, entry)
+            },
+            onUpdateBudgetPolicy = { policy ->
+                viewModel.updateAiBudgetPolicy(policy)
+            },
+            onResetBudgetUsage = {
+                viewModel.resetDailyAiBudgetUsage()
+            },
+            onRunToolSandbox = { toolName, args ->
+                viewModel.runToolCallSandbox(toolName, args)
+            },
+            onDismiss = { showModelRegistryDialog = false }
+        )
+    }
+
+    if (showTeamSelfHostedDialog) {
+        val activeProj = uiState.activeProject
+        TeamAndSelfHostedStudioDialog(
+            projectId = activeProj?.id ?: uiState.workspace.activeProjectId,
+            projectName = activeProj?.name ?: "Ritav Workspace",
+            members = uiState.workspace.teamMembers,
+            servers = uiState.workspace.selfHostedServers,
+            scopedSecrets = uiState.activeProjectScopedSecrets,
+            auditRecords = uiState.activeProjectTeamAudits,
+            onInviteMember = { name, email, role, ttl, projOnly, srvIds ->
+                viewModel.inviteTeamMember(name, email, role, ttl, projOnly, srvIds)
+            },
+            onSetMemberRevoked = { id, rev -> viewModel.setTeamMemberRevoked(id, rev) },
+            onRegisterServer = { name, url, pool, maxJ, tok, ownerId ->
+                viewModel.registerSelfHostedServer(name, url, pool, maxJ, tok, ownerId)
+            },
+            onToggleServerOwnerCapability = { srvId, cap, actorId ->
+                viewModel.toggleServerOwnerCapability(srvId, cap, actorId)
+            },
+            onProbeServer = { srvId -> viewModel.probeSelfHostedServerLive(srvId) },
+            onSetServerStatus = { srvId, st -> viewModel.setSelfHostedServerStatus(srvId, st) },
+            onDispatchTestPoolJob = { actorId, cap, pool ->
+                viewModel.dispatchTeamWorkerJob(actorId, cap, pool)
+            },
+            onAddScopedSecret = { name, raw, roles, actorId ->
+                viewModel.addScopedTeamSecret(name, raw, roles, actorId)
+            },
+            onVerifySecretAccess = { secId, actorId ->
+                viewModel.verifyScopedSecretAccess(secId, actorId)
+            },
+            onRevokeSecret = { secId, actorId ->
+                viewModel.revokeScopedTeamSecret(secId, actorId)
+            },
+            onDismiss = { showTeamSelfHostedDialog = false }
+        )
+    }
+
+    if (showMarketplaceDialog) {
+        val activeProj = uiState.activeProject
+        EcosystemMarketplaceDialog(
+            projectId = activeProj?.id ?: uiState.workspace.activeProjectId,
+            projectName = activeProj?.name ?: "Ritav Workspace",
+            activeAgents = uiState.activeProjectAgents,
+            installedPlugins = uiState.workspace.installedPlugins,
+            protocolEndpoints = uiState.workspace.protocolEndpoints,
+            evaluationBenchmarks = uiState.activeProjectEvaluationBenchmarks,
+            onInstallOrUpgradePlugin = { plg, perms, upg ->
+                viewModel.installOrUpgradeMarketplacePlugin(plg, perms, upg)
+            },
+            onRollbackPlugin = { id -> viewModel.rollbackMarketplacePlugin(id) },
+            onUninstallPlugin = { id -> viewModel.uninstallMarketplacePlugin(id) },
+            onSpawnPluginNode = { id -> viewModel.spawnPluginCustomNode(id) },
+            onInstallTemplate = { tplId -> viewModel.installWorkflowTemplate(tplId) },
+            onRegisterAndProbeEndpoint = { name, proto, url ->
+                viewModel.registerAndProbeProtocolEndpoint(name, proto, url)
+            },
+            onRunEvaluationBenchmark = { viewModel.runWorkspaceEvaluationBenchmark() },
+            onDismiss = { showMarketplaceDialog = false }
         )
     }
 

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -53,8 +54,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.material3.Switch
 import ai.ritav.agiagent.domain.AgentNode
 import ai.ritav.agiagent.domain.NodeCategory
+import ai.ritav.agiagent.domain.SavedIntegrationConnector
+import ai.ritav.agiagent.domain.WorkflowCheckpoint
 import ai.ritav.agiagent.domain.WorkflowExecutionRun
 import ai.ritav.agiagent.domain.WorkflowRunStatus
 import ai.ritav.agiagent.domain.WorkflowStepRecord
@@ -152,14 +156,17 @@ fun WorkflowRunTriggerDialog(
 @Composable
 fun WorkflowExecutionInspectorDialog(
     runs: List<WorkflowExecutionRun>,
+    checkpoints: List<WorkflowCheckpoint>,
     isRunning: Boolean,
     onStopRun: () -> Unit,
+    onResumeCheckpoint: (WorkflowCheckpoint) -> Unit,
     onStartNewRun: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val glass = LocalRitavGlass.current
     var selectedRunId by remember(runs) { mutableStateOf(runs.firstOrNull()?.id) }
     val selectedRun = runs.firstOrNull { it.id == selectedRunId } ?: runs.firstOrNull()
+    val matchingCheckpoint = checkpoints.firstOrNull { it.runId == selectedRun?.id } ?: checkpoints.firstOrNull()
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -262,6 +269,47 @@ fun WorkflowExecutionInspectorDialog(
                             color = ElectricCyan,
                             fontWeight = FontWeight.Bold
                         )
+                        if (matchingCheckpoint != null && matchingCheckpoint.nextNodeIds.isNotEmpty() && !isRunning) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = SolarAmber.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, SolarAmber.copy(alpha = 0.55f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Durable Checkpoint Ready",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = SolarAmber,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "${matchingCheckpoint.reason} • ${matchingCheckpoint.nextNodeIds.size} queued node(s)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Button(
+                                        onClick = {
+                                            onResumeCheckpoint(matchingCheckpoint)
+                                            onDismiss()
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = SolarAmber, contentColor = Color.Black),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.testTag("resume_checkpoint_btn")
+                                    ) {
+                                        Text("Resume", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
                         LazyColumn(
                             modifier = Modifier.weight(1f, fill = false),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -336,7 +384,7 @@ private fun WorkflowStepTraceCard(step: WorkflowStepRecord) {
                     )
                 }
                 Text(
-                    text = "${step.durationMs}ms",
+                    text = if (step.attempts > 1) "${step.attempts}x • ${step.durationMs}ms" else "${step.durationMs}ms",
                     style = MaterialTheme.typography.labelSmall,
                     color = tint,
                     fontFamily = FontFamily.Monospace
@@ -405,12 +453,18 @@ private fun runStatusColor(status: WorkflowRunStatus): Color = when (status) {
 @Composable
 fun NodeConfigEditorDialog(
     node: AgentNode,
+    savedIntegrations: List<SavedIntegrationConnector> = emptyList(),
     onSaveConfig: (Map<String, String>) -> Unit,
     onDismiss: () -> Unit
 ) {
     var url by remember(node.id) { mutableStateOf(node.nodeConfig["url"].orEmpty()) }
     var method by remember(node.id) { mutableStateOf(node.nodeConfig["method"].orEmpty().ifBlank { "GET" }) }
     var body by remember(node.id) { mutableStateOf(node.nodeConfig["body"].orEmpty()) }
+    var connectorId by remember(node.id) { mutableStateOf(node.nodeConfig["connectorId"].orEmpty()) }
+    var headersBlock by remember(node.id) { mutableStateOf(node.nodeConfig["headers"].orEmpty()) }
+    var queryParamsBlock by remember(node.id) { mutableStateOf(node.nodeConfig["queryParams"].orEmpty()) }
+    var graphqlVars by remember(node.id) { mutableStateOf(node.nodeConfig["graphqlVariables"].orEmpty()) }
+    var responseJsonPath by remember(node.id) { mutableStateOf(node.nodeConfig["responseJsonPath"].orEmpty()) }
 
     var template by remember(node.id) { mutableStateOf(node.nodeConfig["template"].orEmpty()) }
     var jsonField by remember(node.id) { mutableStateOf(node.nodeConfig["jsonField"].orEmpty()) }
@@ -419,9 +473,27 @@ fun NodeConfigEditorDialog(
     var condOperator by remember(node.id) { mutableStateOf(node.nodeConfig["operator"].orEmpty().ifBlank { "contains" }) }
     var condValue by remember(node.id) { mutableStateOf(node.nodeConfig["value"].orEmpty()) }
 
+    var switchRoutes by remember(node.id) { mutableStateOf(node.nodeConfig["routes"].orEmpty().ifBlank { "urgent=Alert;code=Dev;default=General" }) }
+    var loopDelimiter by remember(node.id) { mutableStateOf(node.nodeConfig["delimiter"].orEmpty().ifBlank { "newline" }) }
+    var loopMaxIter by remember(node.id) { mutableStateOf(node.nodeConfig["maxIterations"].orEmpty().ifBlank { "20" }) }
+    var loopItemTemplate by remember(node.id) { mutableStateOf(node.nodeConfig["itemTemplate"].orEmpty().ifBlank { "{{index}}. {{item}}" }) }
+
+    var mergeSep by remember(node.id) { mutableStateOf(node.nodeConfig["separator"].orEmpty().ifBlank { "\n---\n" }) }
+    var mergeDedup by remember(node.id) { mutableStateOf(node.nodeConfig["deduplicate"] != "false") }
+
+    var delaySeconds by remember(node.id) { mutableStateOf(node.nodeConfig["delaySeconds"].orEmpty().ifBlank { "3" }) }
+    var notifyTitle by remember(node.id) { mutableStateOf(node.nodeConfig["title"].orEmpty().ifBlank { node.name }) }
+    var notifyBody by remember(node.id) { mutableStateOf(node.nodeConfig["bodyTemplate"].orEmpty().ifBlank { "{{input}}" }) }
+    var errorFallback by remember(node.id) { mutableStateOf(node.nodeConfig["fallbackOutput"].orEmpty()) }
+    var subTargetProject by remember(node.id) { mutableStateOf(node.nodeConfig["targetProjectId"].orEmpty()) }
+
+    var scheduleMinutes by remember(node.id) { mutableStateOf(node.nodeConfig["intervalMinutes"].orEmpty().ifBlank { "60" }) }
+    var scheduleEnabled by remember(node.id) { mutableStateOf(node.nodeConfig["enabled"] == "true") }
+
     var ragQuery by remember(node.id) { mutableStateOf(node.nodeConfig["query"].orEmpty()) }
     var target by remember(node.id) { mutableStateOf(node.nodeConfig["target"].orEmpty().ifBlank { node.role }) }
     var payload by remember(node.id) { mutableStateOf(node.nodeConfig["payload"].orEmpty()) }
+    var retryMax by remember(node.id) { mutableStateOf(node.nodeConfig["retryMaxAttempts"].orEmpty().ifBlank { "0" }) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -439,16 +511,70 @@ fun NodeConfigEditorDialog(
                 )
                 when (node.category) {
                     NodeCategory.HTTP_REQUEST -> {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("GET", "POST", "PUT").forEach { m ->
-                                FilterChip(selected = method == m, onClick = { method = m }, label = { Text(m) })
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf("GET", "POST", "PUT", "PATCH", "DELETE", "GRAPHQL").forEach { m ->
+                                FilterChip(
+                                    selected = method == m,
+                                    onClick = { method = m },
+                                    label = { Text(m, style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                        }
+                        if (savedIntegrations.isNotEmpty()) {
+                            Text(
+                                text = "Bind Saved Connector (Keystore Auth)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                FilterChip(
+                                    selected = connectorId.isBlank(),
+                                    onClick = { connectorId = "" },
+                                    label = { Text("None", style = MaterialTheme.typography.labelSmall) }
+                                )
+                                savedIntegrations.forEach { conn ->
+                                    FilterChip(
+                                        selected = connectorId == conn.id,
+                                        onClick = {
+                                            connectorId = conn.id
+                                            if (url.isBlank()) url = conn.preset.testPath
+                                        },
+                                        label = { Text(conn.name, style = MaterialTheme.typography.labelSmall) }
+                                    )
+                                }
                             }
                         }
                         OutlinedTextField(
                             value = url,
                             onValueChange = { url = it },
-                            label = { Text("HTTPS Endpoint URL *") },
-                            placeholder = { Text("https://api.github.com/zen") },
+                            label = { Text(if (connectorId.isNotBlank()) "Relative Path or Full HTTPS URL" else "HTTPS Endpoint URL *") },
+                            placeholder = { Text(if (connectorId.isNotBlank()) "/repos/owner/repo" else "https://api.github.com/zen") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = headersBlock,
+                            onValueChange = { headersBlock = it },
+                            label = { Text("Custom Headers (Key: Value per line)") },
+                            placeholder = { Text("Accept: application/json") },
+                            minLines = 2,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = queryParamsBlock,
+                            onValueChange = { queryParamsBlock = it },
+                            label = { Text("Query Params (key=value per line)") },
+                            placeholder = { Text("per_page=10") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -456,12 +582,32 @@ fun NodeConfigEditorDialog(
                             OutlinedTextField(
                                 value = body,
                                 onValueChange = { body = it },
-                                label = { Text("JSON Body (use {{input}})") },
-                                placeholder = { Text("{\"prompt\": \"{{input}}\"}") },
+                                label = { Text(if (method == "GRAPHQL") "GraphQL Query (use {{input}})" else "JSON / Request Body (use {{input}})") },
+                                placeholder = {
+                                    Text(if (method == "GRAPHQL") "query { viewer { login } }" else "{\"prompt\": \"{{input}}\"}")
+                                },
                                 minLines = 2,
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
+                        if (method == "GRAPHQL") {
+                            OutlinedTextField(
+                                value = graphqlVars,
+                                onValueChange = { graphqlVars = it },
+                                label = { Text("GraphQL Variables JSON (optional)") },
+                                placeholder = { Text("{\"limit\": 5}") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        OutlinedTextField(
+                            value = responseJsonPath,
+                            onValueChange = { responseJsonPath = it },
+                            label = { Text("Extract JSON Dot-Path (optional)") },
+                            placeholder = { Text("e.g. data.items.0.title") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
 
                     NodeCategory.DATA_TRANSFORM -> {
@@ -513,6 +659,143 @@ fun NodeConfigEditorDialog(
                         )
                     }
 
+                    NodeCategory.SWITCH_ROUTER -> {
+                        OutlinedTextField(
+                            value = switchRoutes,
+                            onValueChange = { switchRoutes = it },
+                            label = { Text("Switch Rules (keyword=WireLabel;...)") },
+                            placeholder = { Text("urgent=Alert;code=Dev;default=General") },
+                            minLines = 2,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            text = "Matches incoming text against each keyword and routes ONLY along outgoing wires whose label matches the chosen route tag.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    NodeCategory.LOOP_ITERATOR -> {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("newline", "comma", "json_array").forEach { d ->
+                                FilterChip(selected = loopDelimiter == d, onClick = { loopDelimiter = d }, label = { Text(d) })
+                            }
+                        }
+                        OutlinedTextField(
+                            value = loopMaxIter,
+                            onValueChange = { loopMaxIter = it.filter(Char::isDigit) },
+                            label = { Text("Max Items (1-50)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = loopItemTemplate,
+                            onValueChange = { loopItemTemplate = it },
+                            label = { Text("Item Template ({{index}}, {{item}})") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    NodeCategory.MERGE_JOIN -> {
+                        OutlinedTextField(
+                            value = mergeSep,
+                            onValueChange = { mergeSep = it },
+                            label = { Text("Join Separator") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Deduplicate identical branch outputs", style = MaterialTheme.typography.bodySmall)
+                            Switch(checked = mergeDedup, onCheckedChange = { mergeDedup = it })
+                        }
+                    }
+
+                    NodeCategory.DELAY_TIMER -> {
+                        OutlinedTextField(
+                            value = delaySeconds,
+                            onValueChange = { delaySeconds = it.filter(Char::isDigit) },
+                            label = { Text("Wait Seconds (1-60s, cancellable)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    NodeCategory.NOTIFICATION -> {
+                        OutlinedTextField(
+                            value = notifyTitle,
+                            onValueChange = { notifyTitle = it },
+                            label = { Text("Android Notification Title") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = notifyBody,
+                            onValueChange = { notifyBody = it },
+                            label = { Text("Body Template (use {{input}})") },
+                            minLines = 2,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    NodeCategory.ERROR_HANDLER -> {
+                        OutlinedTextField(
+                            value = errorFallback,
+                            onValueChange = { errorFallback = it },
+                            label = { Text("Fallback Recovery Template ({{input}})") },
+                            minLines = 2,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            text = "Wire any node to this Error Handler to catch failures cleanly instead of halting the workflow.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    NodeCategory.SUB_WORKFLOW -> {
+                        OutlinedTextField(
+                            value = subTargetProject,
+                            onValueChange = { subTargetProject = it },
+                            label = { Text("Target Project Name or ID") },
+                            placeholder = { Text("e.g. Ritav Launchpad") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    NodeCategory.SCHEDULE_TRIGGER -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Enable WorkManager Schedule", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                Text("Survives app restarts (min 15 min per Android OS)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Switch(checked = scheduleEnabled, onCheckedChange = { scheduleEnabled = it })
+                        }
+                        OutlinedTextField(
+                            value = scheduleMinutes,
+                            onValueChange = { scheduleMinutes = it.filter(Char::isDigit) },
+                            label = { Text("Interval Minutes (min 15)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = payload,
+                            onValueChange = { payload = it },
+                            label = { Text("Scheduled Trigger Payload") },
+                            minLines = 2,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
                     NodeCategory.KNOWLEDGE_RAG -> {
                         OutlinedTextField(
                             value = ragQuery,
@@ -524,7 +807,7 @@ fun NodeConfigEditorDialog(
                         )
                     }
 
-                    NodeCategory.INPUT, NodeCategory.SCHEDULE_TRIGGER -> {
+                    NodeCategory.INPUT -> {
                         OutlinedTextField(
                             value = payload,
                             onValueChange = { payload = it },
@@ -546,18 +829,56 @@ fun NodeConfigEditorDialog(
                         )
                     }
                 }
+
+                HorizontalDivider()
+                Text("Retry Policy (Exponential Backoff)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("0", "1", "2", "3").forEach { r ->
+                        FilterChip(
+                            selected = retryMax == r,
+                            onClick = { retryMax = r },
+                            label = { Text(if (r == "0") "No Retry" else "${r}x Retry", style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
             Button(onClick = {
-                val updated = when (node.category) {
-                    NodeCategory.HTTP_REQUEST -> mapOf("url" to url.trim(), "method" to method, "body" to body)
+                val base = when (node.category) {
+                    NodeCategory.HTTP_REQUEST -> mapOf(
+                        "url" to url.trim(),
+                        "method" to method,
+                        "body" to body,
+                        "connectorId" to connectorId,
+                        "headers" to headersBlock.trim(),
+                        "queryParams" to queryParamsBlock.trim(),
+                        "graphqlVariables" to graphqlVars.trim(),
+                        "responseJsonPath" to responseJsonPath.trim()
+                    )
                     NodeCategory.DATA_TRANSFORM -> mapOf("template" to template, "jsonField" to jsonField.trim(), "mode" to transformMode)
                     NodeCategory.CONDITION_IF -> mapOf("operator" to condOperator, "value" to condValue)
+                    NodeCategory.SWITCH_ROUTER -> mapOf("routes" to switchRoutes)
+                    NodeCategory.LOOP_ITERATOR -> mapOf(
+                        "delimiter" to loopDelimiter,
+                        "maxIterations" to (loopMaxIter.toIntOrNull()?.coerceIn(1, 50) ?: 20).toString(),
+                        "itemTemplate" to loopItemTemplate
+                    )
+                    NodeCategory.MERGE_JOIN -> mapOf("separator" to mergeSep, "deduplicate" to mergeDedup.toString())
+                    NodeCategory.DELAY_TIMER -> mapOf("delaySeconds" to (delaySeconds.toIntOrNull()?.coerceIn(1, 60) ?: 3).toString())
+                    NodeCategory.NOTIFICATION -> mapOf("title" to notifyTitle.trim(), "bodyTemplate" to notifyBody)
+                    NodeCategory.ERROR_HANDLER -> mapOf("fallbackOutput" to errorFallback)
+                    NodeCategory.SUB_WORKFLOW -> mapOf("targetProjectId" to subTargetProject.trim())
+                    NodeCategory.SCHEDULE_TRIGGER -> mapOf(
+                        "intervalMinutes" to (scheduleMinutes.toLongOrNull()?.coerceAtLeast(15L) ?: 60L).toString(),
+                        "enabled" to scheduleEnabled.toString(),
+                        "payload" to payload
+                    )
                     NodeCategory.KNOWLEDGE_RAG -> mapOf("query" to ragQuery.trim())
-                    NodeCategory.INPUT, NodeCategory.SCHEDULE_TRIGGER -> mapOf("payload" to payload)
+                    NodeCategory.INPUT -> mapOf("payload" to payload)
                     else -> mapOf("target" to target.trim())
                 }
+                val updated = base + mapOf("retryMaxAttempts" to retryMax)
                 onSaveConfig(updated)
                 onDismiss()
             }) {

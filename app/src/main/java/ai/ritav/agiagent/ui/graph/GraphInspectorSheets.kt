@@ -552,14 +552,21 @@ fun CreateSpecialNodeDialog(
         NodeCategory.HTTP_REQUEST to "HTTP Request",
         NodeCategory.DATA_TRANSFORM to "Data Transform",
         NodeCategory.CONDITION_IF to "IF Condition",
+        NodeCategory.SWITCH_ROUTER to "Switch Router",
+        NodeCategory.LOOP_ITERATOR to "Loop Iterator",
+        NodeCategory.MERGE_JOIN to "Merge Join",
+        NodeCategory.DELAY_TIMER to "Delay Timer",
+        NodeCategory.NOTIFICATION to "OS Notification",
+        NodeCategory.ERROR_HANDLER to "Error Handler",
+        NodeCategory.SUB_WORKFLOW to "Sub-Workflow",
         NodeCategory.KNOWLEDGE_RAG to "Knowledge RAG",
+        NodeCategory.SCHEDULE_TRIGGER to "Cron Schedule",
+        NodeCategory.APPROVAL_GATE to "Approval Gate",
         NodeCategory.INPUT to "Input Trigger",
         NodeCategory.OUTPUT to "Output Sink",
-        NodeCategory.APPROVAL_GATE to "Approval Gate",
         NodeCategory.APP_CONNECTOR to "App Connector",
         NodeCategory.WEBSITE_ORIGIN to "Website Origin",
         NodeCategory.BROWSER_CONNECTOR to "Browser Node",
-        NodeCategory.SCHEDULE_TRIGGER to "24×7 Schedule",
         NodeCategory.GROUP_FRAME to "Group Frame"
     )
     var selectedCategory by remember { mutableStateOf(NodeCategory.HTTP_REQUEST) }
@@ -577,7 +584,7 @@ fun CreateSpecialNodeDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Add executable HTTP, Transform, IF Router, Local Vector RAG, Approval Gate, or Connector nodes to your Blueprint.",
+                    text = "Add real executable nodes (Switch, Loop, Merge, Delay, OS Notify, Error Catch, Sub-Workflow, Cron, HTTP, IF, RAG, Approval Gate).",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -607,11 +614,18 @@ fun CreateSpecialNodeDialog(
                                 NodeCategory.HTTP_REQUEST -> "e.g. Fetch GitHub API"
                                 NodeCategory.DATA_TRANSFORM -> "e.g. Format Summary"
                                 NodeCategory.CONDITION_IF -> "e.g. Check Approval"
+                                NodeCategory.SWITCH_ROUTER -> "e.g. Priority Router"
+                                NodeCategory.LOOP_ITERATOR -> "e.g. Iterate Checklist"
+                                NodeCategory.MERGE_JOIN -> "e.g. Combine Results"
+                                NodeCategory.DELAY_TIMER -> "e.g. Cooldown 5s"
+                                NodeCategory.NOTIFICATION -> "e.g. Notify User"
+                                NodeCategory.ERROR_HANDLER -> "e.g. Catch API Failure"
+                                NodeCategory.SUB_WORKFLOW -> "e.g. Run QA Project"
                                 NodeCategory.KNOWLEDGE_RAG -> "e.g. Search Docs DB"
                                 NodeCategory.WEBSITE_ORIGIN -> "e.g. github.com"
                                 NodeCategory.APP_CONNECTOR -> "e.g. Android Notes"
                                 NodeCategory.APPROVAL_GATE -> "e.g. Publish Approval"
-                                NodeCategory.SCHEDULE_TRIGGER -> "e.g. Nightly 2AM Sync"
+                                NodeCategory.SCHEDULE_TRIGGER -> "e.g. Hourly Sync"
                                 NodeCategory.GROUP_FRAME -> "e.g. Creative Media Pod"
                                 else -> "e.g. Final Delivery Sink"
                             }
@@ -676,6 +690,100 @@ fun CreateSpecialNodeDialog(
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
+                        NodeCategory.SWITCH_ROUTER -> {
+                            OutlinedTextField(
+                                value = configPrimary,
+                                onValueChange = { configPrimary = it },
+                                label = { Text("Route Rules (keyword=WireLabel;...)") },
+                                placeholder = { Text("urgent=Alert;code=Dev;default=General") },
+                                singleLine = false,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        NodeCategory.LOOP_ITERATOR -> {
+                            OutlinedTextField(
+                                value = configPrimary,
+                                onValueChange = { configPrimary = it },
+                                label = { Text("Delimiter (newline / comma / json_array)") },
+                                placeholder = { Text("newline") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = configSecondary,
+                                onValueChange = { configSecondary = it },
+                                label = { Text("Max Items (1-50)") },
+                                placeholder = { Text("20") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        NodeCategory.DELAY_TIMER -> {
+                            OutlinedTextField(
+                                value = configPrimary,
+                                onValueChange = { configPrimary = it },
+                                label = { Text("Delay Seconds (1-60)") },
+                                placeholder = { Text("3") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        NodeCategory.NOTIFICATION -> {
+                            OutlinedTextField(
+                                value = configPrimary,
+                                onValueChange = { configPrimary = it },
+                                label = { Text("Notification Title") },
+                                placeholder = { Text("Workflow Complete") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = configSecondary,
+                                onValueChange = { configSecondary = it },
+                                label = { Text("Body Template (use {{input}})") },
+                                placeholder = { Text("Result: {{input}}") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        NodeCategory.ERROR_HANDLER -> {
+                            OutlinedTextField(
+                                value = configPrimary,
+                                onValueChange = { configPrimary = it },
+                                label = { Text("Fallback Output Template (use {{input}})") },
+                                placeholder = { Text("Recovered safely: {{input}}") },
+                                singleLine = false,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        NodeCategory.SUB_WORKFLOW -> {
+                            OutlinedTextField(
+                                value = configPrimary,
+                                onValueChange = { configPrimary = it },
+                                label = { Text("Target Project Name or ID") },
+                                placeholder = { Text("e.g. Ritav Launchpad") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        NodeCategory.SCHEDULE_TRIGGER -> {
+                            OutlinedTextField(
+                                value = configPrimary,
+                                onValueChange = { configPrimary = it },
+                                label = { Text("WorkManager Interval Minutes (min 15)") },
+                                placeholder = { Text("60") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = configSecondary,
+                                onValueChange = { configSecondary = it },
+                                label = { Text("Scheduled Trigger Prompt") },
+                                placeholder = { Text("Run periodic health & summary check") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                         NodeCategory.KNOWLEDGE_RAG -> {
                             OutlinedTextField(
                                 value = configPrimary,
@@ -718,6 +826,32 @@ fun CreateSpecialNodeDialog(
                             NodeCategory.CONDITION_IF -> mapOf(
                                 "value" to configPrimary,
                                 "operator" to configSecondary.trim().ifBlank { "contains" }.lowercase()
+                            )
+                            NodeCategory.SWITCH_ROUTER -> mapOf(
+                                "routes" to configPrimary.ifBlank { "urgent=Alert;default=General" }
+                            )
+                            NodeCategory.LOOP_ITERATOR -> mapOf(
+                                "delimiter" to configPrimary.trim().ifBlank { "newline" }.lowercase(),
+                                "maxIterations" to (configSecondary.trim().toIntOrNull()?.coerceIn(1, 50) ?: 20).toString()
+                            )
+                            NodeCategory.MERGE_JOIN -> mapOf("separator" to "\n---\n", "deduplicate" to "true")
+                            NodeCategory.DELAY_TIMER -> mapOf(
+                                "delaySeconds" to (configPrimary.trim().toIntOrNull()?.coerceIn(1, 60) ?: 3).toString()
+                            )
+                            NodeCategory.NOTIFICATION -> mapOf(
+                                "title" to configPrimary.trim().ifBlank { name.trim() },
+                                "bodyTemplate" to configSecondary.ifBlank { "{{input}}" }
+                            )
+                            NodeCategory.ERROR_HANDLER -> mapOf(
+                                "fallbackOutput" to configPrimary
+                            )
+                            NodeCategory.SUB_WORKFLOW -> mapOf(
+                                "targetProjectId" to configPrimary.trim()
+                            )
+                            NodeCategory.SCHEDULE_TRIGGER -> mapOf(
+                                "intervalMinutes" to (configPrimary.trim().toLongOrNull()?.coerceAtLeast(15L) ?: 60L).toString(),
+                                "payload" to configSecondary.trim(),
+                                "enabled" to "true"
                             )
                             NodeCategory.KNOWLEDGE_RAG -> mapOf("query" to configPrimary.trim())
                             else -> if (subtitle.isNotBlank()) mapOf("target" to subtitle.trim()) else emptyMap()

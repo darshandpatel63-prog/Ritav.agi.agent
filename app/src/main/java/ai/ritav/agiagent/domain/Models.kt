@@ -63,7 +63,14 @@ enum class NodeCategory {
     HTTP_REQUEST,
     DATA_TRANSFORM,
     CONDITION_IF,
-    KNOWLEDGE_RAG
+    KNOWLEDGE_RAG,
+    SWITCH_ROUTER,
+    LOOP_ITERATOR,
+    MERGE_JOIN,
+    DELAY_TIMER,
+    NOTIFICATION,
+    ERROR_HANDLER,
+    SUB_WORKFLOW
 }
 
 @Serializable
@@ -345,7 +352,22 @@ data class WorkflowStepRecord(
     val outputPreview: String,
     val executionLocation: String,
     val durationMs: Long,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val attempts: Int = 1
+)
+
+@Serializable
+data class WorkflowCheckpoint(
+    val runId: String,
+    val projectId: String,
+    val triggerInput: String,
+    val nextNodeIds: List<String> = emptyList(),
+    val nextPayloadsByNodeId: Map<String, String> = emptyMap(),
+    val completedSteps: List<WorkflowStepRecord> = emptyList(),
+    val pausedAtNodeId: String? = null,
+    val waitingApprovalId: String? = null,
+    val reason: String = "Checkpoint saved",
+    val updatedAtMs: Long = System.currentTimeMillis()
 )
 
 @Serializable
@@ -357,7 +379,8 @@ data class WorkflowExecutionRun(
     val startedAtMs: Long,
     val finishedAtMs: Long? = null,
     val executionLocationSummary: String = "This Device (Local)",
-    val steps: List<WorkflowStepRecord> = emptyList()
+    val steps: List<WorkflowStepRecord> = emptyList(),
+    val checkpointId: String? = null
 )
 
 @Serializable
@@ -615,14 +638,568 @@ enum class RemoteOsPlatform(val label: String, val defaultAppHint: String) {
 }
 
 @Serializable
+enum class RemoteTransportMode(val label: String) {
+    AUTO_FAILOVER("Auto (LAN → VPN → Relay)"),
+    LAN_DIRECT("LAN Direct"),
+    VPN_MESH("VPN / Tailscale Mesh"),
+    ENCRYPTED_RELAY("Encrypted Relay (E2EE)")
+}
+
+@Serializable
+enum class HostCapabilityScope(val label: String) {
+    OPEN_APP("Launch Apps"),
+    OPEN_URL("Open URLs"),
+    RUN_TERMINAL("Sandboxed Terminal"),
+    SYSTEM_TELEMETRY("System Telemetry"),
+    FILE_WORKSPACE("Workspace Files"),
+    BROWSER_CONTROL("Browser Actions")
+}
+
+@Serializable
+enum class RemoteHostStatus(val label: String) {
+    ONLINE("Online"),
+    OFFLINE("Offline"),
+    WAITING_HOST("Waiting for Host"),
+    REVOKED("Revoked")
+}
+
+@Serializable
+data class LocalDeviceIdentity(
+    val deviceId: String,
+    val deviceName: String,
+    val publicFingerprintSha256: String,
+    val createdAtMs: Long = 0L
+)
+
+@Serializable
+data class RemoteTaskDispatchLog(
+    val id: String,
+    val deviceId: String,
+    val deviceName: String,
+    val action: String,
+    val target: String,
+    val transportUsed: String,
+    val status: String, // EXECUTED, WAITING_OFFLINE, DENIED_PERMISSION, REVOKED, ERROR
+    val outputPreview: String,
+    val encryptedEnvelopeUsed: Boolean = false,
+    val latencyMs: Long = 0L,
+    val timestampMs: Long = 0L
+)
+
+@Serializable
 data class RemoteDeviceBridgeConfig(
     val id: String,
     val name: String,
     val platform: RemoteOsPlatform,
     val hostUrl: String,
-    val pairingToken: String,
+    val pairingToken: String = "",
     val isConnected: Boolean = false,
-    val lastStatusNote: String = "Pair with Ritav Desktop Companion (port 7742)"
+    val lastStatusNote: String = "Pair with Ritav Personal Host (port 7742)",
+    val transportMode: RemoteTransportMode = RemoteTransportMode.AUTO_FAILOVER,
+    val vpnMeshUrl: String = "",
+    val relayUrl: String = "",
+    val hostPublicFingerprint: String = "",
+    val allowedCapabilities: List<HostCapabilityScope> = listOf(
+        HostCapabilityScope.OPEN_APP,
+        HostCapabilityScope.OPEN_URL,
+        HostCapabilityScope.SYSTEM_TELEMETRY
+    ),
+    val hostStatus: RemoteHostStatus = RemoteHostStatus.OFFLINE,
+    val revoked: Boolean = false,
+    val lastSeenAtMs: Long = 0L,
+    val hasVaultSecret: Boolean = false
+)
+
+@Serializable
+enum class ConnectorAuthType(val label: String) {
+    NONE("No Auth"),
+    BEARER_TOKEN("Bearer Token"),
+    API_KEY_HEADER("API Key Header"),
+    BASIC_AUTH("Basic Auth (user:pass)"),
+    QUERY_PARAM_KEY("Query Param Key")
+}
+
+@Serializable
+enum class BuiltInConnectorPreset(
+    val displayName: String,
+    val defaultBaseUrl: String,
+    val defaultAuthType: ConnectorAuthType,
+    val defaultAuthHeaderName: String,
+    val defaultHeaders: Map<String, String>,
+    val testPath: String,
+    val defaultMethod: String = "GET",
+    val sampleBody: String = ""
+) {
+    GITHUB(
+        displayName = "GitHub REST API",
+        defaultBaseUrl = "https://api.github.com",
+        defaultAuthType = ConnectorAuthType.BEARER_TOKEN,
+        defaultAuthHeaderName = "Authorization",
+        defaultHeaders = mapOf("Accept" to "application/vnd.github+json", "X-GitHub-Api-Version" to "2022-11-28"),
+        testPath = "/zen"
+    ),
+    TELEGRAM_BOT(
+        displayName = "Telegram Bot API",
+        defaultBaseUrl = "https://api.telegram.org/bot<TOKEN>",
+        defaultAuthType = ConnectorAuthType.NONE,
+        defaultAuthHeaderName = "Authorization",
+        defaultHeaders = mapOf("Content-Type" to "application/json"),
+        testPath = "/getMe"
+    ),
+    SLACK_WEBHOOK(
+        displayName = "Slack Incoming Webhook",
+        defaultBaseUrl = "https://hooks.slack.com/services/T000/B000/XXX",
+        defaultAuthType = ConnectorAuthType.NONE,
+        defaultAuthHeaderName = "Authorization",
+        defaultHeaders = mapOf("Content-Type" to "application/json"),
+        testPath = "",
+        defaultMethod = "POST",
+        sampleBody = """{"text": "{{input}}"}"""
+    ),
+    DISCORD_WEBHOOK(
+        displayName = "Discord Webhook",
+        defaultBaseUrl = "https://discord.com/api/webhooks/ID/TOKEN",
+        defaultAuthType = ConnectorAuthType.NONE,
+        defaultAuthHeaderName = "Authorization",
+        defaultHeaders = mapOf("Content-Type" to "application/json"),
+        testPath = "",
+        defaultMethod = "POST",
+        sampleBody = """{"content": "{{input}}"}"""
+    ),
+    NOTION(
+        displayName = "Notion API",
+        defaultBaseUrl = "https://api.notion.com/v1",
+        defaultAuthType = ConnectorAuthType.BEARER_TOKEN,
+        defaultAuthHeaderName = "Authorization",
+        defaultHeaders = mapOf("Notion-Version" to "2022-06-28", "Content-Type" to "application/json"),
+        testPath = "/users/me"
+    ),
+    GRAPHQL(
+        displayName = "GraphQL Endpoint",
+        defaultBaseUrl = "https://",
+        defaultAuthType = ConnectorAuthType.BEARER_TOKEN,
+        defaultAuthHeaderName = "Authorization",
+        defaultHeaders = mapOf("Content-Type" to "application/json"),
+        testPath = "",
+        defaultMethod = "GRAPHQL",
+        sampleBody = """query { __typename }"""
+    ),
+    CUSTOM_REST(
+        displayName = "Custom REST API",
+        defaultBaseUrl = "https://",
+        defaultAuthType = ConnectorAuthType.BEARER_TOKEN,
+        defaultAuthHeaderName = "Authorization",
+        defaultHeaders = mapOf("Accept" to "application/json"),
+        testPath = ""
+    )
+}
+
+@Serializable
+data class SavedIntegrationConnector(
+    val id: String,
+    val projectId: String,
+    val name: String,
+    val preset: BuiltInConnectorPreset = BuiltInConnectorPreset.CUSTOM_REST,
+    val baseUrl: String,
+    val authType: ConnectorAuthType = ConnectorAuthType.NONE,
+    val authHeaderName: String = "Authorization",
+    val authQueryParamName: String = "api_key",
+    val maskedSecretTail: String = "",
+    val defaultHeaders: Map<String, String> = emptyMap(),
+    val defaultQueryParams: Map<String, String> = emptyMap(),
+    val isLocalServer: Boolean = false,
+    val lastTestStatus: String = "Untested",
+    val lastTestedAtMs: Long = 0L,
+    val enabled: Boolean = true
+)
+
+@Serializable
+enum class LocalLlmBackend(
+    val displayName: String,
+    val defaultBaseUrl: String,
+    val discoveryPath: String,
+    val openAiCompatSuffix: String
+) {
+    OLLAMA(
+        displayName = "Ollama (Local / LAN)",
+        defaultBaseUrl = "http://127.0.0.1:11434",
+        discoveryPath = "/api/tags",
+        openAiCompatSuffix = "/v1"
+    ),
+    LM_STUDIO(
+        displayName = "LM Studio",
+        defaultBaseUrl = "http://127.0.0.1:1234/v1",
+        discoveryPath = "/models",
+        openAiCompatSuffix = ""
+    ),
+    LLAMA_CPP(
+        displayName = "llama.cpp Server",
+        defaultBaseUrl = "http://127.0.0.1:8080/v1",
+        discoveryPath = "/models",
+        openAiCompatSuffix = ""
+    ),
+    VLLM_OPENAI(
+        displayName = "vLLM / Local OpenAI",
+        defaultBaseUrl = "http://127.0.0.1:8000/v1",
+        discoveryPath = "/models",
+        openAiCompatSuffix = ""
+    )
+}
+
+@Serializable
+data class ModelRegistryEntry(
+    val id: String,
+    val modelId: String,
+    val displayName: String,
+    val providerType: ProviderType,
+    val isLocal: Boolean = false,
+    val localBackend: LocalLlmBackend? = null,
+    val endpointUrl: String = "",
+    val contextWindowTokens: Int = 32768,
+    val supportsToolCalling: Boolean = true,
+    val supportsStructuredJson: Boolean = true,
+    val inputCostPer1MTokensUsd: Double = 0.0,
+    val outputCostPer1MTokensUsd: Double = 0.0,
+    val sizeLabel: String = "",
+    val familyLabel: String = "",
+    val discoveredAtMs: Long = 0L
+)
+
+@Serializable
+data class AiBudgetAndPrivacyPolicy(
+    val dailyTokenLimit: Int = 250_000,
+    val dailyCostLimitUsd: Double = 5.0,
+    val requestTimeoutSeconds: Int = 45,
+    val maxToolCallSteps: Int = 4,
+    val dataMinimizationEnabled: Boolean = true,
+    val redactBeforeLocalServer: Boolean = false,
+    val fallbackToLocalOnBudgetExceeded: Boolean = true,
+    val tokensUsedToday: Int = 0,
+    val estimatedCostUsdToday: Double = 0.0,
+    val requestsCountToday: Int = 0,
+    val lastResetDayKey: String = ""
+)
+
+@Serializable
+enum class KnowledgeScope(val label: String) {
+    PROJECT_SHARED("Project Shared"),
+    AGENT_PRIVATE("Agent Private"),
+    GLOBAL_VERIFIED("Global Verified")
+}
+
+@Serializable
+data class KnowledgeDocumentRecord(
+    val id: String,
+    val projectId: String,
+    val agentId: String? = null,
+    val title: String,
+    val fileName: String,
+    val mimeType: String = "text/plain",
+    val scope: KnowledgeScope = KnowledgeScope.PROJECT_SHARED,
+    val sizeBytes: Long = 0L,
+    val chunkCount: Int = 0,
+    val quarantinedChunkCount: Int = 0,
+    val vectorIds: List<String> = emptyList(),
+    val sha256Short: String = "",
+    val indexedAtMs: Long = 0L,
+    val previewExcerpt: String = ""
+)
+
+@Serializable
+enum class MultiAgentTeamMode(val displayName: String, val summary: String) {
+    SUPERVISOR_DELEGATION(
+        displayName = "Supervisor Delegation",
+        summary = "Lead decomposes goal, assigns bounded subtasks to specialists, and synthesizes a cited report."
+    ),
+    PARALLEL_CREW(
+        displayName = "Parallel Crew",
+        summary = "Specialists analyze independently against local RAG docs, then lead merges verified outputs."
+    ),
+    CRITIC_REVIEW_LOOP(
+        displayName = "Critic-Review Loop",
+        summary = "Builder drafts solution, Critic verifies citations & safety, and Builder refines within bounds."
+    )
+}
+
+@Serializable
+data class MultiAgentHandoffStep(
+    val stepIndex: Int,
+    val fromAgentName: String,
+    val toAgentName: String,
+    val roleLabel: String,
+    val objective: String,
+    val outputPreview: String,
+    val provenance: String,
+    val citations: List<String> = emptyList(),
+    val latencyMs: Long = 0L,
+    val tokensUsed: Int = 0,
+    val blockedOrQuarantined: Boolean = false
+)
+
+@Serializable
+data class MultiAgentRunTrace(
+    val id: String,
+    val projectId: String,
+    val mode: MultiAgentTeamMode,
+    val goal: String,
+    val maxHandoffs: Int = 3,
+    val startedAtMs: Long = 0L,
+    val completedAtMs: Long = 0L,
+    val steps: List<MultiAgentHandoffStep> = emptyList(),
+    val finalSynthesis: String = "",
+    val citations: List<String> = emptyList(),
+    val groundednessScorePct: Int = 0,
+    val totalTokens: Int = 0,
+    val status: String = "COMPLETED"
+)
+
+@Serializable
+data class RagEvaluationResult(
+    val id: String,
+    val projectId: String,
+    val query: String,
+    val timestampMs: Long,
+    val retrievedChunks: Int,
+    val topScorePct: Int,
+    val groundednessPct: Int,
+    val citationCount: Int,
+    val latencyMs: Float,
+    val firewallPassed: Boolean,
+    val injectionSafe: Boolean,
+    val summaryNote: String
+)
+
+@Serializable
+enum class BrowserActionType(val label: String, val isMutating: Boolean) {
+    NAVIGATE_INSPECT("Inspect Page", false),
+    EXTRACT_DOM("Extract DOM Tree", false),
+    CLICK_SELECTOR("Click Element", true),
+    FILL_INPUT("Fill Input", true),
+    SUBMIT_FORM("Submit Form", true)
+}
+
+@Serializable
+data class BrowserDomActionRecord(
+    val id: String,
+    val projectId: String,
+    val url: String,
+    val actionType: BrowserActionType,
+    val selector: String = "",
+    val inputValuePreview: String = "",
+    val requiresApproval: Boolean = false,
+    val approved: Boolean = false,
+    val status: String = "EXECUTED", // EXECUTED, PENDING_APPROVAL, BLOCKED_POLICY, WAITING_OFFLINE, ERROR
+    val extractedDomSummary: String = "",
+    val extractedElements: List<String> = emptyList(),
+    val latencyMs: Long = 0L,
+    val timestampMs: Long = 0L
+)
+
+@Serializable
+enum class SandboxExecutionMode(val label: String) {
+    LOCAL_WORKSPACE_SANDBOX("Workspace Sandbox"),
+    PAIRED_HOST_TERMINAL("Paired Host Terminal")
+}
+
+@Serializable
+data class CodingDiffProposal(
+    val id: String,
+    val projectId: String,
+    val relativePath: String,
+    val summary: String,
+    val originalContent: String,
+    val proposedContent: String,
+    val unifiedDiff: String,
+    val linesAdded: Int = 0,
+    val linesRemoved: Int = 0,
+    val riskLevel: String = "MEDIUM", // LOW, MEDIUM, HIGH
+    val status: String = "PENDING_REVIEW", // PENDING_REVIEW, APPROVED_APPLIED, REJECTED
+    val testReportSummary: String = "",
+    val testsPassed: Boolean = false,
+    val createdAtMs: Long = 0L
+)
+
+@Serializable
+data class GitSandboxCommit(
+    val id: String,
+    val projectId: String,
+    val shortHash: String,
+    val branch: String = "main",
+    val message: String,
+    val changedFiles: List<String> = emptyList(),
+    val authorAgent: String = "Ritav Coding Agent",
+    val timestampMs: Long = 0L
+)
+
+@Serializable
+data class SandboxCommandAuditLog(
+    val id: String,
+    val projectId: String,
+    val command: String,
+    val mode: SandboxExecutionMode,
+    val requiresApproval: Boolean = false,
+    val status: String = "EXECUTED", // EXECUTED, PENDING_APPROVAL, BLOCKED_UNSAFE, WAITING_OFFLINE, ERROR
+    val stdoutPreview: String = "",
+    val exitCode: Int = 0,
+    val latencyMs: Long = 0L,
+    val timestampMs: Long = 0L
+)
+
+@Serializable
+enum class TeamMemberRole(
+    val label: String,
+    val canManageMembers: Boolean,
+    val canManageServers: Boolean,
+    val canApproveTeamActions: Boolean,
+    val canDispatchWorkerJobs: Boolean,
+    val canManageScopedSecrets: Boolean
+) {
+    OWNER("Owner", true, true, true, true, true),
+    ADMIN("Admin", true, true, true, true, true),
+    OPERATOR("Operator", false, false, false, true, false),
+    VIEWER("Viewer", false, false, false, false, false)
+}
+
+@Serializable
+enum class TeamPermissionAction(val label: String) {
+    MANAGE_MEMBERS("Manage Team Members"),
+    MANAGE_SERVERS("Manage Server Pools"),
+    APPROVE_ACTIONS("Approve Team Actions"),
+    DISPATCH_JOB("Dispatch Worker Job"),
+    READ_PROJECT_SECRET("Access Scoped Secret"),
+    MANAGE_SECRETS("Manage Project Secrets"),
+    VIEW_AUDIT("View Audit Trail")
+}
+
+@Serializable
+data class TeamWorkspaceMember(
+    val id: String,
+    val displayName: String,
+    val email: String,
+    val role: TeamMemberRole,
+    val allowedProjectIds: List<String> = emptyList(),
+    val allowedServerIds: List<String> = emptyList(),
+    val invitedBy: String = "Workspace Owner",
+    val expiresAtMs: Long? = null,
+    val revoked: Boolean = false,
+    val createdAtMs: Long = 0L
+)
+
+@Serializable
+data class SelfHostedServerNode(
+    val id: String,
+    val name: String,
+    val controlPlaneUrl: String,
+    val poolTag: String = "default-pool",
+    val ownerMemberId: String = "member_owner",
+    val allowedProjectIds: List<String> = emptyList(),
+    val maxConcurrentJobs: Int = 4,
+    val activeJobs: Int = 0,
+    val ownerApprovedCapabilities: List<HostCapabilityScope> = listOf(
+        HostCapabilityScope.SYSTEM_TELEMETRY,
+        HostCapabilityScope.FILE_WORKSPACE
+    ),
+    val status: String = "OFFLINE", // ONLINE, OFFLINE, DRAINING, REVOKED
+    val hasVaultAuthToken: Boolean = false,
+    val lastHealthLatencyMs: Long = 0L,
+    val lastCheckedAtMs: Long = 0L,
+    val lastStatusNote: String = "Not probed yet"
+)
+
+@Serializable
+data class ScopedTeamSecretRecord(
+    val id: String,
+    val projectId: String,
+    val name: String,
+    val maskedTail: String,
+    val allowedRoles: List<TeamMemberRole> = listOf(TeamMemberRole.OWNER, TeamMemberRole.ADMIN),
+    val createdByMemberId: String = "member_owner",
+    val accessCount: Int = 0,
+    val lastAccessedAtMs: Long = 0L,
+    val revoked: Boolean = false,
+    val createdAtMs: Long = 0L
+)
+
+@Serializable
+data class TeamApprovalAndAuditRecord(
+    val id: String,
+    val projectId: String,
+    val actorMemberId: String,
+    val actorName: String,
+    val actorRole: TeamMemberRole,
+    val actionLabel: String,
+    val targetSummary: String,
+    val decision: String, // ALLOWED, DENIED, APPROVED, REVOKED, PROBED
+    val reason: String,
+    val timestampMs: Long = 0L
+)
+
+@Serializable
+enum class PluginPermissionScope(val label: String) {
+    READ_WORKSPACE_DATA("Read Workspace Data"),
+    TRANSFORM_DATA("Transform Payload"),
+    CALL_HTTPS_API("Outbound HTTPS API"),
+    EMIT_NOTIFICATIONS("Emit Notifications"),
+    A2A_PROTOCOL_CALL("A2A Peer Protocol"),
+    MCP_TOOL_BRIDGE("MCP Tool Bridge")
+}
+
+@Serializable
+data class PluginVersionSnapshot(
+    val version: String,
+    val manifestSha256: String,
+    val signatureHex: String,
+    val changelog: String,
+    val defaultNodeConfig: Map<String, String> = emptyMap()
+)
+
+@Serializable
+data class SignedPluginManifest(
+    val id: String,
+    val name: String,
+    val author: String,
+    val category: String,
+    val description: String,
+    val currentVersion: String,
+    val availableUpgradeVersion: String? = null,
+    val installed: Boolean = false,
+    val enabled: Boolean = true,
+    val requestedPermissions: List<PluginPermissionScope> = emptyList(),
+    val grantedPermissions: List<PluginPermissionScope> = emptyList(),
+    val manifestSha256: String = "",
+    val signatureHex: String = "",
+    val signatureVerified: Boolean = false,
+    val versionHistory: List<PluginVersionSnapshot> = emptyList(),
+    val nodeTemplateCategory: NodeCategory = NodeCategory.DATA_TRANSFORM,
+    val defaultNodeConfig: Map<String, String> = emptyMap(),
+    val installedAtMs: Long = 0L
+)
+
+@Serializable
+data class ProtocolInteropEndpoint(
+    val id: String,
+    val name: String,
+    val protocolType: String = "A2A_CARD", // A2A_CARD, MCP_SERVER
+    val endpointUrl: String,
+    val capabilities: List<String> = emptyList(),
+    val verifiedStatus: String = "UNVERIFIED", // VERIFIED, OFFLINE, BLOCKED_POLICY
+    val lastCheckedAtMs: Long = 0L,
+    val lastDetail: String = "Not probed yet"
+)
+
+@Serializable
+data class EvaluationBenchmarkRecord(
+    val id: String,
+    val projectId: String,
+    val suiteName: String = "Workspace Reliability & Safety Suite",
+    val totalWorkflowRuns: Int = 0,
+    val successRatePct: Int = 100,
+    val avgGroundednessPct: Int = 0,
+    val avgLatencyMs: Long = 0L,
+    val policyBlockCount: Int = 0,
+    val totalTokensUsed: Int = 0,
+    val gradeLabel: String = "A",
+    val timestampMs: Long = 0L
 )
 
 @Serializable
@@ -648,7 +1225,27 @@ data class WorkspaceSnapshot(
     val factoryProposals: List<FactoryBlueprintProposal> = emptyList(),
     val artifacts: List<ProjectArtifactFile> = emptyList(),
     val remoteDevices: List<RemoteDeviceBridgeConfig> = emptyList(),
-    val workflowRuns: List<WorkflowExecutionRun> = emptyList()
+    val workflowRuns: List<WorkflowExecutionRun> = emptyList(),
+    val workflowCheckpoints: List<WorkflowCheckpoint> = emptyList(),
+    val savedIntegrations: List<SavedIntegrationConnector> = emptyList(),
+    val modelRegistry: List<ModelRegistryEntry> = emptyList(),
+    val aiBudgetPolicy: AiBudgetAndPrivacyPolicy = AiBudgetAndPrivacyPolicy(),
+    val knowledgeDocuments: List<KnowledgeDocumentRecord> = emptyList(),
+    val multiAgentTraces: List<MultiAgentRunTrace> = emptyList(),
+    val ragEvaluations: List<RagEvaluationResult> = emptyList(),
+    val localDeviceIdentity: LocalDeviceIdentity? = null,
+    val remoteTaskLogs: List<RemoteTaskDispatchLog> = emptyList(),
+    val browserActionLogs: List<BrowserDomActionRecord> = emptyList(),
+    val codingDiffProposals: List<CodingDiffProposal> = emptyList(),
+    val gitCommits: List<GitSandboxCommit> = emptyList(),
+    val sandboxCommandLogs: List<SandboxCommandAuditLog> = emptyList(),
+    val teamMembers: List<TeamWorkspaceMember> = emptyList(),
+    val selfHostedServers: List<SelfHostedServerNode> = emptyList(),
+    val scopedTeamSecrets: List<ScopedTeamSecretRecord> = emptyList(),
+    val teamAuditRecords: List<TeamApprovalAndAuditRecord> = emptyList(),
+    val installedPlugins: List<SignedPluginManifest> = emptyList(),
+    val protocolEndpoints: List<ProtocolInteropEndpoint> = emptyList(),
+    val evaluationBenchmarks: List<EvaluationBenchmarkRecord> = emptyList()
 )
 
 data class DeviceCapabilityProfile(

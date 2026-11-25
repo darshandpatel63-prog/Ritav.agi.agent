@@ -15,7 +15,8 @@ data class VectorSearchResponse(
 data class VectorStoreOutcome(
     val stored: Boolean,
     val message: String,
-    val deduplicated: Boolean = false
+    val deduplicated: Boolean = false,
+    val memoryId: String? = null
 )
 
 /**
@@ -171,7 +172,8 @@ class LocalVectorMemoryRepository(
             return@withContext VectorStoreOutcome(
                 stored = true,
                 deduplicated = true,
-                message = "Reinforced existing vector '${duplicate.title}' (evidence #${duplicate.evidenceCount + 1}, $promotedZone)."
+                message = "Reinforced existing vector '${duplicate.title}' (evidence #${duplicate.evidenceCount + 1}, $promotedZone).",
+                memoryId = duplicate.id
             )
         }
 
@@ -194,7 +196,11 @@ class LocalVectorMemoryRepository(
             lastAccessedAtMs = now
         )
         dao.upsertMemory(entity)
-        VectorStoreOutcome(true, "Indexed 128-dim vector '${entity.title}' locally in Room SQLite.")
+        VectorStoreOutcome(
+            stored = true,
+            message = "Indexed 128-dim vector '${entity.title}' locally in Room SQLite.",
+            memoryId = entity.id
+        )
     }
 
     suspend fun semanticSearch(
@@ -383,6 +389,10 @@ class LocalVectorMemoryRepository(
 
     suspend fun deleteMemory(id: String) = withContext(Dispatchers.IO) {
         dao.deleteMemoryById(id)
+    }
+
+    suspend fun deleteMemoriesByIds(ids: List<String>) = withContext(Dispatchers.IO) {
+        ids.forEach { dao.deleteMemoryById(it) }
     }
 
     private fun deriveAutoTags(text: String): String {

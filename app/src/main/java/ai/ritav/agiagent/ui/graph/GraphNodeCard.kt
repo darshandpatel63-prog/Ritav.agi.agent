@@ -24,14 +24,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountTree
+import androidx.compose.material.icons.filled.AltRoute
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.CallMerge
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Http
+import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Input
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Loop
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.Outbox
 import androidx.compose.material.icons.filled.Pause
@@ -39,6 +45,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Transform
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Icon
@@ -563,6 +570,13 @@ private fun categoryAccentColor(node: AgentNode): Color = when (node.category) {
     NodeCategory.DATA_TRANSFORM -> SolarAmber
     NodeCategory.CONDITION_IF -> Color(0xFFF472B6)
     NodeCategory.KNOWLEDGE_RAG -> VerifiedMint
+    NodeCategory.SWITCH_ROUTER -> Color(0xFFC084FC)
+    NodeCategory.LOOP_ITERATOR -> Color(0xFF34D399)
+    NodeCategory.MERGE_JOIN -> Color(0xFF60A5FA)
+    NodeCategory.DELAY_TIMER -> SolarAmber
+    NodeCategory.NOTIFICATION -> ElectricCyan
+    NodeCategory.ERROR_HANDLER -> BiolumCoral
+    NodeCategory.SUB_WORKFLOW -> Color(0xFF818CF8)
     NodeCategory.GROUP_FRAME -> SolarAmber
 }
 
@@ -578,6 +592,13 @@ private fun categoryIcon(cat: NodeCategory): ImageVector = when (cat) {
     NodeCategory.DATA_TRANSFORM -> Icons.Default.Transform
     NodeCategory.CONDITION_IF -> Icons.Default.AccountTree
     NodeCategory.KNOWLEDGE_RAG -> Icons.Default.Memory
+    NodeCategory.SWITCH_ROUTER -> Icons.Default.AltRoute
+    NodeCategory.LOOP_ITERATOR -> Icons.Default.Loop
+    NodeCategory.MERGE_JOIN -> Icons.Default.CallMerge
+    NodeCategory.DELAY_TIMER -> Icons.Default.Timer
+    NodeCategory.NOTIFICATION -> Icons.Default.NotificationsActive
+    NodeCategory.ERROR_HANDLER -> Icons.Default.BugReport
+    NodeCategory.SUB_WORKFLOW -> Icons.Default.Hub
     else -> Icons.Default.Apps
 }
 
@@ -589,10 +610,21 @@ private fun categorySubtitle(node: AgentNode): String = when (node.category) {
     NodeCategory.BROWSER_CONNECTOR -> "BROWSER • ${node.role}"
     NodeCategory.WEBSITE_ORIGIN -> "WEBSITE ORIGIN • ${node.role}"
     NodeCategory.APPROVAL_GATE -> "APPROVAL GATE • ${node.role}"
-    NodeCategory.SCHEDULE_TRIGGER -> "24×7 SCHEDULE • ${node.role}"
+    NodeCategory.SCHEDULE_TRIGGER -> {
+        val mins = node.nodeConfig["intervalMinutes"].orEmpty()
+        val on = node.nodeConfig["enabled"] == "true"
+        if (on && mins.isNotBlank()) "SCHEDULE ON • every ${mins}m" else "SCHEDULE TRIGGER • ${node.role}"
+    }
     NodeCategory.HTTP_REQUEST -> "HTTP ${node.nodeConfig["method"] ?: "GET"} • ${node.nodeConfig["url"]?.take(22)?.ifBlank { node.role } ?: node.role}"
     NodeCategory.DATA_TRANSFORM -> "TRANSFORM • ${node.role}"
     NodeCategory.CONDITION_IF -> "IF (${node.nodeConfig["operator"] ?: "contains"}) • ${node.role}"
     NodeCategory.KNOWLEDGE_RAG -> "LOCAL RAG • ${node.role}"
+    NodeCategory.SWITCH_ROUTER -> "SWITCH ROUTER • ${node.role}"
+    NodeCategory.LOOP_ITERATOR -> "LOOP (${node.nodeConfig["delimiter"] ?: "lines"}) • max ${node.nodeConfig["maxIterations"] ?: "20"}"
+    NodeCategory.MERGE_JOIN -> "MERGE JOIN • ${node.role}"
+    NodeCategory.DELAY_TIMER -> "DELAY ${node.nodeConfig["delaySeconds"] ?: "2"}s • ${node.role}"
+    NodeCategory.NOTIFICATION -> "OS NOTIFY • ${node.nodeConfig["title"]?.take(20)?.ifBlank { node.role } ?: node.role}"
+    NodeCategory.ERROR_HANDLER -> "ERROR CATCH • ${node.role}"
+    NodeCategory.SUB_WORKFLOW -> "SUB-WORKFLOW • ${node.nodeConfig["targetProjectId"]?.take(18)?.ifBlank { node.role } ?: node.role}"
     NodeCategory.GROUP_FRAME -> node.role
 }

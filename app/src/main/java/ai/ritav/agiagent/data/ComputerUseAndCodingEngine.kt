@@ -1,0 +1,690 @@
+package ai.ritav.agiagent.data
+
+import ai.ritav.agiagent.domain.BrowserActionType
+import ai.ritav.agiagent.domain.BrowserDomActionRecord
+import ai.ritav.agiagent.domain.CodingDiffProposal
+import ai.ritav.agiagent.domain.GitSandboxCommit
+import ai.ritav.agiagent.domain.LocalDeviceIdentity
+import ai.ritav.agiagent.domain.ProjectArtifactFile
+import ai.ritav.agiagent.domain.RemoteDeviceBridgeConfig
+import ai.ritav.agiagent.domain.SandboxCommandAuditLog
+import ai.ritav.agiagent.domain.SandboxExecutionMode
+import ai.ritav.agiagent.security.KeystoreSecretVault
+import ai.ritav.agiagent.security.SecurityEngine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.security.MessageDigest
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+data class DomAccessibilitySummary(
+    val title: String,
+    val elements: List<String>,
+    val summaryText: String
+)
+
+data class CommandRiskAssessment(
+    val allowed: Boolean,
+    val requiresApproval: Boolean,
+    val reason: String
+)
+
+data class ArtifactCheckReport(
+    val passed: Boolean,
+    val issues: List<String>,
+    val summary: String
+)
+
+/**
+ * Phase 7 Computer-Use, Browser DOM Connector, Sandboxed Coding Runtime,
+ * Git Repository Tools, Unified Diff Review & Human Approval Gates.
+ *
+ * Strictly Google Play compliant (zero Dynamic Code Loading, zero arbitrary shell execution on Android):
+ * - Browser DOM inspection uses validated HTTPS requests & pure-Kotlin HTML/ARIA extraction.
+ * - Mutating browser actions & risky terminal commands ALWAYS require explicit human approval.
+ * - On-device Workspace Sandbox executes bounded read/search/test/git-inspection commands over project artifacts.
+ * - Desktop terminal/browser execution delegates honestly to paired Phase 6 Personal Hosts.
+ */
+object ComputerUseAndCodingEngine {
+
+    private val jsonValidator = Json { ignoreUnknownKeys = true; isLenient = false }
+    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(7, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .writeTimeout(8, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+
+    private val titleRegex = Regex("""<title[^>]*>([\s\S]*?)</title>""", RegexOption.IGNORE_CASE)
+    private val headingRegex = Regex("""<(h[1-3])[^>]*>([\s\S]*?)</\1>""", RegexOption.IGNORE_CASE)
+    private val linkRegex = Regex("""<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)</a>""", RegexOption.IGNORE_CASE)
+    private val buttonRegex = Regex("""<button\b[^>]*>([\s\S]*?)</button>""", RegexOption.IGNORE_CASE)
+    private val inputRegex = Regex("""<input\b([^>]+)>""", RegexOption.IGNORE_CASE)
+    private val stripTagRegex = Regex("""<[^>]+>""")
+
+    // Hard-blocked destructive / host-escape shell patterns
+    private val blockedCommandPatterns = listOf(
+        Regex("""(?i)\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+/(?:\s|$|\*)"""),
+        Regex("""(?i)\b(mkfs|dd\s+if=|shutdown|reboot|poweroff|halt|format\s+[a-z]:)\b"""),
+        Regex("""(?i)\b(sudo|su\s+-|chmod\s+777\s+/)\b"""),
+        Regex("""(?i)(curl|wget)[^|\n]+\|\s*(sh|bash|zsh|powershell)"""),
+        Regex("""(?i):\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:""")
+    )
+
+    private val mutatingHostCommandPrefixes = listOf(
+        "git push", "git reset", "git checkout", "rm ", "del ", "mv ", "cp ",
+        "npm install", "pip install", "cargo ", "gradle ", "mkdir ", "touch ", "sed -i"
+    )
+
+    /**
+     * Pure-Kotlin HTML DOM & Accessibility Element Extractor (headings, buttons, links, inputs).
+     */
+    fun extractDomAccessibilityElements(html: String, maxElements: Int = 24): DomAccessibilitySummary {
+        val rawTitle = titleRegex.find(html)?.groupValues?.get(1)
+            ?.let { cleanInlineText(it) }
+            .orEmpty()
+            .ifBlank { "Untitled Page" }
+
+        val elements = mutableListOf<String>()
+
+        headingRegex.findAll(html).take(6).forEach { m ->
+            val tag = m.groupValues[1].uppercase(Locale.US)
+            val txt = cleanInlineText(m.groupValues[2]).take(80)
+            if (txt.isNotBlank()) elements.add("[$tag] $txt")
+        }
+
+        buttonRegex.findAll(html).take(6).forEach { m ->
+            val txt = cleanInlineText(m.groupValues[1]).take(60)
+            if (txt.isNotBlank()) elements.add("[BUTTON] $txt")
+        }
+
+        inputRegex.findAll(html).take(6).forEach { m ->
+            val attrs = m.groupValues[1]
+            val type = extractHtmlAttr(attrs, "type").ifBlank { "text" }
+            val name = extractHtmlAttr(attrs, "name").ifBlank { extractHtmlAttr(attrs, "id") }
+            val placeholder = extractHtmlAttr(attrs, "placeholder").ifBlank { extractHtmlAttr(attrs, "aria-label") }
+            val label = listOfNotNull(
+                name.takeIf { it.isNotBlank() }?.let { "#$it" },
+                placeholder.takeIf { it.isNotBlank() }
+            ).joinToString(" • ").ifBlank { "unnamed" }
+            elements.add("[INPUT:$type] $label")
+        }
+
+        linkRegex.findAll(html).take(8).forEach { m ->
+            val href = m.groupValues[1].trim().take(60)
+            val txt = cleanInlineText(m.groupValues[2]).take(50).ifBlank { href }
+            if (href.isNotBlank() && !href.startsWith("javascript:", ignoreCase = true)) {
+                elements.add("[LINK] $txt → $href")
+            }
+        }
+
+        val capped = elements.distinct().take(maxElements)
+        val summary = "Title: $rawTitle • ${capped.size} interactive/semantic DOM node(s) extracted."
+        return DomAccessibilitySummary(title = rawTitle, elements = capped, summaryText = summary)
+    }
+
+    /**
+     * Executes or gates a Browser DOM/Accessibility action:
+     * - Blocks LOCAL-ONLY violations, SSRF/unsafe URLs, and sensitive data leaks.
+     * - Mutating actions (CLICK_SELECTOR, FILL_INPUT, SUBMIT_FORM) ALWAYS pause with PENDING_APPROVAL unless `approved == true`.
+     * - Read-only actions (NAVIGATE_INSPECT, EXTRACT_DOM) fetch real HTTPS HTML and parse its DOM tree.
+     * - Approved mutating actions dispatch honestly to a paired Phase 6 Personal Host (with BROWSER_CONTROL capability).
+     */
+    suspend fun executeBrowserDomAction(
+        projectId: String,
+        isLocalOnlyProject: Boolean,
+        url: String,
+        actionType: BrowserActionType,
+        selector: String = "",
+        inputValue: String = "",
+        approved: Boolean = false,
+        pairedHost: RemoteDeviceBridgeConfig? = null,
+        controllerIdentity: LocalDeviceIdentity? = null,
+        vault: KeystoreSecretVault? = null
+    ): BrowserDomActionRecord = withContext(Dispatchers.IO) {
+        val t0 = System.currentTimeMillis()
+        val id = "brow_${UUID.randomUUID().toString().take(8)}"
+        val cleanUrl = url.trim()
+
+        if (isLocalOnlyProject) {
+            return@withContext BrowserDomActionRecord(
+                id = id,
+                projectId = projectId,
+                url = cleanUrl,
+                actionType = actionType,
+                selector = selector,
+                status = "BLOCKED_POLICY",
+                extractedDomSummary = "Blocked: Project is in LOCAL-ONLY privacy mode (external browser network disabled).",
+                latencyMs = 1L,
+                timestampMs = System.currentTimeMillis()
+            )
+        }
+
+        val urlCheck = SecurityEngine.validateEndpointUrl(cleanUrl, markedAsLocalServer = false)
+        if (!urlCheck.allowed) {
+            return@withContext BrowserDomActionRecord(
+                id = id,
+                projectId = projectId,
+                url = cleanUrl,
+                actionType = actionType,
+                selector = selector,
+                status = "BLOCKED_POLICY",
+                extractedDomSummary = "Blocked by URL/SSRF Guard: ${urlCheck.reason}",
+                latencyMs = 1L,
+                timestampMs = System.currentTimeMillis()
+            )
+        }
+
+        val fw = SecurityEngine.inspectOutboundText("$cleanUrl $selector $inputValue")
+        if (!fw.allowed) {
+            return@withContext BrowserDomActionRecord(
+                id = id,
+                projectId = projectId,
+                url = cleanUrl,
+                actionType = actionType,
+                selector = selector,
+                status = "BLOCKED_POLICY",
+                extractedDomSummary = "Blocked by Sensitive-Info Firewall: ${fw.reason}",
+                latencyMs = 1L,
+                timestampMs = System.currentTimeMillis()
+            )
+        }
+
+        if (actionType.isMutating && !approved) {
+            return@withContext BrowserDomActionRecord(
+                id = id,
+                projectId = projectId,
+                url = cleanUrl,
+                actionType = actionType,
+                selector = selector.trim(),
+                inputValuePreview = inputValue.take(40),
+                requiresApproval = true,
+                approved = false,
+                status = "PENDING_APPROVAL",
+                extractedDomSummary = "Human Approval Required before mutating browser action '${actionType.label}' on selector '${selector.ifBlank { "(body)" }}'.",
+                latencyMs = 1L,
+                timestampMs = System.currentTimeMillis()
+            )
+        }
+
+        // Approved mutating browser action -> route to paired Personal Host with BROWSER_CONTROL
+        if (actionType.isMutating) {
+            if (pairedHost == null || controllerIdentity == null) {
+                return@withContext BrowserDomActionRecord(
+                    id = id,
+                    projectId = projectId,
+                    url = cleanUrl,
+                    actionType = actionType,
+                    selector = selector.trim(),
+                    inputValuePreview = inputValue.take(40),
+                    requiresApproval = true,
+                    approved = true,
+                    status = "WAITING_OFFLINE",
+                    extractedDomSummary = "Approved, but no paired Personal Host with Browser Control is connected. Pair a desktop host in Phase 6 to execute live DOM clicks/forms.",
+                    latencyMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L),
+                    timestampMs = System.currentTimeMillis()
+                )
+            }
+            val targetPayload = "${actionType.name}|$cleanUrl|$selector|$inputValue"
+            val dispatch = PersonalHostEngine.dispatchRemoteTask(
+                device = pairedHost,
+                action = "browser-action",
+                target = targetPayload,
+                controllerIdentity = controllerIdentity,
+                vault = vault
+            )
+            return@withContext BrowserDomActionRecord(
+                id = id,
+                projectId = projectId,
+                url = cleanUrl,
+                actionType = actionType,
+                selector = selector.trim(),
+                inputValuePreview = inputValue.take(40),
+                requiresApproval = true,
+                approved = true,
+                status = dispatch.log.status,
+                extractedDomSummary = dispatch.log.outputPreview,
+                latencyMs = dispatch.log.latencyMs,
+                timestampMs = System.currentTimeMillis()
+            )
+        }
+
+        // Read-only NAVIGATE_INSPECT / EXTRACT_DOM -> real HTTPS fetch + pure-Kotlin accessibility tree parse
+        runCatching {
+            val req = Request.Builder()
+                .url(cleanUrl)
+                .get()
+                .header("User-Agent", "RitavAgiAgent-BrowserInspector/1.0")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty().take(180_000)
+                val dt = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                if (!resp.isSuccessful) {
+                    return@withContext BrowserDomActionRecord(
+                        id = id,
+                        projectId = projectId,
+                        url = cleanUrl,
+                        actionType = actionType,
+                        status = "ERROR",
+                        extractedDomSummary = "HTTP ${resp.code} while inspecting $cleanUrl.",
+                        latencyMs = dt,
+                        timestampMs = System.currentTimeMillis()
+                    )
+                }
+                val dom = extractDomAccessibilityElements(body)
+                BrowserDomActionRecord(
+                    id = id,
+                    projectId = projectId,
+                    url = cleanUrl,
+                    actionType = actionType,
+                    status = "EXECUTED",
+                    extractedDomSummary = dom.summaryText,
+                    extractedElements = dom.elements,
+                    latencyMs = dt,
+                    timestampMs = System.currentTimeMillis()
+                )
+            }
+        }.getOrElse { err ->
+            BrowserDomActionRecord(
+                id = id,
+                projectId = projectId,
+                url = cleanUrl,
+                actionType = actionType,
+                status = "ERROR",
+                extractedDomSummary = "Network inspect failed: ${err.message ?: err.javaClass.simpleName}",
+                latencyMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L),
+                timestampMs = System.currentTimeMillis()
+            )
+        }
+    }
+
+    /**
+     * Classifies terminal/sandbox commands into Blocked (destructive), Approval-Required (mutating), or Safe.
+     */
+    fun classifyCommandRisk(command: String, mode: SandboxExecutionMode): CommandRiskAssessment {
+        val clean = command.trim()
+        if (clean.isEmpty()) return CommandRiskAssessment(false, false, "Command cannot be empty.")
+
+        val fw = SecurityEngine.inspectOutboundText(clean)
+        if (!fw.allowed) {
+            return CommandRiskAssessment(false, false, "Blocked by Sensitive-Info Firewall: ${fw.reason}")
+        }
+
+        for (pattern in blockedCommandPatterns) {
+            if (pattern.containsMatchIn(clean)) {
+                return CommandRiskAssessment(
+                    allowed = false,
+                    requiresApproval = false,
+                    reason = "Hard-blocked destructive or privilege-escalation shell pattern."
+                )
+            }
+        }
+
+        if (mode == SandboxExecutionMode.PAIRED_HOST_TERMINAL) {
+            val lower = clean.lowercase(Locale.US)
+            val isMutating = mutatingHostCommandPrefixes.any { lower.startsWith(it) } ||
+                lower.contains(">") || lower.contains("&&") || lower.contains(";")
+            if (isMutating) {
+                return CommandRiskAssessment(
+                    allowed = true,
+                    requiresApproval = true,
+                    reason = "Mutating desktop terminal command requires explicit Human Approval before host dispatch."
+                )
+            }
+        }
+
+        return CommandRiskAssessment(allowed = true, requiresApproval = false, reason = "Safe read/sandbox command.")
+    }
+
+    /**
+     * Executes commands inside the safe On-Device Project Workspace Sandbox OR dispatches to a Paired Personal Host.
+     */
+    suspend fun executeSandboxedCommand(
+        projectId: String,
+        command: String,
+        mode: SandboxExecutionMode,
+        artifacts: List<ProjectArtifactFile>,
+        commits: List<GitSandboxCommit>,
+        approved: Boolean = false,
+        pairedHost: RemoteDeviceBridgeConfig? = null,
+        controllerIdentity: LocalDeviceIdentity? = null,
+        vault: KeystoreSecretVault? = null
+    ): SandboxCommandAuditLog {
+        val t0 = System.currentTimeMillis()
+        val id = "cmd_${UUID.randomUUID().toString().take(8)}"
+        val clean = command.trim()
+        val risk = classifyCommandRisk(clean, mode)
+
+        if (!risk.allowed) {
+            return SandboxCommandAuditLog(
+                id = id,
+                projectId = projectId,
+                command = clean,
+                mode = mode,
+                requiresApproval = false,
+                status = "BLOCKED_UNSAFE",
+                stdoutPreview = risk.reason,
+                exitCode = 126,
+                latencyMs = 1L,
+                timestampMs = System.currentTimeMillis()
+            )
+        }
+
+        if (risk.requiresApproval && !approved) {
+            return SandboxCommandAuditLog(
+                id = id,
+                projectId = projectId,
+                command = clean,
+                mode = mode,
+                requiresApproval = true,
+                status = "PENDING_APPROVAL",
+                stdoutPreview = risk.reason,
+                exitCode = 0,
+                latencyMs = 1L,
+                timestampMs = System.currentTimeMillis()
+            )
+        }
+
+        if (mode == SandboxExecutionMode.PAIRED_HOST_TERMINAL) {
+            if (pairedHost == null || controllerIdentity == null) {
+                return SandboxCommandAuditLog(
+                    id = id,
+                    projectId = projectId,
+                    command = clean,
+                    mode = mode,
+                    requiresApproval = risk.requiresApproval,
+                    status = "WAITING_OFFLINE",
+                    stdoutPreview = "No paired Personal Host selected. Pair a desktop host in Phase 6 or switch to On-Device Workspace Sandbox.",
+                    exitCode = 1,
+                    latencyMs = 1L,
+                    timestampMs = System.currentTimeMillis()
+                )
+            }
+            val res = PersonalHostEngine.dispatchRemoteTask(
+                device = pairedHost,
+                action = "run-command",
+                target = clean,
+                controllerIdentity = controllerIdentity,
+                vault = vault
+            )
+            return SandboxCommandAuditLog(
+                id = id,
+                projectId = projectId,
+                command = clean,
+                mode = mode,
+                requiresApproval = risk.requiresApproval,
+                status = res.log.status,
+                stdoutPreview = res.log.outputPreview,
+                exitCode = if (res.log.status == "EXECUTED") 0 else 1,
+                latencyMs = res.log.latencyMs,
+                timestampMs = System.currentTimeMillis()
+            )
+        }
+
+        // On-Device Project Workspace Sandbox (100% pure Kotlin, zero native shell/DCL)
+        val projectFiles = artifacts.filter { it.projectId == projectId }
+        val parts = clean.split(Regex("""\s+"""))
+        val verb = parts.firstOrNull().orEmpty().lowercase(Locale.US)
+        val arg1 = parts.getOrNull(1).orEmpty()
+
+        val (exitCode, output) = when {
+            verb == "help" -> 0 to "Workspace Sandbox Commands:\n• ls — list project artifact files\n• cat <path> — inspect artifact contents\n• grep <query> — search across project files\n• wc <path> — line/char metrics\n• test — run static syntax, brace & security checks\n• git status / git log — inspect local Git repository snapshots"
+            verb == "ls" -> {
+                if (projectFiles.isEmpty()) 0 to "(0 project artifact files yet)"
+                else 0 to projectFiles.joinToString("\n") { f ->
+                    "${f.relativePath}  (${f.content.lines().size} lines, ${f.content.length} chars, ${f.language})"
+                }
+            }
+            verb == "cat" -> {
+                val match = projectFiles.firstOrNull { it.relativePath.equals(arg1, ignoreCase = true) || it.relativePath.endsWith(arg1, ignoreCase = true) }
+                if (match != null) 0 to match.content.take(2400)
+                else 1 to "cat: '$arg1' not found in project sandbox."
+            }
+            verb == "grep" -> {
+                val query = clean.removePrefix("grep").trim().trim('"', '\'')
+                if (query.isBlank()) 1 to "Usage: grep <search_text>"
+                else {
+                    val hits = mutableListOf<String>()
+                    projectFiles.forEach { f ->
+                        f.content.lines().forEachIndexed { idx, line ->
+                            if (line.contains(query, ignoreCase = true)) {
+                                hits.add("${f.relativePath}:${idx + 1}: ${line.trim().take(100)}")
+                            }
+                        }
+                    }
+                    if (hits.isEmpty()) 0 to "0 matches for '$query'."
+                    else 0 to hits.take(25).joinToString("\n")
+                }
+            }
+            verb == "wc" -> {
+                val match = projectFiles.firstOrNull { it.relativePath.equals(arg1, ignoreCase = true) }
+                if (match != null) {
+                    val words = match.content.split(Regex("""\s+""")).count { it.isNotBlank() }
+                    0 to "${match.relativePath}: ${match.content.lines().size} lines, $words words, ${match.content.length} bytes"
+                } else 1 to "wc: '$arg1' not found."
+            }
+            verb == "test" -> {
+                if (projectFiles.isEmpty()) 0 to "No artifact files to test yet."
+                else {
+                    val reports = projectFiles.map { f -> f.relativePath to runArtifactStaticChecks(f.relativePath, f.content) }
+                    val passedAll = reports.all { it.second.passed }
+                    val body = reports.joinToString("\n") { (path, rep) ->
+                        "${if (rep.passed) "PASS" else "FAIL"} $path — ${rep.summary}"
+                    }
+                    (if (passedAll) 0 else 1) to body
+                }
+            }
+            verb == "git" && arg1.equals("status", ignoreCase = true) -> {
+                val latest = commits.firstOrNull { it.projectId == projectId }
+                val branch = latest?.branch ?: "main"
+                val head = latest?.shortHash ?: "uncommitted"
+                0 to buildString {
+                    appendLine("On branch $branch (HEAD $head)")
+                    appendLine("Tracked project workspace artifacts: ${projectFiles.size}")
+                    projectFiles.take(12).forEach { appendLine("  file: ${it.relativePath}") }
+                }.trim()
+            }
+            verb == "git" && arg1.equals("log", ignoreCase = true) -> {
+                val projCommits = commits.filter { it.projectId == projectId }.take(10)
+                if (projCommits.isEmpty()) 0 to "No local Git snapshots committed yet."
+                else 0 to projCommits.joinToString("\n") { c ->
+                    "${c.shortHash} (${c.branch}) ${c.message} [${c.changedFiles.size} file(s)]"
+                }
+            }
+            else -> 127 to "Unknown workspace sandbox command '$clean'. Run 'help' or switch to Paired Host Terminal for full desktop shell."
+        }
+
+        val dt = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+        return SandboxCommandAuditLog(
+            id = id,
+            projectId = projectId,
+            command = clean,
+            mode = mode,
+            requiresApproval = false,
+            status = "EXECUTED",
+            stdoutPreview = output,
+            exitCode = exitCode,
+            latencyMs = dt,
+            timestampMs = System.currentTimeMillis()
+        )
+    }
+
+    /**
+     * Pure-Kotlin Unified Diff builder with exact line additions/deletions & risk assessment.
+     */
+    fun createDiffProposal(
+        projectId: String,
+        relativePath: String,
+        summary: String,
+        originalContent: String,
+        proposedContent: String
+    ): CodingDiffProposal {
+        val cleanPath = relativePath.trim().ifBlank { "Main.kt" }
+        val (diffText, added, removed) = computeUnifiedDiff(cleanPath, originalContent, proposedContent)
+        val checks = runArtifactStaticChecks(cleanPath, proposedContent)
+        val lowerPath = cleanPath.lowercase(Locale.US)
+        val origLines = originalContent.lines().size.coerceAtLeast(1)
+        val riskLevel = when {
+            !checks.passed -> "HIGH"
+            lowerPath.contains("security") || lowerPath.contains("manifest") || lowerPath.contains("gradle") || lowerPath.contains("auth") -> "HIGH"
+            removed > (origLines * 0.45) && origLines >= 5 -> "HIGH"
+            added + removed > 12 -> "MEDIUM"
+            else -> "LOW"
+        }
+
+        return CodingDiffProposal(
+            id = "diff_${UUID.randomUUID().toString().take(8)}",
+            projectId = projectId,
+            relativePath = cleanPath,
+            summary = summary.trim().ifBlank { "Proposed update to $cleanPath" },
+            originalContent = originalContent,
+            proposedContent = proposedContent,
+            unifiedDiff = diffText,
+            linesAdded = added,
+            linesRemoved = removed,
+            riskLevel = riskLevel,
+            status = "PENDING_REVIEW",
+            testReportSummary = checks.summary,
+            testsPassed = checks.passed,
+            createdAtMs = System.currentTimeMillis()
+        )
+    }
+
+    fun computeUnifiedDiff(
+        relativePath: String,
+        original: String,
+        proposed: String
+    ): Triple<String, Int, Int> {
+        val a = if (original.isEmpty()) emptyList() else original.replace("\r\n", "\n").split("\n")
+        val b = if (proposed.isEmpty()) emptyList() else proposed.replace("\r\n", "\n").split("\n")
+
+        // LCS DP table (capped cleanly for mobile memory efficiency)
+        val n = a.size.coerceAtMost(400)
+        val m = b.size.coerceAtMost(400)
+        val dp = Array(n + 1) { IntArray(m + 1) }
+        for (i in n - 1 downTo 0) {
+            for (j in m - 1 downTo 0) {
+                dp[i][j] = if (a[i] == b[j]) dp[i + 1][j + 1] + 1 else maxOf(dp[i + 1][j], dp[i][j + 1])
+            }
+        }
+
+        val lines = mutableListOf<String>()
+        lines.add("--- a/$relativePath")
+        lines.add("+++ b/$relativePath")
+        var i = 0
+        var j = 0
+        var added = 0
+        var removed = 0
+        while (i < n || j < m) {
+            when {
+                i < n && j < m && a[i] == b[j] -> {
+                    lines.add(" ${a[i]}")
+                    i++
+                    j++
+                }
+                j < m && (i == n || dp[i][j + 1] >= dp[i + 1][j]) -> {
+                    lines.add("+${b[j]}")
+                    added++
+                    j++
+                }
+                i < n -> {
+                    lines.add("-${a[i]}")
+                    removed++
+                    i++
+                }
+            }
+        }
+        return Triple(lines.joinToString("\n"), added, removed)
+    }
+
+    /**
+     * Runs deterministic static verification (secret firewall, JSON syntax, balanced braces/brackets)
+     * before a Coding Agent diff proposal can be approved & applied.
+     */
+    fun runArtifactStaticChecks(relativePath: String, content: String): ArtifactCheckReport {
+        val issues = mutableListOf<String>()
+        val fw = SecurityEngine.inspectOutboundText(content)
+        if (!fw.allowed) {
+            issues.add("Secret Firewall violation: ${fw.matchedRule}")
+        }
+        if (content.isBlank()) {
+            issues.add("Proposed file content is empty.")
+        }
+
+        val lower = relativePath.lowercase(Locale.US)
+        if (lower.endsWith(".json")) {
+            val ok = runCatching { jsonValidator.parseToJsonElement(content) }.isSuccess
+            if (!ok) issues.add("Invalid JSON syntax.")
+        } else if (lower.endsWith(".kt") || lower.endsWith(".java") || lower.endsWith(".js") || lower.endsWith(".ts") || lower.endsWith(".css")) {
+            var curly = 0
+            var paren = 0
+            content.forEach { ch ->
+                when (ch) {
+                    '{' -> curly++
+                    '}' -> curly--
+                    '(' -> paren++
+                    ')' -> paren--
+                }
+            }
+            if (curly != 0) issues.add("Unbalanced curly braces (delta=$curly).")
+            if (paren != 0) issues.add("Unbalanced parentheses (delta=$paren).")
+        } else if (lower.endsWith(".html") || lower.endsWith(".htm")) {
+            if (!content.contains("<") || !content.contains(">")) {
+                issues.add("HTML artifact appears to contain no valid markup tags.")
+            }
+        }
+
+        val passed = issues.isEmpty()
+        val summary = if (passed) {
+            "All static checks passed (0 secrets, syntax/balance verified)."
+        } else {
+            issues.joinToString(" • ")
+        }
+        return ArtifactCheckReport(passed = passed, issues = issues, summary = summary)
+    }
+
+    fun createGitCommit(
+        projectId: String,
+        branch: String,
+        message: String,
+        artifacts: List<ProjectArtifactFile>,
+        authorAgent: String = "Ritav Coding Agent"
+    ): GitSandboxCommit {
+        val projFiles = artifacts.filter { it.projectId == projectId }.sortedBy { it.relativePath }
+        val payload = buildString {
+            append(branch).append('|').append(message).append('|').append(System.currentTimeMillis())
+            projFiles.forEach { append('|').append(it.relativePath).append(':').append(it.content.hashCode()) }
+        }
+        val sha = MessageDigest.getInstance("SHA-256")
+            .digest(payload.toByteArray(Charsets.UTF_8))
+            .take(4)
+            .joinToString("") { "%02x".format(it) }
+        return GitSandboxCommit(
+            id = "git_${UUID.randomUUID().toString().take(8)}",
+            projectId = projectId,
+            shortHash = sha,
+            branch = branch.trim().ifBlank { "main" },
+            message = message.trim().ifBlank { "Workspace snapshot commit" },
+            changedFiles = projFiles.map { it.relativePath },
+            authorAgent = authorAgent,
+            timestampMs = System.currentTimeMillis()
+        )
+    }
+
+    private fun cleanInlineText(raw: String): String {
+        return stripTagRegex.replace(raw, " ")
+            .replace("&nbsp;", " ")
+            .replace("&amp;", "&")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+    }
+
+    private fun extractHtmlAttr(attrs: String, name: String): String {
+        val r = Regex("""\b$name\s*=\s*["']([^"']*)["']""", RegexOption.IGNORE_CASE)
+        return r.find(attrs)?.groupValues?.get(1)?.trim().orEmpty()
+    }
+}

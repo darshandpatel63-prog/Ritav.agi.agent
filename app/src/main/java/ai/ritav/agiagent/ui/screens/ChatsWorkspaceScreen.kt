@@ -33,6 +33,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Groups
@@ -89,6 +90,7 @@ import ai.ritav.agiagent.ui.chat.ProjectArtifactsAndPreviewDialog
 import ai.ritav.agiagent.ui.chat.StreamingAgentBubble
 import ai.ritav.agiagent.ui.chat.TaskPipelineDialog
 import ai.ritav.agiagent.ui.chat.WorkspaceStudioTab
+import ai.ritav.agiagent.ui.knowledge.KnowledgeHubAndTeamDialog
 import ai.ritav.agiagent.ui.components.AgentSpiritAvatar
 import ai.ritav.agiagent.ui.components.CuteProcessingAvatar
 import ai.ritav.agiagent.ui.components.LiveStatusBeacon
@@ -117,6 +119,7 @@ fun ChatsWorkspaceScreen(
     var showModelPicker by remember { mutableStateOf(false) }
     var showAgentInspector by remember { mutableStateOf(false) }
     var showVectorStudio by remember { mutableStateOf(false) }
+    var showKnowledgeHub by remember { mutableStateOf(false) }
     var showTaskPipeline by remember { mutableStateOf(false) }
 
     var showArtifactsPreviewDialog by remember { mutableStateOf(false) }
@@ -437,6 +440,12 @@ fun ChatsWorkspaceScreen(
                         label = { Text("VecDB (${uiState.vectorStats.totalVectors})", style = MaterialTheme.typography.labelSmall) },
                         leadingIcon = { Icon(Icons.Default.Memory, null, tint = glass.neonMint, modifier = Modifier.size(15.dp)) },
                         modifier = Modifier.testTag("chat_open_vector_studio_chip")
+                    )
+                    AssistChip(
+                        onClick = { showKnowledgeHub = true },
+                        label = { Text("Knowledge (${uiState.activeProjectKnowledgeDocs.size})", style = MaterialTheme.typography.labelSmall) },
+                        leadingIcon = { Icon(Icons.Default.AutoStories, null, tint = glass.neonCyan, modifier = Modifier.size(15.dp)) },
+                        modifier = Modifier.testTag("chat_open_knowledge_hub_chip")
                     )
                     if (activeGroup != null) {
                         AssistChip(
@@ -806,6 +815,28 @@ fun ChatsWorkspaceScreen(
             uiState = uiState,
             viewModel = viewModel,
             onDismiss = { showVectorStudio = false }
+        )
+    }
+
+    if (showKnowledgeHub) {
+        KnowledgeHubAndTeamDialog(
+            projectName = uiState.activeProject?.name ?: strings.appTitle,
+            activeAgents = uiState.activeProjectAgents,
+            documents = uiState.activeProjectKnowledgeDocs,
+            traces = uiState.activeProjectMultiAgentTraces,
+            evaluations = uiState.activeProjectRagEvaluations,
+            onImportSafDocument = { uri, scope, agId ->
+                viewModel.importKnowledgeDocumentFromUri(uri, scope, agId)
+            },
+            onIngestPastedDocument = { title, file, content, scope, agId ->
+                viewModel.ingestPastedKnowledgeDocument(title, file, content, scope, agId)
+            },
+            onDeleteDocument = { docId -> viewModel.deleteKnowledgeDocument(docId) },
+            onTestRagQuery = { q -> viewModel.runRagCitationTestAndEval(q) },
+            onRunMultiAgentMission = { mode, goal, maxH, onStep ->
+                viewModel.runMultiAgentTeamMission(mode, goal, maxH, onStep)
+            },
+            onDismiss = { showKnowledgeHub = false }
         )
     }
 

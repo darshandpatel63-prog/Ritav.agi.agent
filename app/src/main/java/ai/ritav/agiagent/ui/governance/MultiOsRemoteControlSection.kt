@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Launch
 import androidx.compose.material.icons.filled.PhoneIphone
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.AlertDialog
@@ -63,7 +64,8 @@ fun MultiOsRemoteControlSection(
     onAddDevice: (name: String, platform: RemoteOsPlatform, hostUrl: String, token: String) -> Unit,
     onRemoveDevice: (String) -> Unit,
     onPingDevice: (String) -> Unit,
-    onExecuteAction: (deviceId: String, action: String, target: String) -> Unit
+    onExecuteAction: (deviceId: String, action: String, target: String) -> Unit,
+    onOpenPersonalHostStudio: (() -> Unit)? = null
 ) {
     val glass = LocalRitavGlass.current
     var showAddDialog by remember { mutableStateOf(false) }
@@ -71,18 +73,31 @@ fun MultiOsRemoteControlSection(
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         ProMaxSectionHeader(
             icon = Icons.Default.Devices,
-            title = "Multi-OS Full Device Control",
-            subtitle = "Pair & control Windows, macOS, Linux & iOS from Ritav agents (Launch apps, open URLs, run OS commands).",
+            title = "Ritav Personal Host & Remote Control",
+            subtitle = "QR Pairing, LAN → VPN/Mesh → E2EE Relay, Host Permissions & Honest Offline Reporting.",
             tint = glass.neonCyan,
             trailing = {
-                Button(
-                    onClick = { showAddDialog = true },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier.testTag("pair_remote_os_btn")
-                ) {
-                    Icon(Icons.Default.Add, null, modifier = Modifier.size(15.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Pair OS", style = MaterialTheme.typography.labelSmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (onOpenPersonalHostStudio != null) {
+                        OutlinedButton(
+                            onClick = onOpenPersonalHostStudio,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.testTag("open_personal_host_studio_btn")
+                        ) {
+                            Icon(Icons.Default.QrCode2, null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("QR & Relay", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                    Button(
+                        onClick = { showAddDialog = true },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.testTag("pair_remote_os_btn")
+                    ) {
+                        Icon(Icons.Default.Add, null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Pair OS", style = MaterialTheme.typography.labelSmall)
+                    }
                 }
             }
         )
