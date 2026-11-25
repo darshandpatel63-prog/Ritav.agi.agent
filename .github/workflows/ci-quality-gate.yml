@@ -39,7 +39,10 @@ jobs:
           fi
           GLSLC="$ANDROID_HOME/ndk/$NDK_VERSION/shader-tools/linux-x86_64/glslc"
           test -x "$GLSLC"
-          bash third_party/llama.kt/scripts/gen-vulkan-shaders.sh "$GLSLC"
+          export PATH="$(dirname "$GLSLC"):$PATH"
+          # This vendors the exact llama.cpp + llama.rn sources required by CMake,
+          # applies their pinned compatibility patches, and generates Vulkan shaders.
+          bash third_party/llama.kt/scripts/bootstrap.sh
           ANDROID_HOME="$ANDROID_HOME" bash third_party/llama.kt/scripts/build-opencl.sh
 
 
