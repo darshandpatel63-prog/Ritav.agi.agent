@@ -229,7 +229,8 @@ class LocalAndByokIntelligenceRepository(
                         prefix = injectionPrefix + "> **Budget Guard Active**: ${budgetVerdict.reason} Auto-switched to $0 On-Device Local Runtime.\n\n",
                         reasonNote = "On-Device Fallback (Budget Limit Reached)",
                         retrievedMemories = retrievedMemories,
-                        userPreferences = userPreferences
+                        userPreferences = userPreferences,
+                        recentHistory = recentHistory
                     )
                 } else {
                     return@withContext AgentReplyResult(

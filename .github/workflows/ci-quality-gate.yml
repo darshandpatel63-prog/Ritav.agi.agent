@@ -29,7 +29,12 @@ jobs:
           NDK_VERSION="27.2.12479018"
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           if [ ! -d "$ANDROID_HOME/ndk/$NDK_VERSION" ]; then
-            yes | "$SDKMANAGER" --licenses >/dev/null
+            # sdkmanager may close stdin after all licenses are accepted; with pipefail
+            # that can surface as a harmless Broken pipe from yes. Package installation
+            # below remains the definitive license-acceptance check.
+            if ! yes | "$SDKMANAGER" --licenses >/dev/null; then
+              echo "sdkmanager closed the license input; verifying with the NDK install command."
+            fi
             "$SDKMANAGER" "ndk;$NDK_VERSION"
           fi
           GLSLC="$ANDROID_HOME/ndk/$NDK_VERSION/shader-tools/linux-x86_64/glslc"
