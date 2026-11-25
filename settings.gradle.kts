@@ -1,4 +1,7 @@
 pluginManagement {
+    plugins {
+        id("com.android.library") version "9.1.1"
+    }
     repositories {
         google {
             content {
@@ -21,3 +24,6 @@ dependencyResolutionManagement {
 
 rootProject.name = "RitavAgiAgent"
 include(":app")
+
+include(":llama-kt")
+project(":llama-kt").projectDir = file("third_party/llama.kt/llama-kt")

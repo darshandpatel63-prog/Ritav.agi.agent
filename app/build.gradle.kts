@@ -11,7 +11,9 @@ android {
 
     defaultConfig {
         applicationId = "ai.ritav.agiagent"
-        minSdk = 24
+        // llama.kt requires Android 10+ and the arm64-v8a native ABI.
+        minSdk = 29
+        ndk { abiFilters += "arm64-v8a" }
         targetSdk = 36
         versionCode = 1
         versionName = "2.1.0"
@@ -76,6 +78,7 @@ android {
 }
 
 dependencies {
+    implementation(project(":llama-kt"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)

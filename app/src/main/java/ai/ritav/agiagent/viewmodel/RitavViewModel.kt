@@ -298,7 +298,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
     private val prefsRepo = PreferencesRepository(application)
     private val telemetryProvider = DeviceTelemetryProvider(application)
     private val vault = KeystoreSecretVault(application)
-    private val aiRepo = LocalAndByokIntelligenceRepository(vault, vectorRepo)
+    private val aiRepo = LocalAndByokIntelligenceRepository(application, vault, vectorRepo)
     private val workflowEngine = WorkflowExecutionEngine(application, aiRepo, vectorRepo)
     private val researchHttpClient = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)

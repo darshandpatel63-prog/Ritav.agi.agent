@@ -14,3 +14,6 @@
 -keepclasseswithmembers class ai.ritav.agiagent.domain.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+
+# Keep JNI class/method names used by the llama.cpp native bridge.
+-keep class com.tensai.llamakt.** { *; }

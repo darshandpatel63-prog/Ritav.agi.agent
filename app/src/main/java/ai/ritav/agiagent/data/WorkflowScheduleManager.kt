@@ -78,7 +78,7 @@ class WorkflowScheduleWorker(
         val workspaceRepo = LocalWorkspaceRepository(db.workspaceDao())
         val vectorRepo = LocalVectorMemoryRepository(db.vectorMemoryDao())
         val vault = KeystoreSecretVault(applicationContext)
-        val aiRepo = LocalAndByokIntelligenceRepository(vault)
+        val aiRepo = LocalAndByokIntelligenceRepository(applicationContext, vault)
         val engine = WorkflowExecutionEngine(applicationContext, aiRepo, vectorRepo)
 
         val snapshot = workspaceRepo.loadOrSeed { SeedWorkspaceFactory.createInitialWorkspace() }

@@ -83,14 +83,14 @@ object AiModelRuntimeEngine {
     fun defaultRegistryCatalog(): List<ModelRegistryEntry> = listOf(
         ModelRegistryEntry(
             id = "reg_on_device_core",
-            modelId = "ritav-on-device-core",
-            displayName = "Ritav On-Device Core (Offline)",
+            modelId = "local-gguf-import-required",
+            displayName = "On-Device GGUF (import required)",
             providerType = ProviderType.ON_DEVICE_LOCAL,
             isLocal = true,
-            endpointUrl = "local://on-device-runtime",
-            contextWindowTokens = 16_384,
-            supportsToolCalling = true,
-            supportsStructuredJson = true,
+            endpointUrl = "local://gguf-runtime",
+            contextWindowTokens = 2_048,
+            supportsToolCalling = false,
+            supportsStructuredJson = false,
             inputCostPer1MTokensUsd = 0.0,
             outputCostPer1MTokensUsd = 0.0,
             familyLabel = "on-device"

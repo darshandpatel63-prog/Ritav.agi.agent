@@ -45,3 +45,25 @@ The full proprietary license is in [\`LICENSE\`](LICENSE.md).
 ## Personal Host security status
 
 The desktop bridge's initial hardening work is documented in [Personal Host Security — Phase 1](docs/PERSONAL_HOST_SECURITY_PHASE_1.md). It is local-only by default, requires signed replay-protected POST requests, and does not enable arbitrary remote shell execution. The current desktop bridge is plain HTTP and must not be exposed through public port-forwarding.
+
+## True on-device GGUF runtime
+
+Android can run imported GGUF instruct models locally through the pinned
+[`tensai-app/llama.kt`](https://github.com/tensai-app/llama.kt) JNI runtime
+(`llama.cpp`). Import a model from **Settings → AI Models → On-device GGUF**.
+The file is copied to Ritav's private, non-backed-up app storage. Inference uses
+the device CPU by default and does not call Ollama, a hosted endpoint, or a
+developer server. No model is bundled or downloaded automatically.
+
+This runtime currently targets **Android 10+ (API 29+) and arm64-v8a only**.
+GPU offload is intentionally not enabled by default. The legacy deterministic
+local response templates remain available only as an explicitly labelled
+fallback when no GGUF model is selected; they are not generative AI.
+Builds must initialize the pinned submodule and native prerequisites before
+running Gradle:
+
+```bash
+git submodule update --init --depth 1 third_party/llama.kt
+git -C third_party/llama.kt submodule update --init --depth 1 \
+  third_party/OpenCL-Headers third_party/OpenCL-ICD-Loader third_party/llama.cpp
+```

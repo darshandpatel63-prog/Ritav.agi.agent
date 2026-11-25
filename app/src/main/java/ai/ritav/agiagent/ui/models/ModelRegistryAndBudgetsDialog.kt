@@ -1,5 +1,9 @@
 package ai.ritav.agiagent.ui.models
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -58,6 +62,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ai.ritav.agiagent.data.AiModelRuntimeEngine
+import ai.ritav.agiagent.data.LocalGgufModelRuntime
 import ai.ritav.agiagent.data.ToolCallTraceEntry
 import ai.ritav.agiagent.domain.AgentNode
 import ai.ritav.agiagent.domain.AiBudgetAndPrivacyPolicy
@@ -90,6 +95,28 @@ fun ModelRegistryAndBudgetsDialog(
     onDismiss: () -> Unit
 ) {
     val glass = LocalRitavGlass.current
+    val appContext = LocalContext.current.applicationContext
+    var ggufModels by remember { mutableStateOf<List<LocalGgufModelRuntime.LocalGgufModelInfo>>(emptyList()) }
+    var ggufImporting by remember { mutableStateOf(false) }
+    var ggufWorkingModelId by remember { mutableStateOf<String?>(null) }
+    var ggufStatus by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        ggufModels = runCatching { LocalGgufModelRuntime.listModels(appContext) }.getOrDefault(emptyList())
+    }
+    val ggufPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            ggufImporting = true
+            ggufStatus = "Copying and validating the selected GGUF in private device storage…"
+            runCatching { LocalGgufModelRuntime.importModel(appContext, uri) }
+                .onSuccess { imported ->
+                    runCatching { LocalGgufModelRuntime.setActiveModel(appContext, imported.id) }
+                    ggufModels = LocalGgufModelRuntime.listModels(appContext)
+                    ggufStatus = "Imported and selected ${imported.displayName}. It will load on the device when first used."
+                }
+                .onFailure { error -> ggufStatus = "Import failed: ${error.message ?: "Invalid GGUF file"}" }
+            ggufImporting = false
+        }
+    }
     val scope = rememberCoroutineScope()
     val normPolicy = remember(budgetPolicy) { AiModelRuntimeEngine.normalizedPolicyForToday(budgetPolicy) }
     val catalog = remember(modelRegistry) { AiModelRuntimeEngine.mergedCatalog(modelRegistry) }
@@ -163,6 +190,12 @@ fun ModelRegistryAndBudgetsDialog(
                         onClick = { selectedTab = 2 },
                         text = { Text("Budgets & Tools", style = MaterialTheme.typography.labelSmall) },
                         modifier = Modifier.testTag("models_tab_budgets")
+                    )
+                    Tab(
+                        selected = selectedTab == 3,
+                        onClick = { selectedTab = 3 },
+                        text = { Text("On-device GGUF", style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.testTag("models_tab_gguf")
                     )
                 }
 
@@ -392,6 +425,91 @@ fun ModelRegistryAndBudgetsDialog(
                                             Text("Assign", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                                         }
                                     }
+                                }
+                            }
+                        }
+                    }
+
+                    3 -> {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("True local inference: choose a GGUF file from your device. Model weights are copied into Ritav's private app storage; prompts are processed on this phone with the CPU runtime and are not sent to an API or server.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Button(
+                                onClick = { ggufPicker.launch(arrayOf("*/*")) },
+                                enabled = !ggufImporting && ggufWorkingModelId == null,
+                                modifier = Modifier.fillMaxWidth().testTag("import_gguf_model_btn"),
+                                colors = ButtonDefaults.buttonColors(containerColor = VerifiedMint, contentColor = Color.Black)
+                            ) {
+                                if (ggufImporting) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.Black)
+                                else Icon(Icons.Default.Memory, null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(if (ggufImporting) "Importing & validating…" else "Import GGUF from device")
+                            }
+                            Text("Start with a small instruct model (around 0.5B–3B parameters, Q4 quantization). Larger models need substantially more RAM and storage. Ritav does not download models automatically.", style = MaterialTheme.typography.labelSmall, color = SolarAmber)
+                            ggufStatus?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = if (it.startsWith("Import failed") || it.startsWith("Load failed")) BiolumCoral else VerifiedMint) }
+                            if (ggufModels.isEmpty()) Text("No valid GGUF models imported yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            ggufModels.forEach { model ->
+                                Surface(shape = RoundedCornerShape(12.dp), color = glass.glassTop, border = BorderStroke(1.dp, (if (model.isSelected) VerifiedMint else ElectricCyan).copy(alpha = 0.38f)), modifier = Modifier.fillMaxWidth()) {
+                                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                        Text(model.displayName, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                        Text("${model.architecture} • ${model.quantLabel} • ${model.sizeLabel}", style = MaterialTheme.typography.labelSmall, color = ElectricCyan)
+                                        Text("${model.parameterLabel} • Context ${model.contextLength}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        if (model.isSelected || model.isLoaded) Text(listOfNotNull(if (model.isSelected) "Selected for local agents" else null, if (model.isLoaded) "Loaded in RAM" else null).joinToString(" • "), style = MaterialTheme.typography.labelSmall, color = VerifiedMint)
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            OutlinedButton(onClick = {
+                                                scope.launch {
+                                                    runCatching { LocalGgufModelRuntime.setActiveModel(appContext, model.id) }
+                                                        .onSuccess {
+                                                            ggufModels = LocalGgufModelRuntime.listModels(appContext)
+                                                            ggufStatus = "${model.displayName} selected. It will auto-load on the next local agent request."
+                                                        }
+                                                        .onFailure { ggufStatus = "Selection failed: ${it.message}" }
+                                                }
+                                            }, enabled = ggufWorkingModelId == null && !model.isSelected, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 1.dp)) {
+                                                Text(if (model.isSelected) "Selected" else "Use for AI", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                            Button(onClick = {
+                                                scope.launch {
+                                                    ggufWorkingModelId = model.id
+                                                    ggufStatus = "Loading model into device memory…"
+                                                    runCatching { LocalGgufModelRuntime.setActiveModel(appContext, model.id); LocalGgufModelRuntime.loadModel(appContext, model.id) }
+                                                        .onSuccess {
+                                                            ggufModels = LocalGgufModelRuntime.listModels(appContext)
+                                                            ggufStatus = "Loaded on-device CPU runtime: ${model.displayName}."
+                                                        }
+                                                        .onFailure { ggufStatus = "Load failed: ${it.message ?: "Device could not load this model"}" }
+                                                    ggufWorkingModelId = null
+                                                }
+                                            }, enabled = ggufWorkingModelId == null && !model.isLoaded, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 1.dp), colors = ButtonDefaults.buttonColors(containerColor = VerifiedMint, contentColor = Color.Black)) {
+                                                Text(if (ggufWorkingModelId == model.id) "Loading…" else if (model.isLoaded) "Loaded" else "Load now", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                            TextButton(onClick = {
+                                                scope.launch {
+                                                    runCatching { LocalGgufModelRuntime.removeModel(appContext, model.id) }
+                                                        .onSuccess {
+                                                            ggufModels = LocalGgufModelRuntime.listModels(appContext)
+                                                            ggufStatus = "Removed ${model.displayName} from private model storage."
+                                                        }
+                                                        .onFailure { ggufStatus = "Remove failed: ${it.message}" }
+                                                }
+                                            }, enabled = ggufWorkingModelId == null, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 1.dp)) {
+                                                Text("Remove", style = MaterialTheme.typography.labelSmall, color = BiolumCoral)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (LocalGgufModelRuntime.currentLoadedModelId() != null) {
+                                OutlinedButton(onClick = {
+                                    scope.launch {
+                                        LocalGgufModelRuntime.unloadModel()
+                                        ggufModels = LocalGgufModelRuntime.listModels(appContext)
+                                        ggufStatus = "Model unloaded from RAM. The selected GGUF remains in private storage."
+                                    }
+                                }, enabled = ggufWorkingModelId == null, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Unload model from RAM")
                                 }
                             }
                         }
