@@ -272,8 +272,7 @@ class LocalAndByokIntelligenceRepository(
                 userMessage = minimizedUser.sanitizedText,
                 recentHistory = effectiveHistory,
                 retrievedMemories = retrievedMemories,
-                userPreferences = userPreferences,
-                recentHistory = recentHistory
+                userPreferences = userPreferences
             )
 
             if (remoteOutcome.isSuccess) {
