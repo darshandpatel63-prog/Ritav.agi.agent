@@ -75,7 +75,7 @@ object AiModelRuntimeEngine {
     private val ssnRegex = Regex("""\b\d{3}-\d{2}-\d{4}\b""")
     private val ipv4Regex = Regex("""\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b""")
 
-    private val toolCallBlockRegex = Regex("""\[\[TOOL_CALL:\s*(\{.*?\})\s*]]""", setOf(RegexOption.DOT_MATCHES_ALL))
+    private val toolCallMarkerRegex = Regex("""\[\[TOOL_CALL:\s*""")
 
     /**
      * Built-in curated catalog of compatible cloud + local models (merged with live-discovered Ollama/LM Studio models).
@@ -479,19 +479,58 @@ object AiModelRuntimeEngine {
     fun parseStructuredToolCalls(text: String, maxCalls: Int = 4): List<ParsedToolInvocation> {
         if (text.isBlank()) return emptyList()
         val limit = maxCalls.coerceIn(1, 6)
+        val fence = String(charArrayOf(96, 96, 96))
+        val executableText = text.replace(Regex("(?s)" + Regex.escape(fence) + ".*?" + Regex.escape(fence)), "")
         val calls = mutableListOf<ParsedToolInvocation>()
-        // Never execute marker-looking text quoted inside Markdown code examples.
-        val executableText = text.replace(Regex("""(?s)```.*?```"""), "")
-        for (match in toolCallBlockRegex.findAll(executableText)) {
+
+        for (marker in toolCallMarkerRegex.findAll(executableText)) {
             if (calls.size >= limit) break
-            val rawJson = match.groupValues[1]
-            val obj = runCatching { jsonParser.parseToJsonElement(rawJson).jsonObject }.getOrNull() ?: continue
+            var cursor = marker.range.last + 1
+            while (cursor < executableText.length && executableText[cursor].isWhitespace()) cursor++
+            if (cursor >= executableText.length || executableText[cursor] != '{') continue
+
+            val jsonStart = cursor
+            var depth = 0
+            var inString = false
+            var escaped = false
+            var jsonEnd = -1
+            while (cursor < executableText.length) {
+                val ch = executableText[cursor]
+                if (inString) {
+                    if (escaped) escaped = false
+                    else if (ch == '\\') escaped = true
+                    else if (ch == '"') inString = false
+                } else {
+                    when (ch) {
+                        '"' -> inString = true
+                        '{' -> depth++
+                        '}' -> {
+                            depth--
+                            if (depth == 0) {
+                                jsonEnd = cursor
+                                break
+                            }
+                        }
+                    }
+                }
+                cursor++
+            }
+            if (jsonEnd < jsonStart) continue
+            val suffixStart = jsonEnd + 1
+            val closingMarker = executableText.indexOf("]]", suffixStart)
+            if (closingMarker < 0 || executableText.substring(suffixStart, closingMarker).isNotBlank()) continue
+
+            val obj = runCatching {
+                jsonParser.parseToJsonElement(executableText.substring(jsonStart, jsonEnd + 1)).jsonObject
+            }.getOrNull() ?: continue
             val name = (obj["name"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-            if (name.isBlank()) continue
+            if (name.isBlank() || name.length > 128) continue
             val argsObj = obj["arguments"] as? JsonObject
             val argsMap = buildMap {
-                argsObj?.forEach { (k, v) ->
-                    put(k, (v as? JsonPrimitive)?.contentOrNull ?: v.toString())
+                argsObj?.forEach { (key, value) ->
+                    if (key.length <= 128) {
+                        put(key, (value as? JsonPrimitive)?.contentOrNull ?: value.toString().take(8_000))
+                    }
                 }
             }
             calls.add(ParsedToolInvocation(toolName = name, arguments = argsMap))
