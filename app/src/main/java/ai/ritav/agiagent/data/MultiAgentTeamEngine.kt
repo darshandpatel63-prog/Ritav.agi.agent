@@ -60,7 +60,8 @@ object MultiAgentTeamEngine {
 
         // Retrieve local RAG context once for verifiable grounding across the team
         val recallHits = if (injectedRagHits.isNotEmpty()) {
-            injectedRagHits
+            // Never trust a caller-supplied retrieval bundle to preserve project scope.
+            injectedRagHits.filter { it.entity.projectId == project.id }
         } else if (vectorRepo != null) {
             vectorRepo.semanticSearch(
                 query = goal,
