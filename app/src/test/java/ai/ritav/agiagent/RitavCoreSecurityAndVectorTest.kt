@@ -3,6 +3,7 @@ package ai.ritav.agiagent
 import ai.ritav.agiagent.data.AgentReplyResult
 import ai.ritav.agiagent.data.AiIntelligenceRepository
 import ai.ritav.agiagent.data.AiModelRuntimeEngine
+import ai.ritav.agiagent.data.AgentProtocolRuntime
 import ai.ritav.agiagent.data.AppThemeMode
 import ai.ritav.agiagent.data.ComputerUseAndCodingEngine
 import ai.ritav.agiagent.data.EcosystemMarketplaceEngine
@@ -1625,6 +1626,56 @@ class RitavCoreSecurityAndVectorTest {
         assertTrue(guide.contains("ritav-control-plane"))
         assertTrue(guide.contains("gpu-pool"))
         assertTrue(guide.contains("AES-256-GCM"))
+    }
+
+    @Test
+    fun phase4ProtocolToolsRequireApprovalAndPublicEndpointsRequireTls() = runBlocking {
+        assertTrue(SecurityEngine.isExplicitLocalEndpoint("http://192.168.1.20:8765/mcp"))
+        assertTrue(SecurityEngine.isExplicitLocalEndpoint("http://localhost:3000/mcp"))
+        assertFalse(SecurityEngine.isExplicitLocalEndpoint("http://public.example.org/mcp"))
+        assertFalse(
+            SecurityEngine.validateEndpointUrl(
+                "http://public.example.org/mcp",
+                markedAsLocalServer = SecurityEngine.isExplicitLocalEndpoint("http://public.example.org/mcp")
+            ).allowed
+        )
+        assertTrue(
+            SecurityEngine.validateEndpointUrl(
+                "https://public.example.org/mcp",
+                markedAsLocalServer = SecurityEngine.isExplicitLocalEndpoint("https://public.example.org/mcp")
+            ).allowed
+        )
+
+        val mcp = ProtocolInteropEndpoint(
+            id = "mcp_approval_test",
+            name = "Approval Test MCP",
+            protocolType = "MCP_SERVER",
+            endpointUrl = "https://mcp.example.org",
+            verifiedStatus = "VERIFIED"
+        )
+        val mcpResult = AgentProtocolRuntime.callMcpTool(
+            endpoint = mcp,
+            toolName = "read_status",
+            argumentsJson = "{}",
+            approved = false
+        )
+        assertTrue(mcpResult.isFailure)
+        assertTrue(mcpResult.exceptionOrNull()?.message.orEmpty().contains("APPROVAL_REQUIRED"))
+
+        val a2a = ProtocolInteropEndpoint(
+            id = "a2a_approval_test",
+            name = "Approval Test A2A",
+            protocolType = "A2A_CARD",
+            endpointUrl = "https://agent.example.org",
+            verifiedStatus = "VERIFIED"
+        )
+        val a2aResult = AgentProtocolRuntime.sendA2aTask(
+            endpoint = a2a,
+            taskText = "Run a harmless test task",
+            approved = false
+        )
+        assertTrue(a2aResult.isFailure)
+        assertTrue(a2aResult.exceptionOrNull()?.message.orEmpty().contains("APPROVAL_REQUIRED"))
     }
 
     @Test
