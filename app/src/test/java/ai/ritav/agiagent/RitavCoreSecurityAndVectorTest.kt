@@ -1790,6 +1790,39 @@ class RitavCoreSecurityAndVectorTest {
     }
 
     @Test
+    fun structuredLocalToolCallsAreBoundedSafeAndIgnoreFencedText() = runBlocking {
+        val parsed = AiModelRuntimeEngine.parseStructuredToolCalls(
+            "[[TOOL_CALL: {\\"name\\":\\"calculator\\",\\"arguments\\":{\\"expression\\":\\"12 * (4 + 5)\\"}}]]",
+            maxCalls = 12
+        )
+        assertEquals(1, parsed.size)
+        assertEquals("calculator", parsed.single().toolName)
+        val calculated = AiModelRuntimeEngine.executeBuiltInTool(parsed.single(), 1, "p_tools")
+        assertTrue(calculated.success)
+        assertEquals("108", calculated.output)
+
+        val calls = (1..8).joinToString("\\n") {
+            "[[TOOL_CALL: {\\"name\\":\\"get_device_clock\\",\\"arguments\\":{}}]]"
+        }
+        assertEquals(6, AiModelRuntimeEngine.parseStructuredToolCalls(calls, maxCalls = 20).size)
+
+        val fence = Char(96).toString().repeat(3)
+        val fenced = fence + "text\\n[[TOOL_CALL: {\\"name\\":\\"calculator\\",\\"arguments\\":{\\"expression\\":\\"1+1\\"}}]]\\n" + fence
+        assertTrue(
+            "Tool markers inside fenced code must remain inert",
+            AiModelRuntimeEngine.parseStructuredToolCalls(fenced).isEmpty()
+        )
+
+        val unknown = AiModelRuntimeEngine.parseStructuredToolCalls(
+            "[[TOOL_CALL: {\\"name\\":\\"shell\\",\\"arguments\\":{\\"command\\":\\"id\\"}}]]"
+        ).single()
+        val blocked = AiModelRuntimeEngine.executeBuiltInTool(unknown, 1, "p_tools")
+        assertFalse("Unknown tool names must not run", blocked.success)
+        assertTrue(blocked.output.contains("Blocked: Unknown tool"))
+        assertTrue(AiModelRuntimeEngine.evaluateSafeArithmetic("1 / 0").isFailure)
+    }
+
+    @Test
     fun phase4ProtocolToolsRequireApprovalAndPublicEndpointsRequireTls() = runBlocking {
         assertTrue(SecurityEngine.isExplicitLocalEndpoint("http://192.168.1.20:8765/mcp"))
         assertTrue(SecurityEngine.isExplicitLocalEndpoint("http://localhost:3000/mcp"))
