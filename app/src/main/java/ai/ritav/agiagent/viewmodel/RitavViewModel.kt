@@ -3775,15 +3775,31 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             showBanner(urlVerdict.reason)
             return
         }
+        val canonicalOrigin = ComputerUseAndCodingEngine.normalizeWebsiteOrigin(cleanOrigin).getOrElse { error ->
+            showBanner(error.message ?: "Invalid website origin.")
+            return
+        }
+        if (browserConnectorId != null) {
+            val parentBrowser = _uiState.value.workspace.connectors.firstOrNull {
+                it.id == browserConnectorId &&
+                    it.projectId == proj.id &&
+                    it.kind.equals("Browser", ignoreCase = true) &&
+                    it.status == ConnectorStatus.CONNECTED
+            }
+            if (parentBrowser == null) {
+                showBanner("Select a connected Browser connector in the active project.")
+                return
+            }
+        }
 
         val entry = ConnectorEntry(
             id = "conn_${UUID.randomUUID().toString().take(8)}",
             projectId = proj.id,
             name = cleanName,
             kind = "Website",
-            originOrPackage = cleanOrigin,
+            originOrPackage = canonicalOrigin,
             status = ConnectorStatus.CONNECTED,
-            capabilities = capabilities.ifEmpty { listOf(WebsiteCapability.READ) },
+            capabilities = capabilities.distinct().ifEmpty { listOf(WebsiteCapability.READ) },
             assignedAgentIds = _uiState.value.activeProjectAgents.take(1).map { it.id },
             parentBrowserId = browserConnectorId,
             lastDiagnosticNote = "HTTPS origin validated • Scoped explicitly beneath browser (§21)"
@@ -5085,25 +5101,74 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
         selector: String = "",
         inputValue: String = "",
         approved: Boolean = false,
-        hostId: String? = null
+        hostId: String? = null,
+        websiteConnectorId: String? = null,
+        agentId: String? = null
     ): BrowserDomActionRecord {
         val state = _uiState.value
         val project = state.activeProject ?: state.workspace.projects.first()
+        val activeWebsiteConnectors = state.workspace.connectors.filter {
+            it.projectId == project.id &&
+                it.kind.equals("Website", ignoreCase = true) &&
+                it.status == ConnectorStatus.CONNECTED
+        }
+        val selectedWebsite = websiteConnectorId?.let { id -> activeWebsiteConnectors.firstOrNull { it.id == id } }
+        val agent = agentId?.let { id -> state.workspace.agents.firstOrNull { it.id == id } }
+        val accessFailure = when {
+            websiteConnectorId.isNullOrBlank() -> "Select a connected website connector before running browser actions."
+            selectedWebsite == null -> "Selected website connector is missing, revoked, unavailable, or outside the active project."
+            agentId != null && agent == null -> "The requested agent is missing from the active workspace."
+            else -> ComputerUseAndCodingEngine.evaluateWebsiteConnectorAccess(
+                connector = selectedWebsite,
+                projectId = project.id,
+                targetUrl = url,
+                actionType = actionType,
+                agent = agent
+            ).exceptionOrNull()?.message
+        }
+        val allowedWebsiteOrigins = activeWebsiteConnectors.mapNotNull { connector ->
+            ComputerUseAndCodingEngine.evaluateWebsiteConnectorAccess(
+                connector = connector,
+                projectId = project.id,
+                targetUrl = connector.originOrPackage,
+                actionType = actionType,
+                agent = agent
+            ).getOrNull()
+        }.toSet()
         val host = hostId?.let { id -> state.workspace.remoteDevices.firstOrNull { it.id == id } }
             ?: state.workspace.remoteDevices.firstOrNull { !it.revoked }
         val identity = state.workspace.localDeviceIdentity ?: PersonalHostEngine.createLocalDeviceIdentity()
 
-        val record = ComputerUseAndCodingEngine.executeBrowserDomAction(
-            projectId = project.id,
-            isLocalOnlyProject = project.isLocalOnly,
-            url = url,
-            actionType = actionType,
-            selector = selector,
-            inputValue = inputValue,
-            approved = approved,
-            pairedHost = host,
-            controllerIdentity = identity,
-            vault = vault
+        val rawRecord = if (accessFailure != null) {
+            BrowserDomActionRecord(
+                id = "brow_${UUID.randomUUID().toString().take(8)}",
+                projectId = project.id,
+                url = url.trim(),
+                actionType = actionType,
+                selector = selector.trim(),
+                status = "BLOCKED_POLICY",
+                extractedDomSummary = "Website connector policy blocked this action: $accessFailure",
+                latencyMs = 1L,
+                timestampMs = System.currentTimeMillis()
+            )
+        } else {
+            ComputerUseAndCodingEngine.executeBrowserDomAction(
+                projectId = project.id,
+                isLocalOnlyProject = project.isLocalOnly,
+                url = url,
+                actionType = actionType,
+                selector = selector,
+                inputValue = inputValue,
+                approved = approved,
+                allowedWebsiteOrigins = allowedWebsiteOrigins,
+                pairedHost = host,
+                controllerIdentity = identity,
+                vault = vault
+            )
+        }
+        val record = rawRecord.copy(
+            websiteConnectorId = selectedWebsite?.id ?: websiteConnectorId,
+            websiteAgentId = agentId
         )
 
         commitWorkspace(recordUndo = false) { ws ->
@@ -5114,7 +5179,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                         id = "aud_${UUID.randomUUID().toString().take(6)}",
                         projectId = project.id,
                         category = "BROWSER_DOM",
-                        summary = "${actionType.label} on ${record.url.take(48)} -> ${record.status}",
+                        summary = "${actionType.label} on ${record.url.take(48)} -> ${record.status} (connector=${record.websiteConnectorId ?: "none"})",
                         provenance = "ComputerUseAndCodingEngine",
                         timestampMs = System.currentTimeMillis(),
                         severity = if (record.status == "EXECUTED") "INFO" else "WARN"
