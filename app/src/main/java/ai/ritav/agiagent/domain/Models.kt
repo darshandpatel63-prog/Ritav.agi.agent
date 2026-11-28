@@ -1189,6 +1189,8 @@ data class ProtocolInteropEndpoint(
     val protocolType: String = "A2A_CARD", // A2A_CARD, MCP_SERVER
     val endpointUrl: String,
     val capabilities: List<String> = emptyList(),
+    /** RPC URL advertised by a verified A2A Agent Card; blank until discovered. */
+    val rpcEndpointUrl: String = "",
     val verifiedStatus: String = "UNVERIFIED", // VERIFIED, OFFLINE, BLOCKED_POLICY
     val lastCheckedAtMs: Long = 0L,
     val lastDetail: String = "Not probed yet"
