@@ -1085,7 +1085,7 @@ class RitavCoreSecurityAndVectorTest {
             injectedRagHits = listOf(mockHit)
         )
         assertEquals("COMPLETED", supTrace.status)
-        assertTrue("Supervisor delegation should produce traceable steps", supTrace.steps.size in 3..4)
+        assertEquals("Supervisor must count planning, delegation and synthesis inside the cap", 3, supTrace.steps.size)
         assertTrue(supTrace.citations.isNotEmpty())
         assertTrue(supTrace.groundednessScorePct >= 60)
 
@@ -1101,8 +1101,8 @@ class RitavCoreSecurityAndVectorTest {
             vectorRepo = null,
             injectedRagHits = listOf(mockHit)
         )
-        assertEquals(3, crewTrace.steps.size) // 2 concurrent crew members + 1 consensus merge
-        assertEquals(3, crewTrace.successfulSteps)
+        assertEquals(2, crewTrace.steps.size) // 1 specialist + 1 lead merge within the hard cap
+        assertEquals(2, crewTrace.successfulSteps)
         assertEquals(0, crewTrace.failedSteps)
         assertEquals(100, crewTrace.executionSuccessPct)
         assertTrue(crewTrace.evaluationSummary.contains("execution only"))
@@ -1122,6 +1122,112 @@ class RitavCoreSecurityAndVectorTest {
         assertEquals(3, criticTrace.steps.size)
         assertEquals("Aegis", criticTrace.steps[1].toAgentName)
         assertEquals("Critic Verification", criticTrace.steps[1].roleLabel)
+    }
+
+    @Test
+    fun allTeamModesRespectHardInvocationBudgetAndProjectIsolation() = runBlocking {
+        val project = Project(
+            id = "p_budget",
+            name = "Budget Guard",
+            description = "Strict team invocation budget test",
+            instructions = "Stay within the project boundary",
+            isLocalOnly = true,
+            createdAtMs = 1L
+        )
+        val agents = listOf("Lead", "Research", "Security").mapIndexed { index, role ->
+            AgentNode(
+                id = "ag_budget_$index",
+                projectId = project.id,
+                name = role,
+                role = role,
+                species = AgentSpecies.LUMA_OWL,
+                personalInstructions = "Work only on $role",
+                x = index * 100f,
+                y = 0f
+            )
+        }
+        val calls = AtomicInteger(0)
+        val repo = object : AiIntelligenceRepository {
+            override suspend fun respondAsAgent(
+                project: Project,
+                agent: AgentNode,
+                userMessage: String,
+                recentHistory: List<Pair<String, String>>,
+                availableKeys: List<ApiKeyRecord>,
+                autoSwitchOnLimit: Boolean,
+                preferredKeyId: String?,
+                retrievedMemories: List<VectorSearchHit>,
+                userPreferences: List<UserPreferenceContextEntity>,
+                vectorLatencyMs: Float
+            ): AgentReplyResult {
+                calls.incrementAndGet()
+                return AgentReplyResult(
+                    replyText = "${agent.name} completed the assigned step.",
+                    provenance = "Budget test stub",
+                    inputTokens = 1,
+                    outputTokens = 1
+                )
+            }
+
+            override suspend fun testByokKey(record: ApiKeyRecord): KeyTestOutcome =
+                KeyTestOutcome(true, 1L, KeyState.ACTIVE, "OK")
+
+            override suspend fun testRawConnectionAndModel(
+                providerType: ProviderType,
+                baseUrl: String,
+                rawSecret: String,
+                modelId: String,
+                isLocalServer: Boolean
+            ): KeyTestOutcome = KeyTestOutcome(true, 1L, KeyState.ACTIVE, "OK")
+        }
+
+        for (mode in MultiAgentTeamMode.entries) {
+            calls.set(0)
+            val oneCall = MultiAgentTeamEngine.runTeamMission(
+                project = project,
+                agents = agents,
+                mode = mode,
+                goal = "Verify one-call budget",
+                maxHandoffs = 1,
+                availableKeys = emptyList(),
+                autoSwitchOnLimit = false,
+                aiRepo = repo,
+                vectorRepo = null
+            )
+            assertTrue("$mode must not exceed a one-call budget", oneCall.steps.size <= 1)
+            assertEquals("$mode should make exactly one call when agents exist", 1, calls.get())
+
+            calls.set(0)
+            val twoCalls = MultiAgentTeamEngine.runTeamMission(
+                project = project,
+                agents = agents,
+                mode = mode,
+                goal = "Verify two-call budget",
+                maxHandoffs = 2,
+                availableKeys = emptyList(),
+                autoSwitchOnLimit = false,
+                aiRepo = repo,
+                vectorRepo = null
+            )
+            assertTrue("$mode must not exceed a two-call budget", twoCalls.steps.size <= 2)
+            assertTrue("$mode made more model calls than its budget", calls.get() <= 2)
+        }
+
+        calls.set(0)
+        val foreignOnly = MultiAgentTeamEngine.runTeamMission(
+            project = project,
+            agents = agents.map { it.copy(projectId = "another_project") },
+            mode = MultiAgentTeamMode.PARALLEL_CREW,
+            goal = "Attempt cross-project agent access",
+            maxHandoffs = 3,
+            availableKeys = emptyList(),
+            autoSwitchOnLimit = false,
+            aiRepo = repo,
+            vectorRepo = null
+        )
+        assertEquals("NO_AGENTS", foreignOnly.status)
+        assertTrue(foreignOnly.steps.isEmpty())
+        assertEquals("Foreign project agents must never be invoked", 0, calls.get())
     }
 
     @Test
@@ -1193,7 +1299,7 @@ class RitavCoreSecurityAndVectorTest {
             agents = agents,
             mode = MultiAgentTeamMode.PARALLEL_CREW,
             goal = "Run independent research and security reviews",
-            maxHandoffs = 2,
+            maxHandoffs = 3,
             availableKeys = emptyList(),
             autoSwitchOnLimit = false,
             aiRepo = repo,
@@ -1203,7 +1309,7 @@ class RitavCoreSecurityAndVectorTest {
         assertEquals("COMPLETED", trace.status)
         assertEquals(3, trace.steps.size)
         assertTrue("Specialist calls must overlap, not run one-by-one", maxActive.get() >= 2)
-        assertEquals(listOf("Lead", "Research"), trace.steps.take(2).map { it.toAgentName })
+        assertEquals(listOf("Research", "Security"), trace.steps.take(2).map { it.toAgentName })
         assertEquals("Lead", trace.steps.last().toAgentName)
     }
 
