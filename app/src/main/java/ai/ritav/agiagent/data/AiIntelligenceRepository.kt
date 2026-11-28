@@ -277,6 +277,7 @@ class LocalAndByokIntelligenceRepository(
 
             if (remoteOutcome.isSuccess) {
                 var finalText = remoteOutcome.getOrThrow()
+                var totalInputTokens = baseInputTokens
                 // Phase 4: Structured Agent Tool-Calling post-execution if model emitted [[TOOL_CALL: ...]]
                 val toolCalls = AiModelRuntimeEngine.parseStructuredToolCalls(
                     text = finalText,
@@ -323,6 +324,7 @@ class LocalAndByokIntelligenceRepository(
                         )
                         if (followUp.isSuccess) {
                             finalText = followUp.getOrThrow()
+                            totalInputTokens += followUpInputTokens
                         } else {
                             finalText += "\n\n### Local Tool Results\n$toolResults"
                         }
@@ -336,7 +338,7 @@ class LocalAndByokIntelligenceRepository(
                     it.modelId.equals(keyRecord.modelId, ignoreCase = true)
                 }
                 val estCost = AiModelRuntimeEngine.estimateCostUsd(
-                    inputTokens = baseInputTokens,
+                    inputTokens = totalInputTokens,
                     outputTokens = outTokens,
                     entry = regEntry,
                     isLocal = isLocalServerTarget
@@ -355,7 +357,7 @@ class LocalAndByokIntelligenceRepository(
                     provenance = "${keyRecord.label} • ${keyRecord.modelId} (${keyRecord.providerType.displayName}$redactionNote)",
                     switchedNotice = switchNotice,
                     usedKeyId = keyRecord.id,
-                    inputTokens = baseInputTokens,
+                    inputTokens = totalInputTokens,
                     outputTokens = outTokens,
                     estimatedCostUsd = estCost,
                     redactionCount = minimizedUser.redactionCount,
