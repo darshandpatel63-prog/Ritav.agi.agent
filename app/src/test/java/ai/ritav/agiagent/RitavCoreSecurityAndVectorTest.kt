@@ -3,6 +3,7 @@ package ai.ritav.agiagent
 import ai.ritav.agiagent.data.AgentReplyResult
 import ai.ritav.agiagent.data.AiIntelligenceRepository
 import ai.ritav.agiagent.data.prepareOutboundAiRequestContext
+import ai.ritav.agiagent.data.scopeMemoriesForAgent
 import ai.ritav.agiagent.data.AiModelRuntimeEngine
 import ai.ritav.agiagent.data.AgentProtocolRuntime
 import ai.ritav.agiagent.data.AppThemeMode
@@ -1875,6 +1876,21 @@ class RitavCoreSecurityAndVectorTest {
         assertEquals(memory, localOnlyContext.retrievedMemories.single())
         assertEquals(preference, localOnlyContext.userPreferences.single())
         assertEquals(0, localOnlyContext.redactionCount)
+
+        val ownPrivateMemory = memory.copy(entity = memory.entity.copy(agentId = agent.id))
+        val otherPrivateMemory = memory.copy(entity = memory.entity.copy(id = "mem_other", agentId = "another_agent"))
+        val foreignProjectMemory = memory.copy(entity = memory.entity.copy(id = "mem_foreign_project", projectId = "another_project"))
+        val quarantinedMemory = memory.copy(entity = memory.entity.copy(id = "mem_quarantined", isQuarantined = true))
+        val allowed = scopeMemoriesForAgent(
+            projectId = project.id,
+            agentId = agent.id,
+            memories = listOf(memory, ownPrivateMemory, otherPrivateMemory, foreignProjectMemory, quarantinedMemory)
+        )
+        assertEquals(
+            "An agent may retrieve project-shared and its own private memories only",
+            setOf(memory.entity.id, ownPrivateMemory.entity.id),
+            allowed.map { it.entity.id }.toSet()
+        )
     }
 
     @Test
