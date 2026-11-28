@@ -1562,6 +1562,13 @@ fun BlueprintGraphScreen(
             onRegisterAndProbeEndpoint = { name, proto, url ->
                 viewModel.registerAndProbeProtocolEndpoint(name, proto, url)
             },
+            onDiscoverMcpTools = { endpointId -> viewModel.discoverMcpTools(endpointId) },
+            onCallMcpTool = { endpointId, toolName, argsJson, approved ->
+                viewModel.callMcpTool(endpointId, toolName, argsJson, approved)
+            },
+            onSendA2aTask = { endpointId, taskText, approved ->
+                viewModel.sendA2aTask(endpointId, taskText, approved)
+            },
             onRunEvaluationBenchmark = { viewModel.runWorkspaceEvaluationBenchmark() },
             onDismiss = { showMarketplaceDialog = false }
         )
