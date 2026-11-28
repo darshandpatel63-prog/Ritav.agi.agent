@@ -48,6 +48,16 @@ data class KeyTestOutcome(
     val discoveredModelSample: String = ""
 )
 
+internal fun scopeMemoriesForAgent(
+    projectId: String,
+    agentId: String,
+    memories: List<VectorSearchHit>
+): List<VectorSearchHit> = memories.filter { hit ->
+    hit.entity.projectId == projectId &&
+        (hit.entity.agentId == null || hit.entity.agentId == agentId) &&
+        !hit.entity.isQuarantined
+}
+
 internal data class OutboundAiRequestContext(
     val agent: AgentNode,
     val project: Project,
@@ -208,6 +218,8 @@ class LocalAndByokIntelligenceRepository(
         userPreferences: List<UserPreferenceContextEntity>,
         vectorLatencyMs: Float
     ): AgentReplyResult = withContext(Dispatchers.IO) {
+        val scopedRetrievedMemories = scopeMemoriesForAgent(project.id, agent.id, retrievedMemories)
+
         // Internal startup invariant (never surfaced in logs or UI)
         AgentLifecycleBootstrap.prepareAgentExecution(agent.id)
 
@@ -249,7 +261,7 @@ class LocalAndByokIntelligenceRepository(
                 } else {
                     "On-Device CPU/GPU/NPU (Agent locked to Offline Local • ${String.format("%.1f", vectorLatencyMs)}ms)"
                 },
-                retrievedMemories = retrievedMemories,
+                retrievedMemories = scopedRetrievedMemories,
                 userPreferences = userPreferences,
                 recentHistory = recentHistory
             )
@@ -262,7 +274,7 @@ class LocalAndByokIntelligenceRepository(
                 userMessage = userMessage,
                 prefix = injectionPrefix,
                 reasonNote = "On-Device Local Engine (Add an active API Key in Settings to enable live cloud AI)",
-                retrievedMemories = retrievedMemories,
+                retrievedMemories = scopedRetrievedMemories,
                 userPreferences = userPreferences,
                 recentHistory = recentHistory
             )
@@ -300,7 +312,7 @@ class LocalAndByokIntelligenceRepository(
                         userMessage = userMessage,
                         prefix = injectionPrefix + "> **Budget Guard Active**: ${budgetVerdict.reason} Auto-switched to $0 On-Device Local Runtime.\n\n",
                         reasonNote = "On-Device Fallback (Budget Limit Reached)",
-                        retrievedMemories = retrievedMemories,
+                        retrievedMemories = scopedRetrievedMemories,
                         userPreferences = userPreferences,
                         recentHistory = recentHistory
                     )
@@ -332,7 +344,7 @@ class LocalAndByokIntelligenceRepository(
                 agent = agent,
                 project = project,
                 recentHistory = recentHistory,
-                retrievedMemories = retrievedMemories,
+                retrievedMemories = scopedRetrievedMemories,
                 userPreferences = userPreferences,
                 enabled = shouldMinimize
             )
@@ -365,7 +377,8 @@ class LocalAndByokIntelligenceRepository(
                             invocation = call,
                             stepIndex = idx + 1,
                             projectId = project.id,
-                            vectorRepo = vectorRepo
+                            vectorRepo = vectorRepo,
+                            agentId = agent.id
                         )
                     }
                     val toolResults = buildString {
@@ -500,7 +513,7 @@ class LocalAndByokIntelligenceRepository(
             } else {
                 "On-Device Local Runtime + Room Vector DB"
             },
-            retrievedMemories = retrievedMemories,
+            retrievedMemories = scopedRetrievedMemories,
             userPreferences = userPreferences,
             recentHistory = recentHistory
         )
