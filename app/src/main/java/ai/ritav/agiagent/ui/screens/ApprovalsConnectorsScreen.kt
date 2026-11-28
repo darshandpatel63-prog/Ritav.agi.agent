@@ -43,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import ai.ritav.agiagent.data.PersonalHostEngine
 import ai.ritav.agiagent.domain.ConnectorEntry
+import ai.ritav.agiagent.domain.ConnectorStatus
 import ai.ritav.agiagent.i18n.LocalAppStrings
 import ai.ritav.agiagent.ui.components.LiveStatusBeacon
 import ai.ritav.agiagent.ui.components.ProMaxSectionHeader
@@ -442,12 +443,13 @@ fun ApprovalsConnectorsScreen(
             isLocalOnlyProject = uiState.activeProject?.isLocalOnly ?: true,
             artifacts = uiState.activeProjectArtifacts,
             pairedHosts = uiState.workspace.remoteDevices,
+            websiteConnectors = websiteConnectors.filter { it.status == ConnectorStatus.CONNECTED },
             browserLogs = uiState.activeProjectBrowserLogs,
             sandboxLogs = uiState.activeProjectSandboxLogs,
             diffProposals = uiState.activeProjectDiffProposals,
             gitCommits = uiState.activeProjectGitCommits,
-            onRunBrowserAction = { url, act, sel, valTxt, appr, hostId ->
-                viewModel.runBrowserDomAction(url, act, sel, valTxt, appr, hostId)
+            onRunBrowserAction = { url, act, sel, valTxt, appr, hostId, websiteId, agentId ->
+                viewModel.runBrowserDomAction(url, act, sel, valTxt, appr, hostId, websiteId, agentId)
             },
             onRunSandboxCommand = { cmd, mode, appr, hostId ->
                 viewModel.runSandboxCommand(cmd, mode, appr, hostId)
