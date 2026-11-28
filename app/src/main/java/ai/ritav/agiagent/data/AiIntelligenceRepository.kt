@@ -48,6 +48,78 @@ data class KeyTestOutcome(
     val discoveredModelSample: String = ""
 )
 
+internal data class OutboundAiRequestContext(
+    val agent: AgentNode,
+    val project: Project,
+    val recentHistory: List<Pair<String, String>>,
+    val retrievedMemories: List<VectorSearchHit>,
+    val userPreferences: List<UserPreferenceContextEntity>,
+    val redactionCount: Int
+)
+
+/**
+ * Applies the same outbound PII minimization to every user-controlled field that can
+ * enter a provider system prompt, history, or retrieved-context block.
+ */
+internal fun prepareOutboundAiRequestContext(
+    agent: AgentNode,
+    project: Project,
+    recentHistory: List<Pair<String, String>>,
+    retrievedMemories: List<VectorSearchHit>,
+    userPreferences: List<UserPreferenceContextEntity>,
+    enabled: Boolean
+): OutboundAiRequestContext {
+    if (!enabled) {
+        return OutboundAiRequestContext(
+            agent, project, recentHistory, retrievedMemories, userPreferences, 0
+        )
+    }
+
+    var redactionCount = 0
+    fun minimize(value: String): String {
+        val result = AiModelRuntimeEngine.minimizeOutboundPrompt(value)
+        redactionCount += result.redactionCount
+        return result.sanitizedText
+    }
+
+    val safeAgent = agent.copy(
+        name = minimize(agent.name),
+        role = minimize(agent.role),
+        personalInstructions = minimize(agent.personalInstructions)
+    )
+    val safeProject = project.copy(
+        name = minimize(project.name),
+        description = minimize(project.description),
+        instructions = minimize(project.instructions)
+    )
+    val safeHistory = recentHistory.map { (role, text) -> role to minimize(text) }
+    val safeMemories = retrievedMemories.map { hit ->
+        hit.copy(
+            entity = hit.entity.copy(
+                title = minimize(hit.entity.title),
+                content = minimize(hit.entity.content),
+                tags = minimize(hit.entity.tags)
+            )
+        )
+    }
+    val safePreferences = userPreferences.map { preference ->
+        preference.copy(
+            category = minimize(preference.category),
+            keyName = minimize(preference.keyName),
+            valueText = minimize(preference.valueText)
+        )
+    }
+
+    return OutboundAiRequestContext(
+        agent = safeAgent,
+        project = safeProject,
+        recentHistory = safeHistory,
+        retrievedMemories = safeMemories,
+        userPreferences = safePreferences,
+        redactionCount = redactionCount
+    )
+}
+
 /**
  * Single provider-neutral AI Intelligence gateway.
  * - Default mode runs 100% locally on-device (zero developer server cost, works offline).
@@ -256,23 +328,27 @@ class LocalAndByokIntelligenceRepository(
             } else {
                 DataMinimizationResult(userMessage, 0, emptyList())
             }
-            val effectiveHistory = if (shouldMinimize) {
-                recentHistory.map { (r, t) -> r to AiModelRuntimeEngine.minimizeOutboundPrompt(t).sanitizedText }
-            } else {
-                recentHistory
-            }
+            val outboundContext = prepareOutboundAiRequestContext(
+                agent = agent,
+                project = project,
+                recentHistory = recentHistory,
+                retrievedMemories = retrievedMemories,
+                userPreferences = userPreferences,
+                enabled = shouldMinimize
+            )
+            var contextualRedactionCount = outboundContext.redactionCount
 
             val remoteOutcome = callProviderSmart(
                 baseUrl = baseUrl,
                 providerType = keyRecord.providerType,
                 modelId = keyRecord.modelId,
                 apiKey = secret.orEmpty(),
-                agent = agent,
-                project = project,
+                agent = outboundContext.agent,
+                project = outboundContext.project,
                 userMessage = minimizedUser.sanitizedText,
-                recentHistory = effectiveHistory,
-                retrievedMemories = retrievedMemories,
-                userPreferences = userPreferences
+                recentHistory = outboundContext.recentHistory,
+                retrievedMemories = outboundContext.retrievedMemories,
+                userPreferences = outboundContext.userPreferences
             )
 
             if (remoteOutcome.isSuccess) {
@@ -298,29 +374,41 @@ class LocalAndByokIntelligenceRepository(
                             appendLine("- ${tr.toolName}: ${if (tr.success) "SUCCESS" else "FAILED"} — ${tr.output.take(1200)}")
                         }
                     }
-                    val followUpPrompt = "$toolResults\nNow answer the user's original request using the tool results above. Do not emit additional tool calls in this turn."
+                    val minimizedToolResults = if (shouldMinimize) {
+                        AiModelRuntimeEngine.minimizeOutboundPrompt(toolResults)
+                    } else {
+                        DataMinimizationResult(toolResults, 0, emptyList())
+                    }
+                    val minimizedAssistantTurn = if (shouldMinimize) {
+                        AiModelRuntimeEngine.minimizeOutboundPrompt(finalText)
+                    } else {
+                        DataMinimizationResult(finalText, 0, emptyList())
+                    }
+                    val followUpPrompt = "${minimizedToolResults.sanitizedText}\nNow answer the user's original request using the tool results above. Do not emit additional tool calls in this turn."
                     val followUpInputTokens = AiModelRuntimeEngine.estimateTokens(followUpPrompt) +
-                        AiModelRuntimeEngine.estimateTokens(finalText)
+                        AiModelRuntimeEngine.estimateTokens(minimizedAssistantTurn.sanitizedText)
                     val followUpBudget = AiModelRuntimeEngine.evaluateBudget(
                         policy = policy,
                         estimatedInputTokens = baseInputTokens + followUpInputTokens,
                         isLocalExecution = isLocalServerTarget
                     )
                     if (followUpBudget.allowed) {
+                        contextualRedactionCount += minimizedToolResults.redactionCount +
+                            minimizedAssistantTurn.redactionCount
                         val followUp = callProviderSmart(
                             baseUrl = baseUrl,
                             providerType = keyRecord.providerType,
                             modelId = keyRecord.modelId,
                             apiKey = secret.orEmpty(),
-                            agent = agent,
-                            project = project,
+                            agent = outboundContext.agent,
+                            project = outboundContext.project,
                             userMessage = followUpPrompt,
-                            recentHistory = effectiveHistory + listOf(
+                            recentHistory = outboundContext.recentHistory + listOf(
                                 "user" to minimizedUser.sanitizedText,
-                                "assistant" to finalText
+                                "assistant" to minimizedAssistantTurn.sanitizedText
                             ),
-                            retrievedMemories = retrievedMemories,
-                            userPreferences = userPreferences
+                            retrievedMemories = outboundContext.retrievedMemories,
+                            userPreferences = outboundContext.userPreferences
                         )
                         if (followUp.isSuccess) {
                             finalText = followUp.getOrThrow()
@@ -343,8 +431,9 @@ class LocalAndByokIntelligenceRepository(
                     entry = regEntry,
                     isLocal = isLocalServerTarget
                 )
-                val redactionNote = if (minimizedUser.redactionCount > 0) {
-                    " • ${minimizedUser.redactionCount} PII redacted"
+                val totalRedactionCount = minimizedUser.redactionCount + contextualRedactionCount
+                val redactionNote = if (totalRedactionCount > 0) {
+                    " • $totalRedactionCount PII redacted"
                 } else ""
                 val flowBadge = if (isLocalServerTarget) {
                     "Local Server (${keyRecord.modelId})"
@@ -360,7 +449,7 @@ class LocalAndByokIntelligenceRepository(
                     inputTokens = totalInputTokens,
                     outputTokens = outTokens,
                     estimatedCostUsd = estCost,
-                    redactionCount = minimizedUser.redactionCount,
+                    redactionCount = totalRedactionCount,
                     dataFlowBadge = flowBadge
                 )
             } else {
