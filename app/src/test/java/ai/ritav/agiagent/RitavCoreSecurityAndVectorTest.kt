@@ -2,6 +2,7 @@ package ai.ritav.agiagent
 
 import ai.ritav.agiagent.data.AgentReplyResult
 import ai.ritav.agiagent.data.AiIntelligenceRepository
+import ai.ritav.agiagent.data.prepareOutboundAiRequestContext
 import ai.ritav.agiagent.data.AiModelRuntimeEngine
 import ai.ritav.agiagent.data.AgentProtocolRuntime
 import ai.ritav.agiagent.data.AppThemeMode
@@ -1787,6 +1788,92 @@ class RitavCoreSecurityAndVectorTest {
         assertTrue(guide.contains("ritav-control-plane"))
         assertTrue(guide.contains("gpu-pool"))
         assertTrue(guide.contains("AES-256-GCM"))
+    }
+
+    @Test
+    fun outboundContextRedactsInstructionsHistoryMemoriesAndPreferences() {
+        val project = Project(
+            id = "p_outbound",
+            name = "Project owner@example.com",
+            description = "Contact +91 98765 43210",
+            instructions = "Use host 192.168.1.50"
+        )
+        val agent = AgentNode(
+            id = "ag_outbound",
+            projectId = project.id,
+            name = "owner@example.com",
+            role = "Phone +91 98765 43210",
+            species = AgentSpecies.LUMA_OWL,
+            personalInstructions = "Reference ID 1234 5678 9012",
+            x = 0f,
+            y = 0f
+        )
+        val memory = VectorSearchHit(
+            entity = VectorMemoryEntity(
+                id = "mem_outbound",
+                projectId = project.id,
+                agentId = null,
+                memoryClass = "SEMANTIC",
+                trustZone = "VERIFIED",
+                title = "owner@example.com",
+                content = "Phone +91 98765 43210",
+                tags = "host=192.168.1.50",
+                embeddingBlob = ByteArray(0),
+                confidence = 1f,
+                evidenceCount = 1,
+                isPinned = false,
+                isQuarantined = false,
+                expiresAtMs = null,
+                createdAtMs = 1L,
+                lastAccessedAtMs = 1L
+            ),
+            hybridScore = 0.9f,
+            cosineScore = 0.9f,
+            lexicalScore = 0.9f,
+            matchReason = "test"
+        )
+        val preference = UserPreferenceContextEntity(
+            id = "pref_outbound",
+            category = "PERSONAL_FACT",
+            keyName = "owner@example.com",
+            valueText = "ID 1234 5678 9012",
+            embeddingBlob = ByteArray(0),
+            isPinned = false,
+            updatedAtMs = 1L
+        )
+        val history = listOf("user" to "Reach owner@example.com", "assistant" to "Phone +91 98765 43210")
+
+        val sanitized = prepareOutboundAiRequestContext(
+            agent = agent,
+            project = project,
+            recentHistory = history,
+            retrievedMemories = listOf(memory),
+            userPreferences = listOf(preference),
+            enabled = true
+        )
+        assertFalse(sanitized.agent.name.contains("owner@example.com"))
+        assertFalse(sanitized.agent.personalInstructions.contains("1234 5678 9012"))
+        assertFalse(sanitized.project.instructions.contains("192.168.1.50"))
+        assertFalse(sanitized.recentHistory.first().second.contains("owner@example.com"))
+        assertFalse(sanitized.retrievedMemories.single().entity.content.contains("+91 98765 43210"))
+        assertFalse(sanitized.userPreferences.single().keyName.contains("owner@example.com"))
+        assertFalse(sanitized.userPreferences.single().valueText.contains("1234 5678 9012"))
+        assertTrue("All outbound context fields contribute to telemetry", sanitized.redactionCount >= 7)
+
+        val localOnlyContext = prepareOutboundAiRequestContext(
+            agent = agent,
+            project = project,
+            recentHistory = history,
+            retrievedMemories = listOf(memory),
+            userPreferences = listOf(preference),
+            enabled = false
+        )
+        assertEquals(agent, localOnlyContext.agent)
+        assertEquals(project, localOnlyContext.project)
+        assertEquals(history, localOnlyContext.recentHistory)
+        assertEquals(memory, localOnlyContext.retrievedMemories.single())
+        assertEquals(preference, localOnlyContext.userPreferences.single())
+        assertEquals(0, localOnlyContext.redactionCount)
     }
 
     @Test
