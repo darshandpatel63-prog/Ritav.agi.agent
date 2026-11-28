@@ -496,7 +496,7 @@ object EcosystemMarketplaceEngine {
      */
     suspend fun probeProtocolEndpoint(endpoint: ProtocolInteropEndpoint): ProtocolProbeOutcome = withContext(Dispatchers.IO) {
         val base = endpoint.endpointUrl.trim().trimEnd('/')
-        val urlCheck = SecurityEngine.validateEndpointUrl(base, markedAsLocalServer = true)
+        val urlCheck = SecurityEngine.validateEndpointUrl(base, markedAsLocalServer = SecurityEngine.isExplicitLocalEndpoint(base))
         if (!urlCheck.allowed) {
             return@withContext ProtocolProbeOutcome(
                 status = "BLOCKED_POLICY",
