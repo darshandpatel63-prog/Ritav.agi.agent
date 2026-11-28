@@ -1,0 +1,241 @@
+package ai.ritav.agiagent.data
+
+import ai.ritav.agiagent.domain.ProtocolInteropEndpoint
+import ai.ritav.agiagent.security.SecurityEngine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URI
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+
+data class McpToolDefinition(
+    val name: String,
+    val description: String,
+    val inputSchemaJson: String
+)
+
+data class ProtocolTaskResult(
+    val success: Boolean,
+    val status: String,
+    val output: String,
+    val taskId: String = ""
+)
+
+/**
+ * Bounded, user-approved MCP and A2A invocation.
+ *
+ * Discovery is read-only. Every remote tool call and A2A task submission requires
+ * an explicit approval flag from the caller. No remote code is downloaded or executed.
+ */
+object AgentProtocolRuntime {
+    private val jsonType = "application/json; charset=utf-8".toMediaType()
+    private val ids = AtomicLong(1L)
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
+        .callTimeout(30, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
+    suspend fun discoverMcpTools(endpoint: ProtocolInteropEndpoint): Result<List<McpToolDefinition>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                requireVerified(endpoint, "MCP_SERVER")
+                val session = initializeMcp(endpoint.endpointUrl)
+                val result = postRpc(
+                    endpoint.endpointUrl,
+                    JSONObject().put("jsonrpc", "2.0").put("id", ids.getAndIncrement())
+                        .put("method", "tools/list").put("params", JSONObject()),
+                    session
+                ).getJSONObject("result")
+                val tools = result.optJSONArray("tools") ?: JSONArray()
+                buildList {
+                    for (i in 0 until tools.length()) {
+                        val item = tools.optJSONObject(i) ?: continue
+                        val name = item.optString("name").trim()
+                        if (name.isBlank() || name.length > 128) continue
+                        val schema = item.optJSONObject("inputSchema") ?: JSONObject()
+                        add(McpToolDefinition(name, item.optString("description").take(1200), schema.toString()))
+                    }
+                }.take(100)
+            }
+        }
+
+    suspend fun callMcpTool(
+        endpoint: ProtocolInteropEndpoint,
+        toolName: String,
+        argumentsJson: String,
+        approved: Boolean
+    ): Result<ProtocolTaskResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(approved) { "APPROVAL_REQUIRED: Review the server, tool name and arguments before running it." }
+            requireVerified(endpoint, "MCP_SERVER")
+            require(toolName.matches(Regex("[A-Za-z0-9_.:-]{1,128}"))) { "Invalid MCP tool name." }
+            require(argumentsJson.length <= 32_000) { "Tool arguments exceed the 32 KB limit." }
+            val arguments = JSONObject(argumentsJson)
+            val session = initializeMcp(endpoint.endpointUrl)
+            val available = postRpc(
+                endpoint.endpointUrl,
+                JSONObject().put("jsonrpc", "2.0").put("id", ids.getAndIncrement())
+                    .put("method", "tools/list").put("params", JSONObject()),
+                session
+            ).optJSONObject("result")?.optJSONArray("tools") ?: JSONArray()
+            val known = (0 until available.length()).any {
+                available.optJSONObject(it)?.optString("name") == toolName
+            }
+            require(known) { "Tool '$toolName' is not advertised by this verified MCP server." }
+
+            val response = postRpc(
+                endpoint.endpointUrl,
+                JSONObject().put("jsonrpc", "2.0").put("id", ids.getAndIncrement())
+                    .put("method", "tools/call")
+                    .put("params", JSONObject().put("name", toolName).put("arguments", arguments)),
+                session
+            ).getJSONObject("result")
+            require(!response.optBoolean("isError", false)) {
+                extractMcpText(response).ifBlank { "MCP server reported tool execution failure." }
+            }
+            ProtocolTaskResult(
+                success = true,
+                status = "COMPLETED",
+                output = extractMcpText(response).take(12_000).ifBlank { "Tool completed; server returned no text content." }
+            )
+        }
+    }
+
+    suspend fun sendA2aTask(
+        endpoint: ProtocolInteropEndpoint,
+        taskText: String,
+        approved: Boolean
+    ): Result<ProtocolTaskResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(approved) { "APPROVAL_REQUIRED: Review the peer and task before sending." }
+            requireVerified(endpoint, "A2A_CARD")
+            require(taskText.isNotBlank() && taskText.length <= 16_000) { "Task must be 1..16000 characters." }
+            val payload = JSONObject()
+                .put("jsonrpc", "2.0")
+                .put("id", ids.getAndIncrement())
+                .put("method", "tasks/send")
+                .put("params", JSONObject()
+                    .put("id", "ritav-${System.currentTimeMillis()}-${ids.get()}")
+                    .put("message", JSONObject()
+                        .put("role", "user")
+                        .put("parts", JSONArray().put(JSONObject().put("type", "text").put("text", taskText)))))
+            val response = postRpc(endpoint.endpointUrl, payload, null).getJSONObject("result")
+            val status = response.optJSONObject("status")?.optString("state").orEmpty().ifBlank { "ACCEPTED" }
+            ProtocolTaskResult(
+                success = true,
+                status = status,
+                taskId = response.optString("id"),
+                output = extractA2aText(response).take(12_000).ifBlank { response.toString().take(12_000) }
+            )
+        }
+    }
+
+    private fun requireVerified(endpoint: ProtocolInteropEndpoint, expectedType: String) {
+        require(endpoint.verifiedStatus == "VERIFIED") { "Endpoint must be probed and VERIFIED before invocation." }
+        require(endpoint.protocolType == expectedType) { "Endpoint protocol mismatch: expected $expectedType." }
+        val uri = URI(endpoint.endpointUrl.trim())
+        val host = uri.host?.lowercase().orEmpty()
+        val explicitlyLocal = host == "localhost" || host.endsWith(".local") || host == "::1" ||
+            host.startsWith("127.") || host.startsWith("10.") || host.startsWith("192.168.") ||
+            Regex("""^172\.(1[6-9]|2\d|3[0-1])\.""").containsMatchIn(host)
+        val verdict = SecurityEngine.validateEndpointUrl(endpoint.endpointUrl, markedAsLocalServer = explicitlyLocal)
+        require(verdict.allowed) { verdict.reason }
+    }
+
+    private fun initializeMcp(url: String): String? {
+        val response = postRpc(
+            url,
+            JSONObject().put("jsonrpc", "2.0").put("id", ids.getAndIncrement())
+                .put("method", "initialize")
+                .put("params", JSONObject()
+                    .put("protocolVersion", "2025-06-18")
+                    .put("capabilities", JSONObject())
+                    .put("clientInfo", JSONObject().put("name", "Ritav").put("version", "1.0"))),
+            null
+        )
+        val session = response.optString("_ritavSession").takeIf { it.isNotBlank() }
+        postNotification(url, "notifications/initialized", session)
+        return session
+    }
+
+    private fun postNotification(url: String, method: String, sessionId: String?) {
+        val body = JSONObject().put("jsonrpc", "2.0").put("method", method).put("params", JSONObject())
+        val builder = Request.Builder().url(url).post(body.toString().toRequestBody(jsonType))
+            .header("Accept", "application/json, text/event-stream")
+            .header("Content-Type", "application/json")
+        sessionId?.let { builder.header("Mcp-Session-Id", it) }
+        client.newCall(builder.build()).execute().use { response ->
+            if (!response.isSuccessful && response.code != 202) {
+                error("MCP notification failed with HTTP ${response.code}.")
+            }
+            response.body?.close()
+        }
+    }
+
+    private fun postRpc(url: String, payload: JSONObject, sessionId: String?): JSONObject {
+        val builder = Request.Builder().url(url).post(payload.toString().toRequestBody(jsonType))
+            .header("Accept", "application/json, text/event-stream")
+            .header("Content-Type", "application/json")
+            .header("MCP-Protocol-Version", "2025-06-18")
+        sessionId?.let { builder.header("Mcp-Session-Id", it) }
+        client.newCall(builder.build()).execute().use { response ->
+            val session = response.header("Mcp-Session-Id")
+            val raw = response.body?.string().orEmpty()
+            require(raw.length <= 256_000) { "Protocol response exceeds the 256 KB limit." }
+            if (!response.isSuccessful && response.code != 202) {
+                error("Protocol HTTP ${response.code}: ${raw.take(500)}")
+            }
+            if (raw.isBlank()) return JSONObject().put("_ritavSession", session.orEmpty())
+            val jsonText = if (raw.trimStart().startsWith("data:") || raw.contains("\ndata:")) {
+                raw.lineSequence().filter { it.startsWith("data:") }
+                    .map { it.removePrefix("data:").trim() }.lastOrNull { it.isNotBlank() }.orEmpty()
+            } else raw
+            val parsed = JSONObject(jsonText)
+            if (parsed.has("error")) error(parsed.optJSONObject("error")?.optString("message") ?: "JSON-RPC error")
+            if (session != null) parsed.put("_ritavSession", session)
+            return parsed
+        }
+    }
+
+    private fun extractMcpText(result: JSONObject): String {
+        val content = result.optJSONArray("content") ?: return result.toString()
+        return buildList {
+            for (i in 0 until content.length()) {
+                val item = content.optJSONObject(i) ?: continue
+                if (item.optString("type") == "text") add(item.optString("text"))
+            }
+        }.joinToString("\n")
+    }
+
+    private fun extractA2aText(result: JSONObject): String {
+        val artifacts = result.optJSONArray("artifacts") ?: JSONArray()
+        val chunks = mutableListOf<String>()
+        for (i in 0 until artifacts.length()) {
+            val parts = artifacts.optJSONObject(i)?.optJSONArray("parts") ?: continue
+            for (j in 0 until parts.length()) {
+                val part = parts.optJSONObject(j) ?: continue
+                if (part.optString("type") == "text") chunks += part.optString("text")
+            }
+        }
+        if (chunks.isEmpty()) {
+            val status = result.optJSONObject("status")
+            val messageParts = status?.optJSONObject("message")?.optJSONArray("parts")
+            if (messageParts != null) {
+                for (i in 0 until messageParts.length()) {
+                    messageParts.optJSONObject(i)?.optString("text")?.takeIf { it.isNotBlank() }?.let(chunks::add)
+                }
+            }
+        }
+        return chunks.joinToString("\n")
+    }
+}
