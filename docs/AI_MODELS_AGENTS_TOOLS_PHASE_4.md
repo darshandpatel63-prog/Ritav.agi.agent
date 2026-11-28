@@ -1,6 +1,6 @@
 # AI Models, Agents & Tools — Phase 4
 
-Status: implementation committed to `main`; CI verification pending.
+Status: implementation and regression tests committed to `main`; CI verification for the latest commit is running.
 
 ## Scope delivered
 
@@ -21,6 +21,7 @@ Status: implementation committed to `main`; CI verification pending.
 
 ### MCP and A2A interoperation
 - MCP registration now performs a Streamable HTTP JSON-RPC initialize + tools/list handshake rather than a generic GET probe.
+- MCP endpoint policy is classified only from the shared endpoint validator. Transport/runtime exceptions are reported as `OFFLINE`; error-message text is never used to infer a security-policy block.
 - Ritav can list tools from a verified MCP endpoint and call a selected tool with JSON arguments.
 - Each MCP tool execution requires a direct user action on **Approve & Run MCP Tool**. Tool name must be advertised by the endpoint. Remote code is never downloaded or dynamically executed.
 - A2A Agent Card probing resolves its advertised `url` or first `supportedInterfaces[].url`, validates that RPC destination, and stores it separately from the card URL.
@@ -37,7 +38,7 @@ Status: implementation committed to `main`; CI verification pending.
 - Execution success percentage measures non-empty, non-blocked handoff outputs only. It does not score factuality, reasoning quality or task usefulness.
 
 ## Verification targets
-- Android JVM unit tests: parallel execution overlap, deterministic trace order, nested JSON tool parsing, code-fence marker rejection, approval-required MCP/A2A calls and public-endpoint HTTPS enforcement.
+- Android JVM unit tests: parallel specialist overlap for Supervisor Delegation and Parallel Crew, deterministic trace order, bounded calls, nested JSON tool parsing, code-fence marker rejection, approval-required MCP/A2A calls, public-endpoint HTTPS enforcement, and honest `OFFLINE` reporting for unreachable local MCP endpoints.
 - Rust host security tests and Python security audit remain part of the repository's existing CI.
 - Android debug unit tests and debug assembly are run through the repository's GitHub Actions workflow.
 - Physical device and real external peer tests remain deferred until the user's final combined device-testing pass.
