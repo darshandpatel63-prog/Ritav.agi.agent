@@ -44,7 +44,7 @@ The full proprietary license is in [\`LICENSE\`](LICENSE.md).
 
 ## Personal Host security status
 
-The desktop bridge's initial hardening work is documented in [Personal Host Security — Phase 1](docs/PERSONAL_HOST_SECURITY_PHASE_1.md). It is local-only by default, requires signed replay-protected POST requests, and does not enable arbitrary remote shell execution. The current desktop bridge is plain HTTP and must not be exposed through public port-forwarding.
+The desktop bridge's hardening work is documented in [Personal Host Security — Phase 1](docs/PERSONAL_HOST_SECURITY_PHASE_1.md) and [Personal Host Direct Access — Phase 3](docs/PERSONAL_HOST_SECURITY_PHASE_3.md). It is local-only by default, requires signed replay-protected POST requests, and independently enforces the host owner's `RITAV_ALLOWED_CAPABILITIES` allowlist (default: `system-info` only). Actions are recorded in a local metadata-only JSONL audit log. Auto transport uses direct LAN/VPN only; no relay server or public NAT traversal service is bundled. The current desktop bridge is plain HTTP and must not be exposed through public port-forwarding.
 
 ## True on-device GGUF runtime
 

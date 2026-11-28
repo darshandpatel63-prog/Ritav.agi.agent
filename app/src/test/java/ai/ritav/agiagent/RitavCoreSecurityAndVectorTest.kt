@@ -1150,15 +1150,21 @@ class RitavCoreSecurityAndVectorTest {
             vpnMeshUrl = parsed.vpnMeshUrl,
             relayUrl = parsed.relayUrl,
             transportMode = RemoteTransportMode.AUTO_FAILOVER,
-            allowedCapabilities = listOf(HostCapabilityScope.OPEN_APP, HostCapabilityScope.SYSTEM_TELEMETRY)
+            allowedCapabilities = listOf(HostCapabilityScope.OPEN_APP, HostCapabilityScope.SYSTEM_TELEMETRY),
+            hostGrantedCapabilities = listOf(HostCapabilityScope.OPEN_APP, HostCapabilityScope.SYSTEM_TELEMETRY)
         )
         val ordered = PersonalHostEngine.resolveOrderedTransports(host)
-        assertEquals(3, ordered.size)
+        assertEquals(2, ordered.size)
         assertEquals(RemoteTransportMode.LAN_DIRECT, ordered[0].mode)
         assertFalse(ordered[0].useEncryptedEnvelope)
         assertEquals(RemoteTransportMode.VPN_MESH, ordered[1].mode)
-        assertEquals(RemoteTransportMode.ENCRYPTED_RELAY, ordered[2].mode)
-        assertTrue("Relay transport MUST enforce E2EE envelope", ordered[2].useEncryptedEnvelope)
+        assertFalse(ordered[1].useEncryptedEnvelope)
+        val explicitRelay = PersonalHostEngine.resolveOrderedTransports(
+            host.copy(transportMode = RemoteTransportMode.ENCRYPTED_RELAY)
+        )
+        assertEquals(1, explicitRelay.size)
+        assertEquals(RemoteTransportMode.ENCRYPTED_RELAY, explicitRelay.single().mode)
+        assertTrue("Explicit relay payloads MUST use E2EE", explicitRelay.single().useEncryptedEnvelope)
 
         // 4) AES-256-GCM E2EE Relay Envelope round-trip & wrong-secret rejection
         val sealed = PersonalHostEngine.sealEncryptedRelayTask(
@@ -1175,9 +1181,32 @@ class RitavCoreSecurityAndVectorTest {
         assertTrue("Wrong secret must fail GCM auth tag", PersonalHostEngine.openEncryptedRelayTask(sealed, "wrong-secret-key").isFailure)
 
         // 5) Capability Enforcement & Instant Revocation
-        val deniedTerminal = PersonalHostEngine.checkHostDispatchPolicy(host, "run-command", "ls -la")
-        assertFalse("Disabled terminal capability must be denied", deniedTerminal.allowed)
+        val deniedTerminal = PersonalHostEngine.checkHostDispatchPolicy(host, "run-command", "hostname")
+        assertFalse("Disabled controller diagnostics capability must be denied", deniedTerminal.allowed)
         assertEquals("DENIED_PERMISSION", deniedTerminal.statusCode)
+
+        val hostDeniedLaunch = PersonalHostEngine.checkHostDispatchPolicy(
+            host.copy(hostGrantedCapabilities = listOf(HostCapabilityScope.SYSTEM_TELEMETRY)),
+            "open-app",
+            "notepad"
+        )
+        assertFalse("Host owner allowlist must independently deny app launch", hostDeniedLaunch.allowed)
+        assertEquals("DENIED_HOST_POLICY", hostDeniedLaunch.statusCode)
+
+        val hostAllowedInfo = PersonalHostEngine.checkHostDispatchPolicy(
+            host.copy(hostGrantedCapabilities = listOf(HostCapabilityScope.SYSTEM_TELEMETRY)),
+            "system-info",
+            ""
+        )
+        assertTrue("Both host and controller policies should allow telemetry", hostAllowedInfo.allowed)
+
+        val unknownHostPolicy = PersonalHostEngine.checkHostDispatchPolicy(
+            host.copy(hostGrantedCapabilities = null),
+            "open-app",
+            "notepad"
+        )
+        assertFalse("Unverified host policy must fail closed", unknownHostPolicy.allowed)
+        assertEquals("HOST_POLICY_UNKNOWN", unknownHostPolicy.statusCode)
 
         val revokedHost = host.copy(revoked = true, hostStatus = RemoteHostStatus.REVOKED)
         val revokedCheck = PersonalHostEngine.checkHostDispatchPolicy(revokedHost, "open-app", "firefox")
@@ -1191,7 +1220,8 @@ class RitavCoreSecurityAndVectorTest {
             platform = RemoteOsPlatform.WINDOWS,
             hostUrl = "http://127.0.0.1:1",
             transportMode = RemoteTransportMode.LAN_DIRECT,
-            allowedCapabilities = listOf(HostCapabilityScope.SYSTEM_TELEMETRY)
+            allowedCapabilities = listOf(HostCapabilityScope.SYSTEM_TELEMETRY),
+            hostGrantedCapabilities = listOf(HostCapabilityScope.SYSTEM_TELEMETRY)
         )
         val offlineResult = PersonalHostEngine.dispatchRemoteTask(
             device = offlineHost,

@@ -18,6 +18,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -59,7 +60,8 @@ data class HostPolicyVerdict(
 data class RemoteDispatchOutcome(
     val log: RemoteTaskDispatchLog,
     val resolvedHostStatus: RemoteHostStatus,
-    val activeTransportLabel: String
+    val activeTransportLabel: String,
+    val hostGrantedCapabilities: List<HostCapabilityScope>? = null
 )
 
 @Serializable
@@ -227,8 +229,8 @@ object PersonalHostEngine {
     }
 
     /**
-     * Resolves ordered transport candidates based on the host's configured transport mode:
-     * LAN Direct -> VPN / Tailscale Mesh -> HTTPS E2EE Encrypted Relay.
+     * Resolves ordered transports. Auto failover uses only the direct transports implemented here.
+     * E2EE relay is explicit because this repository does not ship a relay/rendezvous server.
      */
     fun resolveOrderedTransports(device: RemoteDeviceBridgeConfig): List<TransportCandidate> {
         val lan = device.hostUrl.trim().trimEnd('/').takeIf { it.isNotBlank() }
@@ -249,7 +251,6 @@ object PersonalHostEngine {
             RemoteTransportMode.AUTO_FAILOVER -> {
                 lan?.let { list.add(TransportCandidate(RemoteTransportMode.LAN_DIRECT, it, useEncryptedEnvelope = false)) }
                 vpn?.let { list.add(TransportCandidate(RemoteTransportMode.VPN_MESH, it, useEncryptedEnvelope = false)) }
-                relay?.let { list.add(TransportCandidate(RemoteTransportMode.ENCRYPTED_RELAY, it, useEncryptedEnvelope = true)) }
             }
         }
         return list
@@ -286,7 +287,22 @@ object PersonalHostEngine {
             return HostPolicyVerdict(
                 allowed = false,
                 statusCode = "DENIED_PERMISSION",
-                reason = "Permission '${requiredCapability.label}' is disabled for '${device.name}'. Enable it in Host Permissions first."
+                reason = "Controller permission '${requiredCapability.label}' is disabled for '${device.name}'."
+            )
+        }
+        val hostCapabilities = device.hostGrantedCapabilities
+        if (hostCapabilities == null) {
+            return HostPolicyVerdict(
+                allowed = false,
+                statusCode = "HOST_POLICY_UNKNOWN",
+                reason = "Desktop host permissions are not verified. Tap Ping and retry after the host reports its allowlist."
+            )
+        }
+        if (requiredCapability !in hostCapabilities) {
+            return HostPolicyVerdict(
+                allowed = false,
+                statusCode = "DENIED_HOST_POLICY",
+                reason = "The desktop host owner has not granted '${requiredCapability.label}'. Both host and controller must allow the action."
             )
         }
 
@@ -417,7 +433,7 @@ object PersonalHostEngine {
                 httpClient.newCall(req).execute().use { resp ->
                     val body = resp.body?.string().orEmpty()
                     if (resp.isSuccessful) {
-                        val parsed = parseHealthBody(body, device)
+                        val (parsed, hostCapabilities) = parseHealthBody(body, device)
                         val dt = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
                         return@withContext RemoteDispatchOutcome(
                             log = RemoteTaskDispatchLog(
@@ -434,7 +450,8 @@ object PersonalHostEngine {
                                 timestampMs = System.currentTimeMillis()
                             ),
                             resolvedHostStatus = RemoteHostStatus.ONLINE,
-                            activeTransportLabel = candidate.mode.label
+                            activeTransportLabel = candidate.mode.label,
+                            hostGrantedCapabilities = hostCapabilities
                         )
                     } else {
                         "HTTP ${resp.code}"
@@ -694,22 +711,26 @@ object PersonalHostEngine {
                 # ${'$'}env:RITAV_BIND_ADDRESS = "100.x.y.z"
                 # ${'$'}env:RITAV_ALLOW_INSECURE_LAN = "true"
                 # For a trusted Wi-Fi LAN only, use 0.0.0.0 and enable the same opt-in.
+                # Host owner allowlist defaults to system-info only.
+                ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info"
+                # Optional: explicitly grant app launching and URL opening:
+                # ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info,open-app,open-url"
                 # Never port-forward this plain-HTTP service to the public internet.
                 .\RitavAgiAgent.exe
             """.trimIndent()
             RemoteOsPlatform.MACOS -> """
-                # Ritav Personal Host (macOS)
-                # Secure default: local-only. For Tailscale, replace the bind IP and set RITAV_ALLOW_INSECURE_LAN=true.
-                RITAV_PORT=$safePort RITAV_BIND_ADDRESS=127.0.0.1 \
+                # Ritav Personal Host (macOS); host allowlist defaults to system-info only.
+                RITAV_ALLOWED_CAPABILITIES=system-info RITAV_PORT=$safePort RITAV_BIND_ADDRESS=127.0.0.1 \
                   /Applications/RitavAgiAgent.app/Contents/MacOS/ritav-agi-agent
+                # For Tailscale: bind the Tailscale IP and set RITAV_ALLOW_INSECURE_LAN=true.
                 # Never port-forward this plain-HTTP service to the public internet.
                 # Optional: tailscale ip -4
             """.trimIndent()
             RemoteOsPlatform.LINUX -> """
-                # Ritav Personal Host (Linux)
-                # Secure default: local-only. For Tailscale, replace the bind IP and set RITAV_ALLOW_INSECURE_LAN=true.
-                RITAV_PORT=$safePort RITAV_BIND_ADDRESS=127.0.0.1 \
+                # Ritav Personal Host (Linux); host allowlist defaults to system-info only.
+                RITAV_ALLOWED_CAPABILITIES=system-info RITAV_PORT=$safePort RITAV_BIND_ADDRESS=127.0.0.1 \
                   ./ritav-agi-agent
+                # For Tailscale: bind the Tailscale IP and set RITAV_ALLOW_INSECURE_LAN=true.
                 # Never port-forward this plain-HTTP service to the public internet.
                 # Optional: tailscale ip -4
             """.trimIndent()
@@ -721,13 +742,34 @@ object PersonalHostEngine {
         }
     }
 
-    private fun parseHealthBody(body: String, device: RemoteDeviceBridgeConfig): String {
+    private fun parseHealthBody(
+        body: String,
+        device: RemoteDeviceBridgeConfig
+    ): Pair<String, List<HostCapabilityScope>?> {
         return runCatching {
             val obj = jsonCodec.parseToJsonElement(body).jsonObject
             val os = (obj["os"] as? JsonPrimitive)?.contentOrNull ?: device.platform.label
             val host = (obj["hostname"] as? JsonPrimitive)?.contentOrNull ?: device.name
-            "$os ($host) ONLINE & verified"
-        }.getOrElse { "${device.platform.label} Personal Host ONLINE" }
+            val capabilities = obj["capabilities"]?.jsonArray?.mapNotNull { value ->
+                when ((value as? JsonPrimitive)?.contentOrNull?.lowercase(Locale.US)) {
+                    "open-app" -> HostCapabilityScope.OPEN_APP
+                    "open-url" -> HostCapabilityScope.OPEN_URL
+                    "run-command" -> HostCapabilityScope.RUN_TERMINAL
+                    "system-info" -> HostCapabilityScope.SYSTEM_TELEMETRY
+                    "file-workspace" -> HostCapabilityScope.FILE_WORKSPACE
+                    "browser-control" -> HostCapabilityScope.BROWSER_CONTROL
+                    else -> null
+                }
+            }?.distinct()
+            val grants = when {
+                capabilities == null -> "host allowlist not reported"
+                capabilities.isEmpty() -> "no host capabilities granted"
+                else -> capabilities.joinToString { it.label }
+            }
+            "$os ($host) ONLINE • Host grants: $grants" to capabilities
+        }.getOrElse {
+            "${device.platform.label} Personal Host ONLINE • Host allowlist not reported" to null
+        }
     }
 
     private fun parseCommandOutput(body: String): String {

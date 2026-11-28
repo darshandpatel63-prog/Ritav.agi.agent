@@ -3547,6 +3547,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                             d.copy(
                                 isConnected = outcome.resolvedHostStatus == RemoteHostStatus.ONLINE,
                                 hostStatus = outcome.resolvedHostStatus,
+                                hostGrantedCapabilities = outcome.hostGrantedCapabilities ?: d.hostGrantedCapabilities,
                                 lastSeenAtMs = if (outcome.resolvedHostStatus == RemoteHostStatus.ONLINE) System.currentTimeMillis() else d.lastSeenAtMs,
                                 lastStatusNote = outcome.log.outputPreview
                             )

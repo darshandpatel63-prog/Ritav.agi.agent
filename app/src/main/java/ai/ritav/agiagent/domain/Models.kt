@@ -639,17 +639,17 @@ enum class RemoteOsPlatform(val label: String, val defaultAppHint: String) {
 
 @Serializable
 enum class RemoteTransportMode(val label: String) {
-    AUTO_FAILOVER("Auto (LAN → VPN → Relay)"),
+    AUTO_FAILOVER("Auto (LAN → VPN)"),
     LAN_DIRECT("LAN Direct"),
     VPN_MESH("VPN / Tailscale Mesh"),
-    ENCRYPTED_RELAY("Encrypted Relay (E2EE)")
+    ENCRYPTED_RELAY("E2EE Relay (external service required)")
 }
 
 @Serializable
 enum class HostCapabilityScope(val label: String) {
     OPEN_APP("Launch Apps"),
     OPEN_URL("Open URLs"),
-    RUN_TERMINAL("Sandboxed Terminal"),
+    RUN_TERMINAL("Read-only diagnostics"),
     SYSTEM_TELEMETRY("System Telemetry"),
     FILE_WORKSPACE("Workspace Files"),
     BROWSER_CONTROL("Browser Actions")
@@ -704,6 +704,8 @@ data class RemoteDeviceBridgeConfig(
         HostCapabilityScope.OPEN_URL,
         HostCapabilityScope.SYSTEM_TELEMETRY
     ),
+    /** Null until a successful /api/health probe reports the desktop host's own allowlist. */
+    val hostGrantedCapabilities: List<HostCapabilityScope>? = null,
     val hostStatus: RemoteHostStatus = RemoteHostStatus.OFFLINE,
     val revoked: Boolean = false,
     val lastSeenAtMs: Long = 0L,

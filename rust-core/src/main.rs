@@ -10,10 +10,12 @@
 use hmac::{Hmac, Mac};
 use ritav_security_core::inspect_outbound_payload;
 use serde_json::{json, Value};
-use sha2::Sha256;
-use std::collections::HashMap;
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
 use std::env;
+use std::fs::{self, OpenOptions};
 use std::io::{BufReader, Read, Write};
+use std::path::PathBuf;
 use std::net::{IpAddr, TcpListener, TcpStream, UdpSocket};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -29,6 +31,8 @@ const MAX_BODY_BYTES: usize = 8 * 1024;
 const MAX_ACTIVE_CONNECTIONS: usize = 32;
 const SIGNATURE_WINDOW_MS: u64 = 120_000;
 const MAX_NONCE_CACHE: usize = 8_192;
+const MAX_AUDIT_LOG_BYTES: u64 = 2 * 1024 * 1024;
+const SUPPORTED_HOST_CAPABILITIES: [&str; 4] = ["system-info", "open-app", "open-url", "run-command"];
 
 struct HttpRequest {
     method: String,
@@ -102,6 +106,116 @@ fn now_ms() -> u64 {
         .map(|duration| duration.as_millis() as u64)
         .unwrap_or(0)
 }
+
+/// Parses the desktop owner's allowlist. Unknown capability names are discarded (fail closed).
+fn parse_host_capabilities(raw: &str) -> HashSet<&'static str> {
+    raw.split(',')
+        .filter_map(|part| {
+            let normalized = part.trim().to_ascii_lowercase();
+            SUPPORTED_HOST_CAPABILITIES
+                .iter()
+                .copied()
+                .find(|capability| *capability == normalized)
+        })
+        .collect()
+}
+
+fn configured_host_capabilities() -> Vec<&'static str> {
+    let raw = env::var("RITAV_ALLOWED_CAPABILITIES")
+        .unwrap_or_else(|_| "system-info".to_string());
+    let allowed = parse_host_capabilities(&raw);
+    SUPPORTED_HOST_CAPABILITIES
+        .iter()
+        .copied()
+        .filter(|capability| allowed.contains(capability))
+        .collect()
+}
+
+fn required_host_capability(path: &str) -> Option<&'static str> {
+    match path {
+        "/api/control/system-info" => Some("system-info"),
+        "/api/control/open-app" => Some("open-app"),
+        "/api/control/open-url" => Some("open-url"),
+        "/api/control/run-command" => Some("run-command"),
+        _ => None,
+    }
+}
+
+fn host_audit_log_path() -> PathBuf {
+    if let Ok(path) = env::var("RITAV_AUDIT_LOG_PATH") {
+        let path = PathBuf::from(path);
+        return if path.is_absolute() {
+            path
+        } else {
+            env::current_dir().unwrap_or_else(|_| PathBuf::from(".")).join(path)
+        };
+    }
+    if let Ok(directory) = env::var("RITAV_DATA_DIR") {
+        return PathBuf::from(directory).join("audit.jsonl");
+    }
+    #[cfg(windows)]
+    {
+        return env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+            .join("Ritav").join("PersonalHost").join("audit.jsonl");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+            .join("Library").join("Application Support").join("Ritav").join("PersonalHost").join("audit.jsonl");
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        return env::var_os("XDG_STATE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("state")))
+            .unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+            .join("ritav").join("personal-host").join("audit.jsonl");
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        env::current_dir().unwrap_or_else(|_| PathBuf::from(".")).join("ritav-audit.jsonl")
+    }
+}
+
+/// Persists metadata only: raw targets, tokens, prompts and file contents are never logged.
+fn append_host_audit(controller_id: &str, route: &str, capability: &str, outcome: &str, target: &str) {
+    let path = host_audit_log_path();
+    let Some(parent) = path.parent() else { return; };
+    if fs::create_dir_all(parent).is_err() { return; }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+    }
+    if fs::metadata(&path).map(|meta| meta.len() > MAX_AUDIT_LOG_BYTES).unwrap_or(false) {
+        let backup = path.with_file_name("audit.jsonl.1");
+        let _ = fs::remove_file(&backup);
+        let _ = fs::rename(&path, backup);
+    }
+    let record = json!({
+        "timestamp_ms": now_ms(),
+        "controller_id": controller_id.chars().take(80).collect::<String>(),
+        "route": route,
+        "capability": capability,
+        "outcome": outcome,
+        "target_sha256": hex_encode(&Sha256::digest(target.as_bytes()))
+    });
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    if let Ok(mut file) = options.open(&path) {
+        let _ = writeln!(file, "{}", record);
+    }
+}
+
 
 fn hex_encode(bytes: &[u8]) -> String {
     let mut output = String::with_capacity(bytes.len() * 2);
@@ -542,7 +656,19 @@ fn handle_client(
         json_response(
             &mut stream,
             "200 OK",
-            json!({"ok": true, "os": detect_os_name(), "arch": env::consts::ARCH, "hostname": detect_hostname(), "version": "2.2.0", "firewall": "active", "remote_shell": "disabled"}),
+            json!({
+                "ok": true,
+                "os": detect_os_name(),
+                "arch": env::consts::ARCH,
+                "hostname": detect_hostname(),
+                "version": "2.3.0",
+                "firewall": "active",
+                "remote_shell": "disabled",
+                "capabilities": configured_host_capabilities(),
+                "transport_mode": "direct-lan-vpn",
+                "relay_supported": false,
+                "audit_log": "local-jsonl"
+            }),
         );
         return;
     }
@@ -577,6 +703,29 @@ fn handle_client(
         .unwrap_or("")
         .trim();
 
+    let header_controller = request.headers.get("x-ritav-device-id").map(String::as_str);
+    let body_controller = payload.get("controllerId").and_then(Value::as_str);
+    if let (Some(header_id), Some(body_id)) = (header_controller, body_controller) {
+        if header_id != body_id {
+            json_response(&mut stream, "401 Unauthorized", json!({"ok": false, "message": "Controller identity does not match the signed request body."}));
+            return;
+        }
+    }
+    let controller_id = body_controller.or(header_controller).unwrap_or("unidentified-controller");
+    let Some(capability) = required_host_capability(&request.path) else {
+        json_response(&mut stream, "404 Not Found", json!({"ok": false, "message": "Unknown endpoint."}));
+        return;
+    };
+    if !configured_host_capabilities().contains(&capability) {
+        append_host_audit(controller_id, &request.path, capability, "DENIED_HOST_CAPABILITY", target);
+        json_response(
+            &mut stream,
+            "403 Forbidden",
+            json!({"ok": false, "message": format!("Host owner policy denied '{}'. Configure RITAV_ALLOWED_CAPABILITIES on the desktop host to grant it.", capability)}),
+        );
+        return;
+    }
+
     let result = match request.path.as_str() {
         "/api/control/open-app" => open_native_app(target),
         "/api/control/open-url" => open_url_in_os_browser(target),
@@ -587,6 +736,7 @@ fn handle_client(
             return;
         }
     };
+    append_host_audit(controller_id, &request.path, capability, if result.is_ok() { "EXECUTED" } else { "FAILED_OR_BLOCKED" }, target);
 
     match result {
         Ok(output) => json_response(&mut stream, "200 OK", json!({"ok": true, "os": detect_os_name(), "output": output})),
@@ -743,6 +893,39 @@ mod tests {
         let cache = Mutex::new(HashMap::new());
         assert!(verify_signed_post(&request, secret, &cache).is_ok());
         assert!(verify_signed_post(&request, secret, &cache).is_err());
+    }
+
+    #[test]
+    fn host_capability_parser_is_allowlisted_and_case_insensitive() {
+        let parsed = parse_host_capabilities("SYSTEM-INFO, open-app, unknown, run-command");
+        assert!(parsed.contains("system-info"));
+        assert!(parsed.contains("open-app"));
+        assert!(parsed.contains("run-command"));
+        assert!(!parsed.contains("unknown"));
+        assert!(!parsed.contains("open-url"));
+    }
+
+    #[test]
+    fn host_routes_require_independent_owner_capability_grants() {
+        let allowed = parse_host_capabilities("system-info,open-url");
+        assert_eq!(required_host_capability("/api/control/system-info"), Some("system-info"));
+        assert_eq!(required_host_capability("/api/control/open-url"), Some("open-url"));
+        assert_eq!(required_host_capability("/api/control/open-app"), Some("open-app"));
+        assert_eq!(required_host_capability("/api/control/run-command"), Some("run-command"));
+        assert!(allowed.contains(required_host_capability("/api/control/system-info").unwrap()));
+        assert!(!allowed.contains(required_host_capability("/api/control/open-app").unwrap()));
+        assert!(!allowed.contains(required_host_capability("/api/control/run-command").unwrap()));
+        assert_eq!(required_host_capability("/api/relay/dispatch"), None);
+    }
+
+    #[test]
+    fn host_default_capability_policy_is_telemetry_only() {
+        let defaults = parse_host_capabilities("system-info");
+        assert_eq!(defaults.len(), 1);
+        assert!(defaults.contains("system-info"));
+        assert!(!defaults.contains("open-app"));
+        assert!(!defaults.contains("open-url"));
+        assert!(!defaults.contains("run-command"));
     }
 
     #[test]

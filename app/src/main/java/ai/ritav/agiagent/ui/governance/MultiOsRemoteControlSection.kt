@@ -45,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import ai.ritav.agiagent.domain.HostCapabilityScope
 import ai.ritav.agiagent.domain.RemoteDeviceBridgeConfig
 import ai.ritav.agiagent.domain.RemoteOsPlatform
 import ai.ritav.agiagent.ui.components.LiveStatusBeacon
@@ -155,6 +156,13 @@ private fun RemoteOsDeviceCard(
     val glass = LocalRitavGlass.current
     var commandInput by remember(device.id) { mutableStateOf("") }
     val statusColor = if (device.isConnected) glass.neonMint else glass.neonAmber
+    val hostCapabilities = device.hostGrantedCapabilities
+    val effectiveCapabilities = hostCapabilities?.filter { it in device.allowedCapabilities }.orEmpty()
+    val canUse: (HostCapabilityScope) -> Boolean = { capability ->
+        !device.revoked &&
+            capability in device.allowedCapabilities &&
+            hostCapabilities?.contains(capability) == true
+    }
 
     SpatialGlassCard(
         accentColor = statusColor,
@@ -215,16 +223,26 @@ private fun RemoteOsDeviceCard(
                 }
             }
 
+            Text(
+                text = if (hostCapabilities == null) {
+                    "Host grants: unknown • tap Ping to read the desktop allowlist"
+                } else {
+                    "Effective actions: " + (effectiveCapabilities.takeIf { it.isNotEmpty() }?.joinToString { it.label } ?: "none")
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = if (hostCapabilities == null || effectiveCapabilities.isEmpty()) glass.neonAmber else glass.neonMint
+            )
+
             OutlinedTextField(
                 value = commandInput,
                 onValueChange = { commandInput = it },
                 placeholder = {
                     Text(
                         when (device.platform) {
-                            RemoteOsPlatform.WINDOWS -> "App (notepad), URL, or read-only command (whoami/hostname/systeminfo)..."
-                            RemoteOsPlatform.MACOS -> "App (Safari), URL, or read-only command (whoami/hostname/uname)..."
-                            RemoteOsPlatform.LINUX -> "App (Firefox), URL, or read-only command (whoami/hostname/uname)..."
-                            RemoteOsPlatform.IOS -> "Shortcut name, URL scheme, or iOS Bridge action..."
+                            RemoteOsPlatform.WINDOWS -> "App name, URL, or one read-only diagnostic (whoami/hostname/systeminfo)..."
+                            RemoteOsPlatform.MACOS -> "App name, URL, or one read-only diagnostic (whoami/hostname/uname)..."
+                            RemoteOsPlatform.LINUX -> "App name, URL, or one read-only diagnostic (whoami/hostname/uname)..."
+                            RemoteOsPlatform.IOS -> "Shortcut name or URL (capability support varies)..."
                         },
                         style = MaterialTheme.typography.labelSmall
                     )
@@ -248,7 +266,7 @@ private fun RemoteOsDeviceCard(
                 }
                 Button(
                     onClick = { onExecute("open-app", commandInput) },
-                    enabled = commandInput.isNotBlank(),
+                    enabled = commandInput.isNotBlank() && canUse(HostCapabilityScope.OPEN_APP),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                 ) {
                     Icon(Icons.Default.Launch, null, modifier = Modifier.size(14.dp))
@@ -257,22 +275,23 @@ private fun RemoteOsDeviceCard(
                 }
                 OutlinedButton(
                     onClick = { onExecute("open-url", commandInput) },
-                    enabled = commandInput.isNotBlank(),
+                    enabled = commandInput.isNotBlank() && canUse(HostCapabilityScope.OPEN_URL),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                 ) {
                     Text("Open URL", style = MaterialTheme.typography.labelSmall)
                 }
                 OutlinedButton(
                     onClick = { onExecute("run-command", commandInput) },
-                    enabled = commandInput.isNotBlank(),
+                    enabled = commandInput.isNotBlank() && canUse(HostCapabilityScope.RUN_TERMINAL),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                 ) {
                     Icon(Icons.Default.Terminal, null, modifier = Modifier.size(14.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Run Cmd", style = MaterialTheme.typography.labelSmall)
+                    Text("Diagnostics", style = MaterialTheme.typography.labelSmall)
                 }
                 OutlinedButton(
                     onClick = { onExecute("system-info", "") },
+                    enabled = canUse(HostCapabilityScope.SYSTEM_TELEMETRY),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                 ) {
                     Text("OS Info", style = MaterialTheme.typography.labelSmall)

@@ -142,6 +142,25 @@ object DeviceControlBridge {
         action: String,
         target: String
     ): DeviceActionOutcome = withContext(Dispatchers.IO) {
+        val requiredCapability = when (action) {
+            "open-app" -> ai.ritav.agiagent.domain.HostCapabilityScope.OPEN_APP
+            "open-url" -> ai.ritav.agiagent.domain.HostCapabilityScope.OPEN_URL
+            "run-command" -> ai.ritav.agiagent.domain.HostCapabilityScope.RUN_TERMINAL
+            "system-info" -> ai.ritav.agiagent.domain.HostCapabilityScope.SYSTEM_TELEMETRY
+            else -> return@withContext DeviceActionOutcome(false, "Unsupported remote action.")
+        }
+        if (device.revoked || device.hostStatus == ai.ritav.agiagent.domain.RemoteHostStatus.REVOKED) {
+            return@withContext DeviceActionOutcome(false, "This host is blocked on the controller.")
+        }
+        if (requiredCapability !in device.allowedCapabilities) {
+            return@withContext DeviceActionOutcome(false, "Controller permission '${requiredCapability.label}' is disabled.")
+        }
+        val hostCapabilities = device.hostGrantedCapabilities
+            ?: return@withContext DeviceActionOutcome(false, "Host permissions are not verified. Ping the host first.")
+        if (requiredCapability !in hostCapabilities) {
+            return@withContext DeviceActionOutcome(false, "The desktop host owner has not granted '${requiredCapability.label}'.")
+        }
+
         val cleanBase = device.hostUrl.trim().trimEnd('/')
         val urlCheck = SecurityEngine.validateEndpointUrl(cleanBase, markedAsLocalServer = true)
         if (!urlCheck.allowed) {

@@ -76,6 +76,7 @@ def verify_personal_host_security() -> list[str]:
     device_bridge_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/DeviceControlBridge.kt"
     personal_client = personal_client_path.read_text(encoding="utf-8", errors="ignore") if personal_client_path.exists() else ""
     device_bridge = device_bridge_path.read_text(encoding="utf-8", errors="ignore") if device_bridge_path.exists() else ""
+    auto_block = personal_client.partition("RemoteTransportMode.AUTO_FAILOVER -> {")[2].partition("            }\n        }\n        return list")[0]
     checks = {
         "loopback-only default": 'unwrap_or_else(|_| "127.0.0.1".to_string())' in source,
         "explicit non-loopback opt-in": "RITAV_ALLOW_INSECURE_LAN" in source,
@@ -89,6 +90,11 @@ def verify_personal_host_security() -> list[str]:
         "no wildcard CORS": "Access-Control-Allow-Origin: *" not in source,
         "no shell-based command dispatch": 'Command::new("sh")' not in source and 'Command::new("powershell")' not in source and 'args(["-c"' not in source,
         "read-only command allowlist": "fn run_safe_command" in source and "Remote shell is disabled" in source,
+        "desktop host independently enforces owner allowlist": "RITAV_ALLOWED_CAPABILITIES" in source and "required_host_capability" in source and "DENIED_HOST_CAPABILITY" in source,
+        "desktop host defaults to system-info only": 'unwrap_or_else(|| "system-info".to_string())' in source,
+        "desktop host records metadata-only audit": "append_host_audit" in source and "target_sha256" in source and "audit.jsonl" in source,
+        "health reports host capabilities and no bundled relay": '"capabilities": configured_host_capabilities()' in source and '"relay_supported": false' in source,
+        "auto failover excludes unshipped relay": bool(auto_block) and "ENCRYPTED_RELAY" not in auto_block,
         "PersonalHostEngine sends signed nonce requests": "POST|$endpointPath|$tsMs|$nonce|$payloadJson" in personal_client and '"X-Ritav-Nonce", nonce' in personal_client,
         "DeviceControlBridge sends signed nonce requests": "POST|$endpointPath|$timestamp|$nonce|$payload" in device_bridge and '"X-Ritav-Nonce", nonce' in device_bridge,
     }

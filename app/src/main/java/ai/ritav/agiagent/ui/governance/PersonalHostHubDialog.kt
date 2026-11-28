@@ -81,8 +81,8 @@ import ai.ritav.agiagent.ui.theme.VerifiedMint
 /**
  * Phase 6 Ritav Personal Host & Remote Access Studio:
  * - Device Identity & Signed QR Pairing (`ritav-pair://v1?...`)
- * - Multi-Transport Failover (LAN Direct -> VPN/Tailscale Mesh -> E2EE Encrypted Relay)
- * - Per-Host Capability Permissions & Instant Revocation
+ * - Direct LAN/VPN failover; E2EE relay remains an explicit external integration
+ * - Controller scopes intersect with the host-owner allowlist reported by /api/health
  * - Honest Remote Task Dispatch & Offline/Waiting Audit Logs
  */
 @Composable
@@ -417,7 +417,7 @@ private fun HostsAndQrTab(
                             ) {
                                 Icon(
                                     imageVector = if (dev.revoked) Icons.Default.Restore else Icons.Default.Block,
-                                    contentDescription = if (dev.revoked) "Restore Host" else "Revoke Host",
+                                    contentDescription = if (dev.revoked) "Unblock host on this controller" else "Block host on this controller",
                                     tint = if (dev.revoked) VerifiedMint else SolarAmber
                                 )
                             }
@@ -441,8 +441,21 @@ private fun HostsAndQrTab(
                             }
                         }
 
-                        // Per-Host Permission Scopes
-                        Text("Host Capabilities (Least-Privilege):", style = MaterialTheme.typography.labelSmall, color = ElectricCyan)
+                        // These chips control this Android controller only. The desktop host has
+                        // an independent owner allowlist; an action needs permission on both sides.
+                        val hostGrants = dev.hostGrantedCapabilities
+                        val effective = hostGrants?.filter { it in dev.allowedCapabilities }.orEmpty()
+                        Text("Controller-side scopes (local):", style = MaterialTheme.typography.labelSmall, color = ElectricCyan)
+                        Text(
+                            text = "Desktop host grants: " + (hostGrants?.takeIf { it.isNotEmpty() }?.joinToString { it.label } ?: if (hostGrants == null) "unknown — tap Ping" else "none"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "Effective intersection: " + (effective.takeIf { it.isNotEmpty() }?.joinToString { it.label } ?: "none"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (effective.isEmpty()) SolarAmber else VerifiedMint
+                        )
                         Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             HostCapabilityScope.entries.forEach { cap ->
                                 val granted = cap in dev.allowedCapabilities
