@@ -110,4 +110,6 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.androidx.work.runtime.ktx)
     testImplementation(libs.junit)
+    // Use a real JSON implementation in local JVM tests instead of Android's not-mocked stubs.
+    testImplementation(libs.org.json)
 }
