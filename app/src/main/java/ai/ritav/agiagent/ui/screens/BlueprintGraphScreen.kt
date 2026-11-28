@@ -101,6 +101,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import ai.ritav.agiagent.domain.AgentNode
+import ai.ritav.agiagent.domain.ConnectorStatus
 import ai.ritav.agiagent.domain.AgentPort
 import ai.ritav.agiagent.domain.AgentStatus
 import ai.ritav.agiagent.domain.WireFlowDirection
@@ -1521,12 +1522,17 @@ fun BlueprintGraphScreen(
             isLocalOnlyProject = activeProject?.isLocalOnly ?: true,
             artifacts = uiState.activeProjectArtifacts,
             pairedHosts = uiState.workspace.remoteDevices,
+            websiteConnectors = uiState.workspace.connectors.filter {
+                it.projectId == activeProject?.id &&
+                    it.kind.equals("Website", ignoreCase = true) &&
+                    it.status == ConnectorStatus.CONNECTED
+            },
             browserLogs = uiState.activeProjectBrowserLogs,
             sandboxLogs = uiState.activeProjectSandboxLogs,
             diffProposals = uiState.activeProjectDiffProposals,
             gitCommits = uiState.activeProjectGitCommits,
-            onRunBrowserAction = { url, act, sel, valTxt, appr, hostId ->
-                viewModel.runBrowserDomAction(url, act, sel, valTxt, appr, hostId)
+            onRunBrowserAction = { url, act, sel, valTxt, appr, hostId, websiteId, agentId ->
+                viewModel.runBrowserDomAction(url, act, sel, valTxt, appr, hostId, websiteId, agentId)
             },
             onRunSandboxCommand = { cmd, mode, appr, hostId ->
                 viewModel.runSandboxCommand(cmd, mode, appr, hostId)
