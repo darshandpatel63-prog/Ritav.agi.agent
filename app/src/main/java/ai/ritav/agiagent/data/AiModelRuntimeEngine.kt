@@ -553,7 +553,7 @@ object AiModelRuntimeEngine {
         return when (invocation.toolName.lowercase()) {
             "calculator" -> {
                 val expr = invocation.arguments["expression"].orEmpty()
-                val eval = evaluateSafeArithmetic(expr)
+                val eval = if (expr.length > 120) Result.failure(IllegalArgumentException("Expression exceeds 120 characters.")) else evaluateSafeArithmetic(expr)
                 val dt = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
                 eval.fold(
                     onSuccess = { v ->
@@ -569,7 +569,8 @@ object AiModelRuntimeEngine {
             "json_extract" -> {
                 val rawJson = invocation.arguments["json"].orEmpty()
                 val path = invocation.arguments["path"].orEmpty()
-                val extracted = IntegrationConnectorEngine.extractJsonDotPath(rawJson, path)
+                val extracted = if (rawJson.length > 64_000 || path.length > 256) null
+                    else IntegrationConnectorEngine.extractJsonDotPath(rawJson, path)
                 val dt = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
                 if (extracted != null) {
                     ToolCallTraceEntry(stepIndex, "json_extract", argsSummary, extracted, dt, true)
@@ -578,7 +579,7 @@ object AiModelRuntimeEngine {
                 }
             }
             "search_local_memory" -> {
-                val query = invocation.arguments["query"].orEmpty()
+                val query = invocation.arguments["query"].orEmpty().take(512)
                 val dt0 = System.currentTimeMillis()
                 if (vectorRepo == null) {
                     ToolCallTraceEntry(stepIndex, "search_local_memory", argsSummary, "Vector repository unavailable in headless mode.", 1L, false)
