@@ -10,6 +10,9 @@ import ai.ritav.agiagent.domain.MultiAgentTeamMode
 import ai.ritav.agiagent.domain.NodeCategory
 import ai.ritav.agiagent.domain.Project
 import java.util.UUID
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 
 /**
  * Phase 5 Bounded Multi-Agent Team Orchestration Engine.
@@ -132,6 +135,63 @@ object MultiAgentTeamEngine {
             return reply
         }
 
+        suspend fun invokeParallelSteps(
+            firstStepIndex: Int,
+            fromName: String,
+            targets: List<AgentNode>,
+            roleLabel: (AgentNode) -> String,
+            objective: (AgentNode) -> String,
+            prompt: (AgentNode) -> String
+        ): List<Pair<AgentNode, AgentReplyResult>> = coroutineScope {
+            targets.forEachIndexed { index, target ->
+                onProgressStep("Launching parallel step ${firstStepIndex + index}: $fromName → ${target.name}...")
+            }
+            val results = targets.mapIndexed { index, target ->
+                async {
+                    val taskPrompt = prompt(target)
+                    val t0 = System.currentTimeMillis()
+                    val reply = aiRepo.respondAsAgent(
+                        project = project,
+                        agent = target,
+                        userMessage = buildString {
+                            appendLine(taskPrompt)
+                            if (citationPromptBlock.isNotBlank()) {
+                                appendLine()
+                                append(citationPromptBlock)
+                            }
+                        },
+                        recentHistory = emptyList(),
+                        availableKeys = availableKeys,
+                        autoSwitchOnLimit = autoSwitchOnLimit,
+                        preferredKeyId = target.assignedKeyId,
+                        retrievedMemories = recallHits,
+                        userPreferences = emptyList(),
+                        vectorLatencyMs = 0.5f
+                    )
+                    val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                    val tokens = (reply.inputTokens + reply.outputTokens).takeIf { it > 0 }
+                        ?: (AiModelRuntimeEngine.estimateTokens(taskPrompt) + AiModelRuntimeEngine.estimateTokens(reply.replyText))
+                    val trace = MultiAgentHandoffStep(
+                        stepIndex = firstStepIndex + index,
+                        fromAgentName = fromName,
+                        toAgentName = target.name,
+                        roleLabel = roleLabel(target),
+                        objective = objective(target),
+                        outputPreview = reply.replyText.take(420),
+                        provenance = reply.provenance,
+                        citations = citationBadges,
+                        latencyMs = elapsed,
+                        tokensUsed = tokens,
+                        blockedOrQuarantined = reply.blockedByFirewall
+                    )
+                    Triple(target, reply, trace)
+                }
+            }.awaitAll().sortedBy { it.third.stepIndex }
+            steps.addAll(results.map { it.third })
+            totalTokens += results.sumOf { it.third.tokensUsed }
+            results.map { it.first to it.second }
+        }
+
         val finalSynthesis: String = when (mode) {
             MultiAgentTeamMode.SUPERVISOR_DELEGATION -> {
                 val planReply = invokeStep(
@@ -143,19 +203,20 @@ object MultiAgentTeamEngine {
                     prompt = "You are the Team Supervisor (${leadAgent.name}). Decompose this mission into concise, actionable specialist focus points and cite [1]..[${citations.size}] where relevant:\nMission: $goal"
                 )
 
-                val specialistOutputs = mutableListOf<Pair<String, String>>()
                 val delegates = specialists.take((boundedMax - 1).coerceAtLeast(1))
-                delegates.forEachIndexed { idx, spec ->
-                    val specReply = invokeStep(
-                        stepIndex = steps.size + 1,
-                        fromName = leadAgent.name,
-                        target = spec,
-                        roleLabel = "Specialist #${idx + 1}",
-                        objective = "Execute delegated ${spec.role} analysis",
-                        prompt = "Delegated by Supervisor ${leadAgent.name} for mission: $goal\nSupervisor plan summary: ${planReply.replyText.take(360)}\nDeliver your focused ${spec.role} contribution with explicit [1]..[${citations.size}] source citations."
-                    )
-                    specialistOutputs.add(spec.name to specReply.replyText)
-                }
+                val delegateReplies = invokeParallelSteps(
+                    firstStepIndex = steps.size + 1,
+                    fromName = leadAgent.name,
+                    targets = delegates,
+                    roleLabel = { target -> "Specialist (${target.role})" },
+                    objective = { target -> "Execute delegated ${target.role} analysis" },
+                    prompt = { target ->
+                        "Delegated by Supervisor ${leadAgent.name} for mission: $goal\n" +
+                            "Supervisor plan summary: ${planReply.replyText.take(360)}\n" +
+                            "Deliver your focused ${target.role} contribution with explicit [1]..[${citations.size}] source citations."
+                    }
+                )
+                val specialistOutputs = delegateReplies.map { (agent, reply) -> agent.name to reply.replyText }
 
                 if (steps.size < boundedMax + 1) {
                     val synthReply = invokeStep(
@@ -180,18 +241,17 @@ object MultiAgentTeamEngine {
 
             MultiAgentTeamMode.PARALLEL_CREW -> {
                 val crewMembers = teamAgents.take(boundedMax.coerceAtLeast(1))
-                val memberOutputs = mutableListOf<Pair<String, String>>()
-                crewMembers.forEachIndexed { idx, member ->
-                    val out = invokeStep(
-                        stepIndex = idx + 1,
-                        fromName = "Crew Broadcast",
-                        target = member,
-                        roleLabel = "Crew Member (${member.role})",
-                        objective = "Independent domain pass on shared RAG sources",
-                        prompt = "Parallel Crew Mission: $goal\nAnalyze strictly from your ${member.role} perspective and cite [1]..[${citations.size}] where supported."
-                    )
-                    memberOutputs.add(member.name to out.replyText)
-                }
+                val memberReplies = invokeParallelSteps(
+                    firstStepIndex = 1,
+                    fromName = "Crew Broadcast",
+                    targets = crewMembers,
+                    roleLabel = { member -> "Crew Member (${member.role})" },
+                    objective = { "Independent domain pass on shared RAG sources" },
+                    prompt = { member ->
+                        "Parallel Crew Mission: $goal\nAnalyze strictly from your ${member.role} perspective and cite [1]..[${citations.size}] where supported."
+                    }
+                )
+                val memberOutputs = memberReplies.map { (agent, reply) -> agent.name to reply.replyText }
 
                 val mergeReply = invokeStep(
                     stepIndex = steps.size + 1,
