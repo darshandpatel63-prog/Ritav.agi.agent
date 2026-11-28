@@ -158,7 +158,8 @@ object AgentProtocolRuntime {
                     .put("message", JSONObject()
                         .put("role", "user")
                         .put("parts", JSONArray().put(JSONObject().put("type", "text").put("text", taskText)))))
-            val response = postRpc(endpoint.endpointUrl, payload, null).getJSONObject("result")
+            val taskEndpoint = endpoint.rpcEndpointUrl.ifBlank { endpoint.endpointUrl }
+            val response = postRpc(taskEndpoint, payload, null).getJSONObject("result")
             val status = response.optJSONObject("status")?.optString("state").orEmpty().ifBlank { "ACCEPTED" }
             ProtocolTaskResult(
                 success = true,
