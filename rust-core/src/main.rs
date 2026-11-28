@@ -186,11 +186,6 @@ fn append_host_audit(controller_id: &str, route: &str, capability: &str, outcome
     let path = host_audit_log_path();
     let Some(parent) = path.parent() else { return; };
     if fs::create_dir_all(parent).is_err() { return; }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
-    }
     if fs::metadata(&path).map(|meta| meta.len() > MAX_AUDIT_LOG_BYTES).unwrap_or(false) {
         let backup = path.with_file_name("audit.jsonl.1");
         let _ = fs::remove_file(&backup);
@@ -212,6 +207,11 @@ fn append_host_audit(controller_id: &str, route: &str, capability: &str, outcome
         options.mode(0o600);
     }
     if let Ok(mut file) = options.open(&path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+        }
         let _ = writeln!(file, "{}", record);
     }
 }
