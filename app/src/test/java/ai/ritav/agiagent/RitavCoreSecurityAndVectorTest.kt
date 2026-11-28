@@ -1100,7 +1100,11 @@ class RitavCoreSecurityAndVectorTest {
             vectorRepo = null,
             injectedRagHits = listOf(mockHit)
         )
-        assertEquals(3, crewTrace.steps.size) // 2 crew members + 1 consensus merge
+        assertEquals(3, crewTrace.steps.size) // 2 concurrent crew members + 1 consensus merge
+        assertEquals(3, crewTrace.successfulSteps)
+        assertEquals(0, crewTrace.failedSteps)
+        assertEquals(100, crewTrace.executionSuccessPct)
+        assertTrue(crewTrace.evaluationSummary.contains("execution only"))
 
         val criticTrace = MultiAgentTeamEngine.runTeamMission(
             project = project,
