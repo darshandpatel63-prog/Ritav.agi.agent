@@ -116,7 +116,7 @@ object ComputerUseAndCodingEngine {
                         ?: throw BrowserRedirectPolicyException("Redirect response did not include a Location header.")
                 } else {
                     val responseBody = response.body
-                    if (responseBody != null && responseBody.contentLength() > MAX_BROWSER_PAGE_BYTES) {
+                    if (responseBody != null && responseBody.contentLength() > MAX_BROWSER_PAGE_BYTES.toLong()) {
                         throw IOException("Browser response exceeds the ${MAX_BROWSER_PAGE_BYTES}-byte page limit.")
                     }
                     val bodyText = if (responseBody == null) "" else {
@@ -127,7 +127,7 @@ object ComputerUseAndCodingEngine {
                             val read = source.read(buffer, minOf(8_192L, remaining))
                             if (read == -1L) break
                         }
-                        if (buffer.size > MAX_BROWSER_PAGE_BYTES) {
+                        if (buffer.size > MAX_BROWSER_PAGE_BYTES.toLong()) {
                             throw IOException("Browser response exceeds the ${MAX_BROWSER_PAGE_BYTES}-byte page limit.")
                         }
                         buffer.readUtf8()
