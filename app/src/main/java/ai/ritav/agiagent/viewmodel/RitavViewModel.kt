@@ -5,6 +5,9 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import ai.ritav.agiagent.data.AiModelRuntimeEngine
+import ai.ritav.agiagent.data.AgentProtocolRuntime
+import ai.ritav.agiagent.data.McpToolDefinition
+import ai.ritav.agiagent.data.ProtocolTaskResult
 import ai.ritav.agiagent.data.AppThemeMode
 import ai.ritav.agiagent.data.ComputerUseAndCodingEngine
 import ai.ritav.agiagent.data.DeviceControlBridge
@@ -5871,6 +5874,87 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         showBanner("${finalEp.name}: ${finalEp.verifiedStatus}")
+    }
+
+    suspend fun discoverMcpTools(endpointId: String): Result<List<McpToolDefinition>> {
+        val state = _uiState.value
+        val endpoint = state.workspace.protocolEndpoints.firstOrNull { it.id == endpointId }
+            ?: return Result.failure(IllegalArgumentException("MCP endpoint not found."))
+        val result = AgentProtocolRuntime.discoverMcpTools(endpoint)
+        val projectId = state.activeProject?.id ?: state.workspace.activeProjectId
+        val summary = result.fold(
+            onSuccess = { "Discovered ${it.size} MCP tool(s) from '${endpoint.name}'." },
+            onFailure = { "MCP discovery failed for '${endpoint.name}': ${it.message ?: "unknown error"}" }
+        )
+        commitWorkspace(recordUndo = false) { ws ->
+            ws.copy(audits = listOf(AuditEvent(
+                id = "aud_${UUID.randomUUID().toString().take(6)}",
+                projectId = projectId,
+                category = "MCP_TOOL_DISCOVERY",
+                summary = summary,
+                provenance = "AgentProtocolRuntime",
+                timestampMs = System.currentTimeMillis()
+            )) + ws.audits)
+        }
+        showBanner(summary)
+        return result
+    }
+
+    suspend fun callMcpTool(
+        endpointId: String,
+        toolName: String,
+        argumentsJson: String,
+        approved: Boolean
+    ): Result<ProtocolTaskResult> {
+        val state = _uiState.value
+        val endpoint = state.workspace.protocolEndpoints.firstOrNull { it.id == endpointId }
+            ?: return Result.failure(IllegalArgumentException("MCP endpoint not found."))
+        val result = AgentProtocolRuntime.callMcpTool(endpoint, toolName, argumentsJson, approved)
+        val projectId = state.activeProject?.id ?: state.workspace.activeProjectId
+        val summary = result.fold(
+            onSuccess = { "MCP tool '$toolName' on '${endpoint.name}' completed (${it.status})." },
+            onFailure = { "MCP tool '$toolName' on '${endpoint.name}' did not complete: ${it.message ?: "unknown error"}" }
+        )
+        commitWorkspace(recordUndo = false) { ws ->
+            ws.copy(audits = listOf(AuditEvent(
+                id = "aud_${UUID.randomUUID().toString().take(6)}",
+                projectId = projectId,
+                category = if (approved) "MCP_TOOL_CALL" else "MCP_TOOL_APPROVAL_REQUIRED",
+                summary = summary,
+                provenance = "AgentProtocolRuntime",
+                timestampMs = System.currentTimeMillis()
+            )) + ws.audits)
+        }
+        showBanner(summary)
+        return result
+    }
+
+    suspend fun sendA2aTask(
+        endpointId: String,
+        taskText: String,
+        approved: Boolean
+    ): Result<ProtocolTaskResult> {
+        val state = _uiState.value
+        val endpoint = state.workspace.protocolEndpoints.firstOrNull { it.id == endpointId }
+            ?: return Result.failure(IllegalArgumentException("A2A endpoint not found."))
+        val result = AgentProtocolRuntime.sendA2aTask(endpoint, taskText, approved)
+        val projectId = state.activeProject?.id ?: state.workspace.activeProjectId
+        val summary = result.fold(
+            onSuccess = { "A2A task sent to '${endpoint.name}' (status: ${it.status})." },
+            onFailure = { "A2A task to '${endpoint.name}' did not complete: ${it.message ?: "unknown error"}" }
+        )
+        commitWorkspace(recordUndo = false) { ws ->
+            ws.copy(audits = listOf(AuditEvent(
+                id = "aud_${UUID.randomUUID().toString().take(6)}",
+                projectId = projectId,
+                category = if (approved) "A2A_TASK_SEND" else "A2A_TASK_APPROVAL_REQUIRED",
+                summary = summary,
+                provenance = "AgentProtocolRuntime",
+                timestampMs = System.currentTimeMillis()
+            )) + ws.audits)
+        }
+        showBanner(summary)
+        return result
     }
 
     fun runWorkspaceEvaluationBenchmark(): EvaluationBenchmarkRecord {
