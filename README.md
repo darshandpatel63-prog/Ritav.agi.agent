@@ -71,3 +71,7 @@ git submodule update --init --depth 1 third_party/llama.kt
 git -C third_party/llama.kt submodule update --init --depth 1 \
   third_party/OpenCL-Headers third_party/OpenCL-ICD-Loader third_party/llama.cpp
 ```
+
+## Phase 4 — AI Models, Agents & Tools (verification notes)
+
+The existing runtime in `AiModelRuntimeEngine` includes structured local tool-call parsing and execution for safe arithmetic, JSON dot-path extraction, project-scoped local-memory search, and the device UTC clock. Calls are bounded and allowlisted; tool results are treated as untrusted evidence. MCP/A2A external calls are approval-gated and endpoint-policy checked. This phase does not claim a complete multi-agent supervisor/crew runtime or production-grade MCP schema negotiation/A2A handoff reliability. Physical device testing remains deferred until all phases are complete.
