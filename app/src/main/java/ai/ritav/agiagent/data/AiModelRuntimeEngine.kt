@@ -485,6 +485,8 @@ object AiModelRuntimeEngine {
 
         for (marker in toolCallMarkerRegex.findAll(executableText)) {
             if (calls.size >= limit) break
+            val lineStart = executableText.lastIndexOf('\n', marker.range.first - 1) + 1
+            if (executableText.substring(lineStart, marker.range.first).isNotBlank()) continue
             var cursor = marker.range.last + 1
             while (cursor < executableText.length && executableText[cursor].isWhitespace()) cursor++
             if (cursor >= executableText.length || executableText[cursor] != '{') continue
@@ -519,6 +521,8 @@ object AiModelRuntimeEngine {
             val suffixStart = jsonEnd + 1
             val closingMarker = executableText.indexOf("]]", suffixStart)
             if (closingMarker < 0 || executableText.substring(suffixStart, closingMarker).isNotBlank()) continue
+            val lineEnd = executableText.indexOf('\n', closingMarker + 2).let { if (it < 0) executableText.length else it }
+            if (executableText.substring(closingMarker + 2, lineEnd).isNotBlank()) continue
 
             val obj = runCatching {
                 jsonParser.parseToJsonElement(executableText.substring(jsonStart, jsonEnd + 1)).jsonObject
