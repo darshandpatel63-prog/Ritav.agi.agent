@@ -1,5 +1,10 @@
 name: CI Quality & Security Gate
 
+# Keep only the newest main-branch verification queued while rapid commits are landing.
+concurrency:
+  group: ci-quality-gate-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   push:
     branches: [main]
