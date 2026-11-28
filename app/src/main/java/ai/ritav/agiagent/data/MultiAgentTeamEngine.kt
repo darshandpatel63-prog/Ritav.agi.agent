@@ -10,6 +10,7 @@ import ai.ritav.agiagent.domain.MultiAgentTeamMode
 import ai.ritav.agiagent.domain.NodeCategory
 import ai.ritav.agiagent.domain.Project
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -83,17 +84,8 @@ object MultiAgentTeamEngine {
         val steps = mutableListOf<MultiAgentHandoffStep>()
         var totalTokens = 0
 
-        suspend fun invokeStep(
-            stepIndex: Int,
-            fromName: String,
-            target: AgentNode,
-            roleLabel: String,
-            objective: String,
-            prompt: String
-        ): AgentReplyResult {
-            onProgressStep("Step $stepIndex: $fromName → ${target.name} ($roleLabel)...")
-            val t0 = System.currentTimeMillis()
-            val reply = aiRepo.respondAsAgent(
+        suspend fun safeAgentReply(target: AgentNode, prompt: String): AgentReplyResult = try {
+            aiRepo.respondAsAgent(
                 project = project,
                 agent = target,
                 userMessage = buildString {
@@ -111,6 +103,26 @@ object MultiAgentTeamEngine {
                 userPreferences = emptyList(),
                 vectorLatencyMs = 0.5f
             )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            AgentReplyResult(
+                replyText = "## Agent Execution Error\n\n${error.message ?: error.javaClass.simpleName}",
+                provenance = "Agent runtime exception • ${target.name}"
+            )
+        }
+
+        suspend fun invokeStep(
+            stepIndex: Int,
+            fromName: String,
+            target: AgentNode,
+            roleLabel: String,
+            objective: String,
+            prompt: String
+        ): AgentReplyResult {
+            onProgressStep("Step $stepIndex: $fromName → ${target.name} ($roleLabel)...")
+            val t0 = System.currentTimeMillis()
+            val reply = safeAgentReply(target, prompt)
             val dt = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
             val stepTokens = (reply.inputTokens + reply.outputTokens)
                 .takeIf { it > 0 }
@@ -150,24 +162,7 @@ object MultiAgentTeamEngine {
                 async {
                     val taskPrompt = prompt(target)
                     val t0 = System.currentTimeMillis()
-                    val reply = aiRepo.respondAsAgent(
-                        project = project,
-                        agent = target,
-                        userMessage = buildString {
-                            appendLine(taskPrompt)
-                            if (citationPromptBlock.isNotBlank()) {
-                                appendLine()
-                                append(citationPromptBlock)
-                            }
-                        },
-                        recentHistory = emptyList(),
-                        availableKeys = availableKeys,
-                        autoSwitchOnLimit = autoSwitchOnLimit,
-                        preferredKeyId = target.assignedKeyId,
-                        retrievedMemories = recallHits,
-                        userPreferences = emptyList(),
-                        vectorLatencyMs = 0.5f
-                    )
+                    val reply = safeAgentReply(target, taskPrompt)
                     val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
                     val tokens = (reply.inputTokens + reply.outputTokens).takeIf { it > 0 }
                         ?: (AiModelRuntimeEngine.estimateTokens(taskPrompt) + AiModelRuntimeEngine.estimateTokens(reply.replyText))
