@@ -26,6 +26,7 @@ import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.security.MessageDigest
+import java.net.URI
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import javax.crypto.Mac
@@ -63,7 +64,8 @@ data class WorkflowTemplatePreset(
 data class ProtocolProbeOutcome(
     val status: String, // VERIFIED, OFFLINE, BLOCKED_POLICY
     val detail: String,
-    val discoveredCapabilities: List<String> = emptyList()
+    val discoveredCapabilities: List<String> = emptyList(),
+    val discoveredEndpointUrl: String = ""
 )
 
 /**
@@ -523,10 +525,31 @@ object EcosystemMarketplaceEngine {
                     if (body.contains("streaming", ignoreCase = true)) caps.add("streaming")
                     if (body.contains("skills", ignoreCase = true)) caps.add("a2a-skills")
                     if (body.contains("tools", ignoreCase = true)) caps.add("mcp-tools")
+                    val advertisedUrl = if (endpoint.protocolType == "A2A_CARD") {
+                        val card = runCatching { org.json.JSONObject(body) }.getOrNull()
+                        val direct = card?.optString("url").orEmpty()
+                        val interfaces = card?.optJSONArray("supportedInterfaces")
+                        val interfaceUrl = interfaces?.optJSONObject(0)?.optString("url").orEmpty()
+                        val candidate = direct.ifBlank { interfaceUrl }
+                        if (candidate.isBlank()) base else URI(base).resolve(candidate).toString()
+                    } else ""
+                    if (advertisedUrl.isNotBlank()) {
+                        val advertisedPolicy = SecurityEngine.validateEndpointUrl(
+                            advertisedUrl,
+                            markedAsLocalServer = SecurityEngine.isExplicitLocalEndpoint(advertisedUrl)
+                        )
+                        if (!advertisedPolicy.allowed) {
+                            return@withContext ProtocolProbeOutcome(
+                                status = "BLOCKED_POLICY",
+                                detail = "A2A Agent Card advertised an unsafe RPC URL: ${advertisedPolicy.reason}"
+                            )
+                        }
+                    }
                     ProtocolProbeOutcome(
                         status = "VERIFIED",
                         detail = "Verified ${endpoint.protocolType} endpoint (HTTP ${resp.code}).",
-                        discoveredCapabilities = caps.ifEmpty { listOf("http-200") }
+                        discoveredCapabilities = caps.ifEmpty { listOf("http-200") },
+                        discoveredEndpointUrl = advertisedUrl
                     )
                 } else {
                     ProtocolProbeOutcome("OFFLINE", "Endpoint returned HTTP ${resp.code}.")
