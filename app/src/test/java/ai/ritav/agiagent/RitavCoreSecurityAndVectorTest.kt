@@ -34,6 +34,8 @@ import ai.ritav.agiagent.domain.AgentStatus
 import ai.ritav.agiagent.domain.AiBudgetAndPrivacyPolicy
 import ai.ritav.agiagent.domain.ApiKeyRecord
 import ai.ritav.agiagent.domain.BrowserActionType
+import ai.ritav.agiagent.domain.ConnectorEntry
+import ai.ritav.agiagent.domain.ConnectorStatus
 import ai.ritav.agiagent.domain.GraphWire
 import ai.ritav.agiagent.domain.HostCapabilityScope
 import ai.ritav.agiagent.domain.KeyState
@@ -1582,11 +1584,18 @@ class RitavCoreSecurityAndVectorTest {
         ).getOrThrow()
         assertEquals("https://example.com/login?next=%2Faccount", relative)
 
-        val crossOriginHttps = ComputerUseAndCodingEngine.resolveAndValidateBrowserRedirect(
+        val unapprovedCrossOrigin = ComputerUseAndCodingEngine.resolveAndValidateBrowserRedirect(
             currentUrl = "https://example.com/start",
             location = "https://www.example.org/continue"
+        )
+        assertTrue("Unapproved cross-origin redirects must be blocked", unapprovedCrossOrigin.isFailure)
+
+        val explicitlyApprovedCrossOrigin = ComputerUseAndCodingEngine.resolveAndValidateBrowserRedirect(
+            currentUrl = "https://example.com/start",
+            location = "https://www.example.org/continue",
+            allowedOrigins = setOf("https://example.com", "https://www.example.org")
         ).getOrThrow()
-        assertEquals("https://www.example.org/continue", crossOriginHttps)
+        assertEquals("https://www.example.org/continue", explicitlyApprovedCrossOrigin)
 
         val httpsDowngrade = ComputerUseAndCodingEngine.resolveAndValidateBrowserRedirect(
             "https://example.com/start", "http://example.org/continue"
@@ -1625,6 +1634,103 @@ class RitavCoreSecurityAndVectorTest {
     }
 
     @Test
+    fun phase5WebsiteConnectorsEnforceOriginProjectStatusCapabilitiesAndAgentScope() {
+        val connector = ConnectorEntry(
+            id = "conn_browser_scope",
+            projectId = "p_browser_scope",
+            name = "Example Site",
+            kind = "Website",
+            originOrPackage = "https://EXAMPLE.com:443/docs/start",
+            status = ConnectorStatus.CONNECTED,
+            capabilities = listOf(
+                WebsiteCapability.READ,
+                WebsiteCapability.NAVIGATE,
+                WebsiteCapability.SENSITIVE_ACTION
+            ),
+            assignedAgentIds = listOf("ag_browser_scope")
+        )
+
+        assertEquals(
+            "https://example.com",
+            ComputerUseAndCodingEngine.normalizeWebsiteOrigin("https://Example.com:443/a/b?q=1").getOrThrow()
+        )
+        assertTrue(
+            ComputerUseAndCodingEngine.evaluateWebsiteConnectorAccess(
+                connector, "p_browser_scope", "https://example.com/account",
+                BrowserActionType.NAVIGATE_INSPECT
+            ).isSuccess
+        )
+        assertTrue(
+            "An ungranted origin must be rejected",
+            ComputerUseAndCodingEngine.evaluateWebsiteConnectorAccess(
+                connector, "p_browser_scope", "https://other.example.org/",
+                BrowserActionType.NAVIGATE_INSPECT
+            ).isFailure
+        )
+        assertTrue(
+            "A cross-project connector must be rejected",
+            ComputerUseAndCodingEngine.evaluateWebsiteConnectorAccess(
+                connector, "p_other", "https://example.com/",
+                BrowserActionType.NAVIGATE_INSPECT
+            ).isFailure
+        )
+        assertTrue(
+            "Revoked connectors must be rejected",
+            ComputerUseAndCodingEngine.evaluateWebsiteConnectorAccess(
+                connector.copy(status = ConnectorStatus.REVOKED),
+                "p_browser_scope", "https://example.com/",
+                BrowserActionType.NAVIGATE_INSPECT
+            ).isFailure
+        )
+        assertTrue(
+            "A capability not granted by the connector must be rejected",
+            ComputerUseAndCodingEngine.evaluateWebsiteConnectorAccess(
+                connector, "p_browser_scope", "https://example.com/",
+                BrowserActionType.FILL_INPUT
+            ).isFailure
+        )
+
+        val agent = AgentNode(
+            id = "ag_browser_scope",
+            projectId = "p_browser_scope",
+            name = "Browser Agent",
+            role = "Research",
+            species = AgentSpecies.LUMA_OWL,
+            personalInstructions = "",
+            x = 0f,
+            y = 0f,
+            capabilities = listOf(
+                WebsiteCapability.READ,
+                WebsiteCapability.NAVIGATE,
+                WebsiteCapability.SENSITIVE_ACTION
+            )
+        )
+        assertTrue(
+            "Assigned agents with matching capabilities may use the connector",
+            ComputerUseAndCodingEngine.evaluateWebsiteConnectorAccess(
+                connector, "p_browser_scope", "https://example.com/",
+                BrowserActionType.CLICK_SELECTOR, agent
+            ).isSuccess
+        )
+        assertTrue(
+            "Unassigned agents must be rejected",
+            ComputerUseAndCodingEngine.evaluateWebsiteConnectorAccess(
+                connector.copy(assignedAgentIds = emptyList()),
+                "p_browser_scope", "https://example.com/",
+                BrowserActionType.NAVIGATE_INSPECT, agent
+            ).isFailure
+        )
+        assertTrue(
+            "Agent-level capabilities are independently enforced",
+            ComputerUseAndCodingEngine.evaluateWebsiteConnectorAccess(
+                connector, "p_browser_scope", "https://example.com/",
+                BrowserActionType.CLICK_SELECTOR,
+                agent.copy(capabilities = listOf(WebsiteCapability.READ, WebsiteCapability.NAVIGATE))
+            ).isFailure
+        )
+    }
+
+    @Test
     fun phase7ComputerUseBrowserDomSandboxGitDiffAndApprovalGatesWork() = runBlocking {
         // 1) Pure-Kotlin HTML DOM & Accessibility Element Extraction
         val sampleHtml = """
@@ -1652,7 +1758,8 @@ class RitavCoreSecurityAndVectorTest {
             projectId = "p_coding",
             isLocalOnlyProject = true,
             url = "https://example.com",
-            actionType = BrowserActionType.NAVIGATE_INSPECT
+            actionType = BrowserActionType.NAVIGATE_INSPECT,
+            allowedWebsiteOrigins = emptySet()
         )
         assertEquals("BLOCKED_POLICY", localBlocked.status)
 
@@ -1660,7 +1767,8 @@ class RitavCoreSecurityAndVectorTest {
             projectId = "p_coding",
             isLocalOnlyProject = false,
             url = "http://169.254.169.254/latest/meta-data/",
-            actionType = BrowserActionType.NAVIGATE_INSPECT
+            actionType = BrowserActionType.NAVIGATE_INSPECT,
+            allowedWebsiteOrigins = emptySet()
         )
         assertEquals("BLOCKED_POLICY", ssrfBlocked.status)
 
@@ -1670,7 +1778,8 @@ class RitavCoreSecurityAndVectorTest {
             url = "https://example.com/app",
             actionType = BrowserActionType.CLICK_SELECTOR,
             selector = "button#deploy",
-            approved = false
+            approved = false,
+            allowedWebsiteOrigins = setOf("https://example.com")
         )
         assertEquals("PENDING_APPROVAL", gatedClick.status)
         assertTrue(gatedClick.requiresApproval)
@@ -1684,6 +1793,7 @@ class RitavCoreSecurityAndVectorTest {
             actionType = BrowserActionType.CLICK_SELECTOR,
             selector = "button#deploy",
             approved = true,
+            allowedWebsiteOrigins = setOf("https://example.com"),
             pairedHost = null
         )
         assertEquals("WAITING_OFFLINE", approvedNoHost.status)
