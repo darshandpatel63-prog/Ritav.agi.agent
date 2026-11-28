@@ -666,7 +666,7 @@ private fun MultiAgentCrewTab(
                     color = VerifiedMint
                 )
                 Text(
-                    text = "${activeTrace.steps.size} steps • Grounded ${activeTrace.groundednessScorePct}%",
+                    text = "${activeTrace.steps.size} steps • Execution ${activeTrace.executionSuccessPct}% • Grounded ${activeTrace.groundednessScorePct}%",
                     style = MaterialTheme.typography.labelSmall,
                     color = ElectricCyan
                 )
@@ -827,8 +827,11 @@ private fun EvalsAndTracesTab(
                             color = VerifiedMint
                         )
                         Text(tr.goal, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (tr.evaluationSummary.isNotBlank()) {
+                            Text(tr.evaluationSummary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                         Text(
-                            text = "Grounded ${tr.groundednessScorePct}% • ~${tr.totalTokens} tokens • ${tr.citations.size} citations",
+                            text = "Execution ${tr.executionSuccessPct}% (${tr.successfulSteps}/${tr.steps.size}) • Grounded ${tr.groundednessScorePct}% • ~${tr.totalTokens} tokens • ${tr.citations.size} citations",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
