@@ -202,7 +202,7 @@ object MultiAgentTeamEngine {
                         target = leadAgent,
                         roleLabel = "Direct Mission Response",
                         objective = "Deliver the mission within the one-call execution budget",
-                        prompt = "You are the Team Supervisor (\${leadAgent.name}). There is no remaining delegation budget. Deliver the best complete, actionable answer directly for this mission: $goal"
+                        prompt = "You are the Team Supervisor (${leadAgent.name}). There is no remaining delegation budget. Deliver the best complete, actionable answer directly for this mission: $goal"
                     ).replyText
                 } else {
                     val planReply = invokeStep(
@@ -211,7 +211,7 @@ object MultiAgentTeamEngine {
                         target = leadAgent,
                         roleLabel = "Supervisor Plan",
                         objective = "Decompose the goal into bounded specialist subtasks",
-                        prompt = "You are the Team Supervisor (\${leadAgent.name}). Decompose this mission into concise, actionable specialist focus points and cite [1]..[\${citations.size}] where relevant:\nMission: $goal"
+                        prompt = "You are the Team Supervisor (${leadAgent.name}). Decompose this mission into concise, actionable specialist focus points and cite [1]..[${citations.size}] where relevant:\nMission: $goal"
                     )
 
                     val includeSynthesisCall = boundedMax >= 3
@@ -221,12 +221,12 @@ object MultiAgentTeamEngine {
                         firstStepIndex = steps.size + 1,
                         fromName = leadAgent.name,
                         targets = delegates,
-                        roleLabel = { target -> "Specialist (\${target.role})" },
-                        objective = { target -> "Execute delegated \${target.role} analysis" },
+                        roleLabel = { target -> "Specialist (${target.role})" },
+                        objective = { target -> "Execute delegated ${target.role} analysis" },
                         prompt = { target ->
-                            "Delegated by Supervisor \${leadAgent.name} for mission: $goal\n" +
-                                "Supervisor plan summary: \${planReply.replyText.take(360)}\n" +
-                                "Deliver your focused \${target.role} contribution with explicit [1]..[\${citations.size}] source citations."
+                            "Delegated by Supervisor ${leadAgent.name} for mission: $goal\n" +
+                                "Supervisor plan summary: ${planReply.replyText.take(360)}\n" +
+                                "Deliver your focused ${target.role} contribution with explicit [1]..[${citations.size}] source citations."
                         }
                     )
                     val specialistOutputs = delegateReplies.map { (agent, reply) -> agent.name to reply.replyText }
@@ -241,14 +241,14 @@ object MultiAgentTeamEngine {
                             prompt = buildString {
                                 appendLine("Synthesize the final verified answer for mission: $goal")
                                 specialistOutputs.forEach { (name, output) ->
-                                    appendLine("- $name: \${output.take(280)}")
+                                    appendLine("- $name: ${output.take(280)}")
                                 }
-                                appendLine("Preserve verifiable [1]..[\${citations.size}] references.")
+                                appendLine("Preserve verifiable [1]..[${citations.size}] references.")
                             }
                         ).replyText
                     } else {
                         buildString {
-                            appendLine("**Supervisor plan (\${leadAgent.name}):**")
+                            appendLine("**Supervisor plan (${leadAgent.name}):**")
                             appendLine(planReply.replyText)
                             specialistOutputs.forEach { (name, output) ->
                                 appendLine()
@@ -278,24 +278,24 @@ object MultiAgentTeamEngine {
                         firstStepIndex = 1,
                         fromName = "Crew Broadcast",
                         targets = crewMembers,
-                        roleLabel = { member -> "Crew Member (\${member.role})" },
+                        roleLabel = { member -> "Crew Member (${member.role})" },
                         objective = { "Independent domain pass on shared RAG sources" },
                         prompt = { member ->
-                            "Parallel Crew Mission: $goal\nAnalyze strictly from your \${member.role} perspective and cite [1]..[\${citations.size}] where supported."
+                            "Parallel Crew Mission: $goal\nAnalyze strictly from your ${member.role} perspective and cite [1]..[${citations.size}] where supported."
                         }
                     )
                     val memberOutputs = memberReplies.map { (agent, reply) -> agent.name to reply.replyText }
 
                     invokeStep(
                         stepIndex = steps.size + 1,
-                        fromName = "\${crewMembers.size} Specialist Agents",
+                        fromName = "${crewMembers.size} Specialist Agents",
                         target = leadAgent,
                         roleLabel = "Consensus Merge",
                         objective = "Reconcile parallel outputs into one cited deliverable",
                         prompt = buildString {
                             appendLine("Merge these parallel specialist analyses for mission: $goal")
                             memberOutputs.forEach { (name, output) ->
-                                appendLine("- $name: \${output.take(260)}")
+                                appendLine("- $name: ${output.take(260)}")
                             }
                         }
                     ).replyText
@@ -338,7 +338,7 @@ object MultiAgentTeamEngine {
                         target = critic,
                         roleLabel = "Critic Verification",
                         objective = "Audit factual grounding, safety & missing edge cases",
-                        prompt = "Review \${builder.name}'s draft for mission '$goal'. Verify citation grounding, flag any gaps or safety risks:\nDraft: \${draft.replyText.take(500)}"
+                        prompt = "Review ${builder.name}'s draft for mission '$goal'. Verify citation grounding, flag any gaps or safety risks:\nDraft: ${draft.replyText.take(500)}"
                     )
 
                     if (boundedMax >= 3) {
@@ -348,13 +348,13 @@ object MultiAgentTeamEngine {
                             target = builder,
                             roleLabel = "Revised Deliverable",
                             objective = "Incorporate critic feedback into final output",
-                            prompt = "Revise your solution for '$goal' addressing critic \${critic.name}'s feedback:\nCritic Notes: \${critique.replyText.take(360)}"
+                            prompt = "Revise your solution for '$goal' addressing critic ${critic.name}'s feedback:\nCritic Notes: ${critique.replyText.take(360)}"
                         ).replyText
                     } else {
                         buildString {
                             appendLine(draft.replyText)
                             appendLine()
-                            appendLine("**Critic Verification (\${critic.name}):** \${critique.replyText}")
+                            appendLine("**Critic Verification (${critic.name}):** ${critique.replyText}")
                         }
                     }
                 }
