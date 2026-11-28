@@ -2007,11 +2007,13 @@ class RitavCoreSecurityAndVectorTest {
             approvedPermissions = listOf(PluginPermissionScope.TRANSFORM_DATA),
             upgradeToNextVersion = true
         ).getOrThrow()
+        println("PHASE9_DIAG upgradedVersion=${upgraded.currentVersion}, versionHistory=${upgraded.versionHistory.size}")
         assertEquals("2.0.0", upgraded.currentVersion)
         assertEquals(1, upgraded.versionHistory.size)
         assertTrue(EcosystemMarketplaceEngine.verifyPluginIntegrity(upgraded))
 
         val rolledBack = EcosystemMarketplaceEngine.rollbackPlugin(upgraded).getOrThrow()
+        println("PHASE9_DIAG rollback expected=$v1 actual=${rolledBack.currentVersion}")
         assertEquals(v1, rolledBack.currentVersion)
         assertTrue(EcosystemMarketplaceEngine.verifyPluginIntegrity(rolledBack))
 
@@ -2040,11 +2042,13 @@ class RitavCoreSecurityAndVectorTest {
         val blockedMeta = EcosystemMarketplaceEngine.probeProtocolEndpoint(
             ProtocolInteropEndpoint("ep_1", "Bad Meta", "A2A_CARD", "http://169.254.169.254/latest/meta-data")
         )
+        println("PHASE9_DIAG metadataProbe status=${blockedMeta.status} detail=${blockedMeta.detail}")
         assertEquals("BLOCKED_POLICY", blockedMeta.status)
 
         val offlineEp = EcosystemMarketplaceEngine.probeProtocolEndpoint(
             ProtocolInteropEndpoint("ep_2", "Offline MCP", "MCP_SERVER", "http://127.0.0.1:1")
         )
+        println("PHASE9_DIAG offlineProbe status=${offlineEp.status} detail=${offlineEp.detail}")
         assertEquals("OFFLINE", offlineEp.status)
 
         // 6) Workspace Evaluation Benchmark Computation
@@ -2078,6 +2082,7 @@ class RitavCoreSecurityAndVectorTest {
         assertEquals(100, eval.successRatePct)
         assertEquals(95, eval.avgGroundednessPct)
         assertEquals(200L, eval.avgLatencyMs)
+        println("PHASE9_DIAG evaluation success=${eval.successRatePct}, grounding=${eval.avgGroundednessPct}, latency=${eval.avgLatencyMs}, grade=${eval.gradeLabel}")
         assertEquals("A+", eval.gradeLabel)
     }
 }
