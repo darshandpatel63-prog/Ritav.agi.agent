@@ -118,10 +118,11 @@ object AgentProtocolRuntime {
                     .put("method", "tools/list").put("params", JSONObject()),
                 session
             ).optJSONObject("result")?.optJSONArray("tools") ?: JSONArray()
-            val known = (0 until available.length()).any {
-                available.optJSONObject(it)?.optString("name") == toolName
-            }
-            require(known) { "Tool '$toolName' is not advertised by this verified MCP server." }
+            val advertisedTool = (0 until available.length())
+                .mapNotNull { available.optJSONObject(it) }
+                .firstOrNull { it.optString("name") == toolName }
+            require(advertisedTool != null) { "Tool '$toolName' is not advertised by this verified MCP server." }
+            validateMcpArguments(advertisedTool.optJSONObject("inputSchema") ?: JSONObject(), arguments)
 
             val response = postRpc(
                 endpoint.endpointUrl,
@@ -241,6 +242,38 @@ object AgentProtocolRuntime {
             if (parsed.has("error")) error(parsed.optJSONObject("error")?.optString("message") ?: "JSON-RPC error")
             if (session != null) parsed.put("_ritavSession", session)
             return parsed
+        }
+    }
+
+    private fun validateMcpArguments(schema: JSONObject, arguments: JSONObject) {
+        val required = schema.optJSONArray("required") ?: JSONArray()
+        for (index in 0 until required.length()) {
+            val key = required.optString(index)
+            require(arguments.has(key)) { "Missing required argument '$key'." }
+        }
+        val properties = schema.optJSONObject("properties")
+        val additionalAllowed = schema.optBoolean("additionalProperties", true)
+        val keys = arguments.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val definition = properties?.optJSONObject(key)
+            if (definition == null) {
+                require(additionalAllowed) { "Unexpected argument '$key'." }
+                continue
+            }
+            val value = arguments.opt(key)
+            when (definition.optString("type")) {
+                "string" -> require(value is String) { "Argument '$key' must be a string." }
+                "integer" -> require(value is Int || value is Long) { "Argument '$key' must be an integer." }
+                "number" -> require(value is Number) { "Argument '$key' must be numeric." }
+                "boolean" -> require(value is Boolean) { "Argument '$key' must be a boolean." }
+                "object" -> require(value is JSONObject) { "Argument '$key' must be an object." }
+                "array" -> require(value is JSONArray) { "Argument '$key' must be an array." }
+            }
+            if (value is String) {
+                val maxLength = definition.optInt("maxLength", Int.MAX_VALUE)
+                require(value.length <= maxLength) { "Argument '$key' exceeds maxLength $maxLength." }
+            }
         }
     }
 
