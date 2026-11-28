@@ -162,8 +162,9 @@ object AgentProtocolRuntime {
             val taskEndpoint = endpoint.rpcEndpointUrl.ifBlank { endpoint.endpointUrl }
             val response = postRpc(taskEndpoint, payload, null).getJSONObject("result")
             val status = response.optJSONObject("status")?.optString("state").orEmpty().ifBlank { "ACCEPTED" }
+            val normalizedStatus = status.lowercase()
             ProtocolTaskResult(
-                success = true,
+                success = normalizedStatus !in setOf("failed", "rejected", "canceled", "cancelled"),
                 status = status,
                 taskId = response.optString("id"),
                 output = extractA2aText(response).take(12_000).ifBlank { response.toString().take(12_000) }
