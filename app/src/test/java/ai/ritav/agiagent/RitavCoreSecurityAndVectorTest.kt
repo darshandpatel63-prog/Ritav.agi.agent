@@ -1127,6 +1127,96 @@ class RitavCoreSecurityAndVectorTest {
     }
 
     @Test
+    fun supervisorAndParallelCrewRunSpecialistsConcurrentlyInTraceOrder() = runBlocking {
+        val project = Project(
+            id = "p_parallel_verify",
+            name = "Parallel Execution Verification",
+            description = "Prove specialist tasks overlap and traces stay deterministic",
+            instructions = "Use independent specialist analysis",
+            isLocalOnly = true,
+            createdAtMs = 1L
+        )
+        val agents = listOf(
+            AgentNode(
+                id = "ag_parallel_lead", projectId = project.id, name = "Lead",
+                role = "Lead Architect & Supervisor", species = AgentSpecies.AURELIA_ORB,
+                category = NodeCategory.AGENT, personalInstructions = "Synthesize results", x = 0f, y = 0f
+            ),
+            AgentNode(
+                id = "ag_parallel_research", projectId = project.id, name = "Research",
+                role = "Research Specialist", species = AgentSpecies.LUMA_OWL,
+                category = NodeCategory.AGENT, personalInstructions = "Research independently", x = 100f, y = 0f
+            ),
+            AgentNode(
+                id = "ag_parallel_security", projectId = project.id, name = "Security",
+                role = "Security Reviewer", species = AgentSpecies.AEGIS_CUB,
+                category = NodeCategory.AGENT, personalInstructions = "Review security independently", x = 200f, y = 0f
+            )
+        )
+        val specialistIds = setOf("ag_parallel_research", "ag_parallel_security")
+        val activeSpecialists = AtomicInteger(0)
+        val peakSpecialists = AtomicInteger(0)
+        val repo = object : AiIntelligenceRepository {
+            override suspend fun respondAsAgent(
+                project: Project,
+                agent: AgentNode,
+                userMessage: String,
+                recentHistory: List<Pair<String, String>>,
+                availableKeys: List<ApiKeyRecord>,
+                autoSwitchOnLimit: Boolean,
+                preferredKeyId: String?,
+                retrievedMemories: List<VectorSearchHit>,
+                userPreferences: List<UserPreferenceContextEntity>,
+                vectorLatencyMs: Float
+            ): AgentReplyResult {
+                if (agent.id in specialistIds) {
+                    val active = activeSpecialists.incrementAndGet()
+                    peakSpecialists.updateAndGet { previous -> maxOf(previous, active) }
+                    try {
+                        delay(80)
+                    } finally {
+                        activeSpecialists.decrementAndGet()
+                    }
+                }
+                return AgentReplyResult(
+                    replyText = "${agent.name} completed its independent analysis.",
+                    provenance = "Parallel overlap test",
+                    inputTokens = 1,
+                    outputTokens = 1
+                )
+            }
+
+            override suspend fun testByokKey(record: ApiKeyRecord): KeyTestOutcome =
+                KeyTestOutcome(true, 1L, KeyState.ACTIVE, "OK")
+
+            override suspend fun testRawConnectionAndModel(
+                providerType: ProviderType,
+                baseUrl: String,
+                rawSecret: String,
+                modelId: String,
+                isLocalServer: Boolean
+            ): KeyTestOutcome = KeyTestOutcome(true, 1L, KeyState.ACTIVE, "OK")
+        }
+
+        val parallelCrew = MultiAgentTeamEngine.runTeamMission(
+            project = project, agents = agents, mode = MultiAgentTeamMode.PARALLEL_CREW,
+            goal = "Run independent research and security analysis", maxHandoffs = 3,
+            availableKeys = emptyList(), autoSwitchOnLimit = false, aiRepo = repo, vectorRepo = null
+        )
+        assertEquals(listOf(1, 2, 3), parallelCrew.steps.map { it.stepIndex })
+        assertTrue("Parallel Crew must overlap its independent specialists", peakSpecialists.get() >= 2)
+
+        peakSpecialists.set(0)
+        val supervisor = MultiAgentTeamEngine.runTeamMission(
+            project = project, agents = agents, mode = MultiAgentTeamMode.SUPERVISOR_DELEGATION,
+            goal = "Delegate concurrent research and security work", maxHandoffs = 4,
+            availableKeys = emptyList(), autoSwitchOnLimit = false, aiRepo = repo, vectorRepo = null
+        )
+        assertEquals(listOf(1, 2, 3, 4), supervisor.steps.map { it.stepIndex })
+        assertTrue("Supervisor Delegation must overlap delegated specialists", peakSpecialists.get() >= 2)
+    }
+
+    @Test
     fun allTeamModesRespectHardInvocationBudgetAndProjectIsolation() = runBlocking {
         val project = Project(
             id = "p_budget",
