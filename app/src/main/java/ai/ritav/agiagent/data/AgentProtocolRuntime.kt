@@ -2,6 +2,7 @@ package ai.ritav.agiagent.data
 
 import ai.ritav.agiagent.domain.ProtocolInteropEndpoint
 import ai.ritav.agiagent.security.SecurityEngine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -46,7 +47,7 @@ object AgentProtocolRuntime {
         .build()
 
     suspend fun probeMcpEndpoint(url: String): ProtocolProbeOutcome = withContext(Dispatchers.IO) {
-        runCatching {
+        runProtocol {
             val verdict = SecurityEngine.validateEndpointUrl(
                 url,
                 markedAsLocalServer = SecurityEngine.isExplicitLocalEndpoint(url)
@@ -168,6 +169,14 @@ object AgentProtocolRuntime {
                 output = extractA2aText(response).take(12_000).ifBlank { response.toString().take(12_000) }
             )
         }
+    }
+
+    private inline fun <T> runProtocol(block: () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        Result.failure(error)
     }
 
     private fun requireVerified(endpoint: ProtocolInteropEndpoint, expectedType: String) {
