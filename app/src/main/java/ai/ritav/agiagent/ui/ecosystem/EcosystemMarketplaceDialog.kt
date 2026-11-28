@@ -69,6 +69,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import ai.ritav.agiagent.data.EcosystemMarketplaceEngine
+import ai.ritav.agiagent.data.McpToolDefinition
+import ai.ritav.agiagent.data.ProtocolTaskResult
 import ai.ritav.agiagent.domain.AgentNode
 import ai.ritav.agiagent.domain.EvaluationBenchmarkRecord
 import ai.ritav.agiagent.domain.PluginPermissionScope
@@ -100,6 +102,9 @@ fun EcosystemMarketplaceDialog(
     onSpawnPluginNode: (pluginId: String) -> Unit,
     onInstallTemplate: (templateId: String) -> Unit,
     onRegisterAndProbeEndpoint: suspend (name: String, protocolType: String, url: String) -> Unit,
+    onDiscoverMcpTools: suspend (endpointId: String) -> Result<List<McpToolDefinition>>,
+    onCallMcpTool: suspend (endpointId: String, toolName: String, argumentsJson: String, approved: Boolean) -> Result<ProtocolTaskResult>,
+    onSendA2aTask: suspend (endpointId: String, taskText: String, approved: Boolean) -> Result<ProtocolTaskResult>,
     onRunEvaluationBenchmark: () -> EvaluationBenchmarkRecord,
     onDismiss: () -> Unit
 ) {
@@ -125,6 +130,13 @@ fun EcosystemMarketplaceDialog(
     var epProtocol by remember { mutableStateOf("A2A_CARD") }
     var epUrl by remember { mutableStateOf("https://") }
     var isProbingEp by remember { mutableStateOf(false) }
+    var protocolBusy by remember { mutableStateOf(false) }
+    var discoveredMcpEndpointId by remember { mutableStateOf("") }
+    var discoveredMcpTools by remember { mutableStateOf<List<McpToolDefinition>>(emptyList()) }
+    var selectedMcpToolName by remember { mutableStateOf("") }
+    var mcpArgumentsJson by remember { mutableStateOf("{}") }
+    var a2aTaskDraft by remember { mutableStateOf("") }
+    var protocolActionStatus by remember { mutableStateOf<String?>(null) }
 
     // SDK/OpenAPI/CI preview switcher
     var devSnippetTab by remember { mutableIntStateOf(0) } // 0=A2A Card, 1=OpenAPI 3.1, 2=GitHub CI, 3=CLI/SDK
@@ -551,6 +563,95 @@ fun EcosystemMarketplaceDialog(
                                         }
                                         Text(ep.endpointUrl, style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
                                         Text(ep.lastDetail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+                                        if (ep.verifiedStatus == "VERIFIED" && ep.protocolType == "MCP_SERVER") {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    scope.launch {
+                                                        protocolBusy = true
+                                                        protocolActionStatus = "Discovering tools from ${ep.name}…"
+                                                        val result = onDiscoverMcpTools(ep.id)
+                                                        result.onSuccess { tools ->
+                                                            discoveredMcpEndpointId = ep.id
+                                                            discoveredMcpTools = tools
+                                                            selectedMcpToolName = tools.firstOrNull()?.name.orEmpty()
+                                                            protocolActionStatus = "Discovered ${tools.size} tool(s). Review the tool and arguments before execution."
+                                                        }.onFailure { error ->
+                                                            protocolActionStatus = error.message ?: "MCP discovery failed."
+                                                        }
+                                                        protocolBusy = false
+                                                    }
+                                                },
+                                                enabled = !protocolBusy,
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) { Text("Discover MCP Tools") }
+
+                                            if (discoveredMcpEndpointId == ep.id && discoveredMcpTools.isNotEmpty()) {
+                                                Text("Available tools", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
+                                                discoveredMcpTools.forEach { tool ->
+                                                    FilterChip(
+                                                        selected = selectedMcpToolName == tool.name,
+                                                        onClick = { selectedMcpToolName = tool.name },
+                                                        label = { Text(tool.name) }
+                                                    )
+                                                    if (selectedMcpToolName == tool.name && tool.description.isNotBlank()) {
+                                                        Text(tool.description, style = MaterialTheme.typography.bodySmall)
+                                                    }
+                                                }
+                                                OutlinedTextField(
+                                                    value = mcpArgumentsJson,
+                                                    onValueChange = { mcpArgumentsJson = it.take(32_000) },
+                                                    label = { Text("Tool arguments (JSON)") },
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    minLines = 2
+                                                )
+                                                Text("Tapping the button below is your explicit approval to send these arguments to this MCP server.", style = MaterialTheme.typography.bodySmall, color = SolarAmber)
+                                                Button(
+                                                    onClick = {
+                                                        scope.launch {
+                                                            protocolBusy = true
+                                                            val result = onCallMcpTool(ep.id, selectedMcpToolName, mcpArgumentsJson, true)
+                                                            protocolActionStatus = result.fold(
+                                                                onSuccess = { "Tool result (${it.status}): ${it.output.take(1800)}" },
+                                                                onFailure = { it.message ?: "MCP tool call failed." }
+                                                            )
+                                                            protocolBusy = false
+                                                        }
+                                                    },
+                                                    enabled = !protocolBusy && selectedMcpToolName.isNotBlank(),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) { Text("Approve & Run MCP Tool") }
+                                            }
+                                        }
+
+                                        if (ep.verifiedStatus == "VERIFIED" && ep.protocolType == "A2A_CARD") {
+                                            OutlinedTextField(
+                                                value = a2aTaskDraft,
+                                                onValueChange = { a2aTaskDraft = it.take(16_000) },
+                                                label = { Text("Task for this A2A peer") },
+                                                modifier = Modifier.fillMaxWidth(),
+                                                minLines = 2
+                                            )
+                                            Text("The task is sent only after you tap Approve & Send.", style = MaterialTheme.typography.bodySmall, color = SolarAmber)
+                                            Button(
+                                                onClick = {
+                                                    scope.launch {
+                                                        protocolBusy = true
+                                                        val result = onSendA2aTask(ep.id, a2aTaskDraft, true)
+                                                        protocolActionStatus = result.fold(
+                                                            onSuccess = { "A2A task ${it.status}: ${it.output.take(1800)}" },
+                                                            onFailure = { it.message ?: "A2A task failed." }
+                                                        )
+                                                        protocolBusy = false
+                                                    }
+                                                },
+                                                enabled = !protocolBusy && a2aTaskDraft.isNotBlank(),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) { Text("Approve & Send A2A Task") }
+                                        }
+                                        protocolActionStatus?.let {
+                                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
                                     }
                                 }
                             }
