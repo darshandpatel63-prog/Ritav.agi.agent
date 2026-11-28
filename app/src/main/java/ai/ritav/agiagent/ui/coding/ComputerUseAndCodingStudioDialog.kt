@@ -66,6 +66,8 @@ import androidx.compose.ui.window.DialogProperties
 import ai.ritav.agiagent.domain.BrowserActionType
 import ai.ritav.agiagent.domain.BrowserDomActionRecord
 import ai.ritav.agiagent.domain.CodingDiffProposal
+import ai.ritav.agiagent.domain.ConnectorEntry
+import ai.ritav.agiagent.domain.ConnectorStatus
 import ai.ritav.agiagent.domain.GitSandboxCommit
 import ai.ritav.agiagent.domain.ProjectArtifactFile
 import ai.ritav.agiagent.domain.RemoteDeviceBridgeConfig
@@ -84,6 +86,7 @@ fun ComputerUseAndCodingStudioDialog(
     isLocalOnlyProject: Boolean,
     artifacts: List<ProjectArtifactFile>,
     pairedHosts: List<RemoteDeviceBridgeConfig>,
+    websiteConnectors: List<ConnectorEntry>,
     browserLogs: List<BrowserDomActionRecord>,
     sandboxLogs: List<SandboxCommandAuditLog>,
     diffProposals: List<CodingDiffProposal>,
@@ -95,7 +98,9 @@ fun ComputerUseAndCodingStudioDialog(
         selector: String,
         inputValue: String,
         approved: Boolean,
-        hostId: String?
+        hostId: String?,
+        websiteConnectorId: String?,
+        agentId: String?
     ) -> BrowserDomActionRecord,
     onRunSandboxCommand: suspend (
         command: String,
@@ -113,7 +118,12 @@ fun ComputerUseAndCodingStudioDialog(
     var activeTab by remember { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
 
     // Tab 0: Browser DOM State
-    var browserUrl by remember { mutableStateOf("https://example.com") }
+    var selectedWebsiteConnectorId by remember(websiteConnectors) {
+        mutableStateOf(websiteConnectors.firstOrNull { it.status == ConnectorStatus.CONNECTED }?.id)
+    }
+    var browserUrl by remember(websiteConnectors) {
+        mutableStateOf(websiteConnectors.firstOrNull { it.status == ConnectorStatus.CONNECTED }?.originOrPackage ?: "https://example.com")
+    }
     var selectedAction by remember { mutableStateOf(BrowserActionType.NAVIGATE_INSPECT) }
     var cssSelector by remember { mutableStateOf("") }
     var inputValue by remember { mutableStateOf("") }
@@ -242,6 +252,12 @@ fun ComputerUseAndCodingStudioDialog(
                 when (activeTab) {
                     0 -> BrowserDomTabContent(
                         isLocalOnlyProject = isLocalOnlyProject,
+                        websiteConnectors = websiteConnectors.filter { it.status == ConnectorStatus.CONNECTED },
+                        selectedWebsiteConnectorId = selectedWebsiteConnectorId,
+                        onSelectWebsiteConnector = { id ->
+                            selectedWebsiteConnectorId = id
+                            websiteConnectors.firstOrNull { it.id == id }?.let { browserUrl = it.originOrPackage }
+                        },
                         browserUrl = browserUrl,
                         onUrlChange = { browserUrl = it },
                         selectedAction = selectedAction,
@@ -266,7 +282,9 @@ fun ComputerUseAndCodingStudioDialog(
                                             recOverride.selector,
                                             recOverride.inputValuePreview,
                                             true,
-                                            selectedHostId
+                                            selectedHostId,
+                                            recOverride.websiteConnectorId,
+                                            recOverride.websiteAgentId
                                         )
                                     } else {
                                         onRunBrowserAction(
@@ -275,7 +293,9 @@ fun ComputerUseAndCodingStudioDialog(
                                             cssSelector,
                                             inputValue,
                                             approved,
-                                            selectedHostId
+                                            selectedHostId,
+                                            selectedWebsiteConnectorId,
+                                            null
                                         )
                                     }
                                 } finally {
@@ -344,6 +364,9 @@ fun ComputerUseAndCodingStudioDialog(
 @Composable
 private fun BrowserDomTabContent(
     isLocalOnlyProject: Boolean,
+    websiteConnectors: List<ConnectorEntry>,
+    selectedWebsiteConnectorId: String?,
+    onSelectWebsiteConnector: (String) -> Unit,
     browserUrl: String,
     onUrlChange: (String) -> Unit,
     selectedAction: BrowserActionType,
@@ -392,10 +415,37 @@ private fun BrowserDomTabContent(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
+                    Text(
+                        text = "Connected website permission (exact origin)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (websiteConnectors.isEmpty()) {
+                        Text(
+                            text = "No connected website origins are available. Add and authorize a Website connector in the Connectors screen before browser inspection.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SolarAmber
+                        )
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            websiteConnectors.forEach { connector ->
+                                FilterChip(
+                                    selected = selectedWebsiteConnectorId == connector.id,
+                                    onClick = { onSelectWebsiteConnector(connector.id) },
+                                    label = { Text(connector.name, style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.testTag("website_connector_${connector.id}")
+                                )
+                            }
+                        }
+                    }
+
                     OutlinedTextField(
                         value = browserUrl,
                         onValueChange = onUrlChange,
-                        label = { Text("Target HTTPS URL") },
+                        label = { Text("Target URL (must match selected HTTPS origin)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("browser_url_input")
                     )
@@ -465,7 +515,7 @@ private fun BrowserDomTabContent(
 
                     Button(
                         onClick = { onExecute(false, null) },
-                        enabled = !isRunning && browserUrl.isNotBlank(),
+                        enabled = !isRunning && browserUrl.isNotBlank() && selectedWebsiteConnectorId != null,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
