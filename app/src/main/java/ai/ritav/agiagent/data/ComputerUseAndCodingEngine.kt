@@ -1,7 +1,11 @@
 package ai.ritav.agiagent.data
 
+import ai.ritav.agiagent.domain.AgentNode
 import ai.ritav.agiagent.domain.BrowserActionType
 import ai.ritav.agiagent.domain.BrowserDomActionRecord
+import ai.ritav.agiagent.domain.ConnectorEntry
+import ai.ritav.agiagent.domain.ConnectorStatus
+import ai.ritav.agiagent.domain.WebsiteCapability
 import ai.ritav.agiagent.domain.CodingDiffProposal
 import ai.ritav.agiagent.domain.GitSandboxCommit
 import ai.ritav.agiagent.domain.LocalDeviceIdentity
@@ -67,10 +71,65 @@ object ComputerUseAndCodingEngine {
     private class BrowserRedirectPolicyException(message: String) : IOException(message)
 
     /**
-     * Resolves and validates one redirect hop. Every hop must stay HTTPS, omit URL credentials,
-     * and pass the shared SSRF endpoint guard before another network request is made.
+     * Canonical HTTPS origin. Paths, queries and fragments are discarded so permissions are
+     * always evaluated against scheme + host + effective port.
      */
-    internal fun resolveAndValidateBrowserRedirect(currentUrl: String, location: String): Result<String> = runCatching {
+    internal fun normalizeWebsiteOrigin(value: String): Result<String> = runCatching {
+        val parsed = URI(value.trim()).normalize()
+        require(parsed.scheme.equals("https", ignoreCase = true)) { "Website connector origins must use HTTPS." }
+        require(parsed.rawUserInfo.isNullOrBlank()) { "Website origins may not contain embedded credentials." }
+        val host = parsed.host?.lowercase(Locale.US)?.removeSuffix(".")
+        require(!host.isNullOrBlank()) { "Website origin must contain a valid host." }
+        val port = parsed.port.takeUnless { it == 443 } ?: -1
+        URI("https", null, host, port, null, null, null).toASCIIString()
+    }
+
+    internal fun requiredWebsiteCapabilities(actionType: BrowserActionType): Set<WebsiteCapability> {
+        val base = setOf(WebsiteCapability.READ, WebsiteCapability.NAVIGATE)
+        return when (actionType) {
+            BrowserActionType.NAVIGATE_INSPECT, BrowserActionType.EXTRACT_DOM -> base
+            BrowserActionType.CLICK_SELECTOR -> base + WebsiteCapability.SENSITIVE_ACTION
+            BrowserActionType.FILL_INPUT -> base + WebsiteCapability.EDIT
+            BrowserActionType.SUBMIT_FORM -> base + WebsiteCapability.SEND_POST
+        }
+    }
+
+    internal fun evaluateWebsiteConnectorAccess(
+        connector: ConnectorEntry,
+        projectId: String,
+        targetUrl: String,
+        actionType: BrowserActionType,
+        agent: AgentNode? = null
+    ): Result<String> = runCatching {
+        require(connector.kind.equals("Website", ignoreCase = true)) { "Selected connector is not a Website connector." }
+        require(connector.projectId == projectId) { "Website connector belongs to a different project." }
+        require(connector.status == ConnectorStatus.CONNECTED) { "Website connector is not connected (it may be revoked or unavailable)." }
+        val connectorOrigin = normalizeWebsiteOrigin(connector.originOrPackage).getOrThrow()
+        val targetOrigin = normalizeWebsiteOrigin(targetUrl).getOrThrow()
+        require(connectorOrigin == targetOrigin) { "Target URL origin does not match the selected website connector." }
+        val required = requiredWebsiteCapabilities(actionType)
+        require(connector.capabilities.containsAll(required)) {
+            "Website connector is missing required capability grant(s): ${(required - connector.capabilities.toSet()).joinToString { it.label }}."
+        }
+        if (agent != null) {
+            require(agent.projectId == projectId) { "Agent belongs to a different project." }
+            require(agent.id in connector.assignedAgentIds) { "Agent is not assigned to this website connector." }
+            require(agent.capabilities.containsAll(required)) {
+                "Agent is missing required website capability grant(s): ${(required - agent.capabilities.toSet()).joinToString { it.label }}."
+            }
+        }
+        connectorOrigin
+    }
+
+    /**
+     * Redirect hops must land on the explicitly authorized website origins. Without an explicit
+     * allow-list, only same-origin redirects are accepted.
+     */
+    internal fun resolveAndValidateBrowserRedirect(
+        currentUrl: String,
+        location: String,
+        allowedOrigins: Set<String> = emptySet()
+    ): Result<String> = runCatching {
         require(location.isNotBlank() && location.length <= 4_096) { "Redirect Location is blank or too long." }
         val current = URI(currentUrl)
         require(current.scheme.equals("https", ignoreCase = true) && current.rawUserInfo.isNullOrBlank()) {
@@ -85,6 +144,15 @@ object ComputerUseAndCodingEngine {
         val normalized = target.toASCIIString()
         val verdict = SecurityEngine.validateEndpointUrl(normalized, markedAsLocalServer = false)
         require(verdict.allowed) { verdict.reason }
+        val targetOrigin = normalizeWebsiteOrigin(normalized).getOrThrow()
+        val effectiveAllowList = if (allowedOrigins.isEmpty()) {
+            setOf(normalizeWebsiteOrigin(currentUrl).getOrThrow())
+        } else {
+            allowedOrigins.mapNotNull { normalizeWebsiteOrigin(it).getOrNull() }.toSet()
+        }
+        require(targetOrigin in effectiveAllowList) {
+            "Redirect target origin '$targetOrigin' is not covered by a connected website permission."
+        }
         normalized
     }
 
@@ -92,7 +160,7 @@ object ComputerUseAndCodingEngine {
      * Fetches a public HTTPS page with manual, bounded redirects. OkHttp automatic redirects stay
      * disabled so each destination is re-validated before DNS/network access.
      */
-    private fun fetchPublicBrowserPage(startUrl: String): BrowserPageFetchResult {
+    private fun fetchPublicBrowserPage(startUrl: String, allowedOrigins: Set<String>): BrowserPageFetchResult {
         var currentUrl = startUrl
         var redirectsFollowed = 0
         val visitedUrls = mutableSetOf<String>()
@@ -147,7 +215,7 @@ object ComputerUseAndCodingEngine {
             }
             val location = redirectLocation
                 ?: throw BrowserRedirectPolicyException("Browser redirect did not provide a destination.")
-            currentUrl = resolveAndValidateBrowserRedirect(currentUrl, location).getOrElse { error ->
+            currentUrl = resolveAndValidateBrowserRedirect(currentUrl, location, allowedOrigins).getOrElse { error ->
                 throw BrowserRedirectPolicyException("Blocked unsafe browser redirect: ${error.message ?: "invalid destination"}")
             }
             redirectsFollowed++
@@ -247,6 +315,7 @@ object ComputerUseAndCodingEngine {
         selector: String = "",
         inputValue: String = "",
         approved: Boolean = false,
+        allowedWebsiteOrigins: Set<String>,
         pairedHost: RemoteDeviceBridgeConfig? = null,
         controllerIdentity: LocalDeviceIdentity? = null,
         vault: KeystoreSecretVault? = null
@@ -279,6 +348,34 @@ object ComputerUseAndCodingEngine {
                 selector = selector,
                 status = "BLOCKED_POLICY",
                 extractedDomSummary = "Blocked by URL/SSRF Guard: ${urlCheck.reason}",
+                latencyMs = 1L,
+                timestampMs = System.currentTimeMillis()
+            )
+        }
+
+        val normalizedTargetOrigin = normalizeWebsiteOrigin(cleanUrl).getOrElse { error ->
+            return@withContext BrowserDomActionRecord(
+                id = id,
+                projectId = projectId,
+                url = cleanUrl,
+                actionType = actionType,
+                selector = selector,
+                status = "BLOCKED_POLICY",
+                extractedDomSummary = "Blocked: ${error.message ?: "invalid website origin"}.",
+                latencyMs = 1L,
+                timestampMs = System.currentTimeMillis()
+            )
+        }
+        val normalizedAllowedOrigins = allowedWebsiteOrigins.mapNotNull { normalizeWebsiteOrigin(it).getOrNull() }.toSet()
+        if (normalizedTargetOrigin !in normalizedAllowedOrigins) {
+            return@withContext BrowserDomActionRecord(
+                id = id,
+                projectId = projectId,
+                url = cleanUrl,
+                actionType = actionType,
+                selector = selector,
+                status = "BLOCKED_POLICY",
+                extractedDomSummary = "Blocked: target origin has no active website connector permission for this action.",
                 latencyMs = 1L,
                 timestampMs = System.currentTimeMillis()
             )
@@ -360,7 +457,7 @@ object ComputerUseAndCodingEngine {
 
         // Read-only NAVIGATE_INSPECT / EXTRACT_DOM -> bounded HTTPS fetch with every redirect re-validated.
         val page = try {
-            fetchPublicBrowserPage(cleanUrl)
+            fetchPublicBrowserPage(cleanUrl, normalizedAllowedOrigins)
         } catch (blocked: BrowserRedirectPolicyException) {
             return@withContext BrowserDomActionRecord(
                 id = id,
