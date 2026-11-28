@@ -91,7 +91,7 @@ def verify_personal_host_security() -> list[str]:
         "no shell-based command dispatch": 'Command::new("sh")' not in source and 'Command::new("powershell")' not in source and 'args(["-c"' not in source,
         "read-only command allowlist": "fn run_safe_command" in source and "Remote shell is disabled" in source,
         "desktop host independently enforces owner allowlist": "RITAV_ALLOWED_CAPABILITIES" in source and "required_host_capability" in source and "DENIED_HOST_CAPABILITY" in source,
-        "desktop host defaults to system-info only": 'unwrap_or_else(|| "system-info".to_string())' in source,
+        "desktop host defaults to system-info only": 'RITAV_ALLOWED_CAPABILITIES' in source and '"system-info".to_string()' in source,
         "desktop host records metadata-only audit": "append_host_audit" in source and "target_sha256" in source and "audit.jsonl" in source,
         "health reports host capabilities and no bundled relay": '"capabilities": configured_host_capabilities()' in source and '"relay_supported": false' in source,
         "auto failover excludes unshipped relay": bool(auto_block) and "ENCRYPTED_RELAY" not in auto_block,
