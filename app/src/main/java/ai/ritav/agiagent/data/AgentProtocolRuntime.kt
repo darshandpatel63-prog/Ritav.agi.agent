@@ -45,6 +45,35 @@ object AgentProtocolRuntime {
         .followSslRedirects(false)
         .build()
 
+    suspend fun probeMcpEndpoint(url: String): ProtocolProbeOutcome = withContext(Dispatchers.IO) {
+        runCatching {
+            val verdict = SecurityEngine.validateEndpointUrl(
+                url,
+                markedAsLocalServer = SecurityEngine.isExplicitLocalEndpoint(url)
+            )
+            require(verdict.allowed) { verdict.reason }
+            val session = initializeMcp(url)
+            val response = postRpc(
+                url,
+                JSONObject().put("jsonrpc", "2.0").put("id", ids.getAndIncrement())
+                    .put("method", "tools/list").put("params", JSONObject()),
+                session
+            )
+            val tools = response.optJSONObject("result")?.optJSONArray("tools") ?: JSONArray()
+            ProtocolProbeOutcome(
+                status = "VERIFIED",
+                detail = "MCP Streamable HTTP verified. Discovered ${tools.length()} tool(s).",
+                discoveredCapabilities = listOf("mcp-tools", "tools/list", "tools/call")
+            )
+        }.getOrElse { error ->
+            val message = error.message ?: error.javaClass.simpleName
+            ProtocolProbeOutcome(
+                status = if (message.contains("HTTPS", true) || message.contains("SSRF", true)) "BLOCKED_POLICY" else "OFFLINE",
+                detail = "MCP probe failed: $message"
+            )
+        }
+    }
+
     suspend fun discoverMcpTools(endpoint: ProtocolInteropEndpoint): Result<List<McpToolDefinition>> =
         withContext(Dispatchers.IO) {
             runCatching {
