@@ -683,7 +683,9 @@ data class RemoteTaskDispatchLog(
     val outputPreview: String,
     val encryptedEnvelopeUsed: Boolean = false,
     val latencyMs: Long = 0L,
-    val timestampMs: Long = 0L
+    val timestampMs: Long = 0L,
+    val websiteConnectorId: String? = null,
+    val websiteAgentId: String? = null
 )
 
 @Serializable
