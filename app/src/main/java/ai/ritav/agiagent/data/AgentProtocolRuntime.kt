@@ -46,12 +46,20 @@ object AgentProtocolRuntime {
         .build()
 
     suspend fun probeMcpEndpoint(url: String): ProtocolProbeOutcome = withContext(Dispatchers.IO) {
-        runProtocol {
-            val verdict = SecurityEngine.validateEndpointUrl(
-                url,
-                markedAsLocalServer = SecurityEngine.isExplicitLocalEndpoint(url)
+        // Classify endpoint policy before protocol work. Never infer policy from exception text:
+        // unrelated errors can contain words such as HTTPS in documentation URLs.
+        val verdict = SecurityEngine.validateEndpointUrl(
+            url,
+            markedAsLocalServer = SecurityEngine.isExplicitLocalEndpoint(url)
+        )
+        if (!verdict.allowed) {
+            return@withContext ProtocolProbeOutcome(
+                status = "BLOCKED_POLICY",
+                detail = "Blocked by Endpoint Guard: ${verdict.reason}"
             )
-            require(verdict.allowed) { verdict.reason }
+        }
+
+        runProtocol {
             val session = initializeMcp(url)
             val response = postRpc(
                 url,
@@ -60,18 +68,22 @@ object AgentProtocolRuntime {
                 session
             )
             val tools = response.optJSONObject("result")?.optJSONArray("tools") ?: JSONArray()
-            ProtocolProbeOutcome(
-                status = "VERIFIED",
-                detail = "MCP Streamable HTTP verified. Discovered ${tools.length()} tool(s).",
-                discoveredCapabilities = listOf("mcp-tools", "tools/list", "tools/call")
-            )
-        }.getOrElse { error ->
-            val message = error.message ?: error.javaClass.simpleName
-            ProtocolProbeOutcome(
-                status = if (message.contains("HTTPS", true) || message.contains("SSRF", true)) "BLOCKED_POLICY" else "OFFLINE",
-                detail = "MCP probe failed: $message"
-            )
-        }
+            tools.length()
+        }.fold(
+            onSuccess = { toolCount ->
+                ProtocolProbeOutcome(
+                    status = "VERIFIED",
+                    detail = "MCP Streamable HTTP verified. Discovered $toolCount tool(s).",
+                    discoveredCapabilities = listOf("mcp-tools", "tools/list", "tools/call")
+                )
+            },
+            onFailure = { error ->
+                ProtocolProbeOutcome(
+                    status = "OFFLINE",
+                    detail = "MCP probe failed: ${error.message ?: error.javaClass.simpleName}"
+                )
+            }
+        )
     }
 
     suspend fun discoverMcpTools(endpoint: ProtocolInteropEndpoint): Result<List<McpToolDefinition>> =
