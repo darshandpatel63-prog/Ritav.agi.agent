@@ -952,7 +952,12 @@ data class MultiAgentRunTrace(
     val citations: List<String> = emptyList(),
     val groundednessScorePct: Int = 0,
     val totalTokens: Int = 0,
-    val status: String = "COMPLETED"
+    val status: String = "COMPLETED",
+    /** Deterministic execution telemetry, not a claim about semantic answer quality. */
+    val successfulSteps: Int = 0,
+    val failedSteps: Int = 0,
+    val executionSuccessPct: Int = 0,
+    val evaluationSummary: String = ""
 )
 
 @Serializable
