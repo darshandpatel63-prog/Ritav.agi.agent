@@ -17,6 +17,7 @@ import ai.ritav.agiagent.domain.SignedPluginManifest
 import ai.ritav.agiagent.domain.WorkflowExecutionRun
 import ai.ritav.agiagent.domain.WorkflowRunStatus
 import ai.ritav.agiagent.security.SecurityEngine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -556,6 +557,7 @@ object EcosystemMarketplaceEngine {
                 }
             }
         }.getOrElse { err ->
+            if (err is CancellationException) throw err
             ProtocolProbeOutcome("OFFLINE", "Endpoint unreachable (honest OFFLINE): ${err.message ?: err.javaClass.simpleName}")
         }
     }
