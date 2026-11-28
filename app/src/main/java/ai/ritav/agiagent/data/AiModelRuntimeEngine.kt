@@ -480,7 +480,9 @@ object AiModelRuntimeEngine {
         if (text.isBlank()) return emptyList()
         val limit = maxCalls.coerceIn(1, 6)
         val calls = mutableListOf<ParsedToolInvocation>()
-        for (match in toolCallBlockRegex.findAll(text)) {
+        // Never execute marker-looking text quoted inside Markdown code examples.
+        val executableText = text.replace(Regex("""(?s)```.*?```"""), "")
+        for (match in toolCallBlockRegex.findAll(executableText)) {
             if (calls.size >= limit) break
             val rawJson = match.groupValues[1]
             val obj = runCatching { jsonParser.parseToJsonElement(rawJson).jsonObject }.getOrNull() ?: continue
