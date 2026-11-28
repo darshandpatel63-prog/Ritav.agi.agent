@@ -590,7 +590,7 @@ fun AddScopedWebsiteDialog(
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Website Name *") }, placeholder = { Text("GitHub Docs") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("HTTPS Origin *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    WebsiteCapability.entries.take(8).forEach { cap ->
+                    WebsiteCapability.entries.forEach { cap ->
                         FilterChip(
                             selected = cap in caps,
                             onClick = { caps = if (cap in caps && caps.size > 1) caps - cap else caps + cap },
