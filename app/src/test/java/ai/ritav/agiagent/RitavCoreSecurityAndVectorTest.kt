@@ -1147,6 +1147,7 @@ class RitavCoreSecurityAndVectorTest {
             )
         }
         val calls = AtomicInteger(0)
+        val observedMemoryProjects = mutableListOf<String>()
         val repo = object : AiIntelligenceRepository {
             override suspend fun respondAsAgent(
                 project: Project,
@@ -1161,6 +1162,7 @@ class RitavCoreSecurityAndVectorTest {
                 vectorLatencyMs: Float
             ): AgentReplyResult {
                 calls.incrementAndGet()
+                retrievedMemories.forEach { observedMemoryProjects.add(it.entity.projectId) }
                 return AgentReplyResult(
                     replyText = "${agent.name} completed the assigned step.",
                     provenance = "Budget test stub",
@@ -1228,6 +1230,45 @@ class RitavCoreSecurityAndVectorTest {
         assertEquals("NO_AGENTS", foreignOnly.status)
         assertTrue(foreignOnly.steps.isEmpty())
         assertEquals("Foreign project agents must never be invoked", 0, calls.get())
+
+        val foreignMemory = VectorSearchHit(
+            entity = VectorMemoryEntity(
+                id = "mem_foreign",
+                projectId = "another_project",
+                agentId = null,
+                memoryClass = "SEMANTIC",
+                trustZone = "VERIFIED",
+                title = "Foreign project secret",
+                content = "This content must not cross the project boundary.",
+                tags = "",
+                embeddingBlob = ByteArray(0),
+                confidence = 1f,
+                evidenceCount = 1,
+                isPinned = false,
+                isQuarantined = false,
+                expiresAtMs = null,
+                createdAtMs = 1L,
+                lastAccessedAtMs = 1L
+            ),
+            hybridScore = 0.99f,
+            cosineScore = 0.99f,
+            lexicalScore = 0.99f,
+            matchReason = "test fixture"
+        )
+        observedMemoryProjects.clear()
+        MultiAgentTeamEngine.runTeamMission(
+            project = project,
+            agents = agents,
+            mode = MultiAgentTeamMode.SUPERVISOR_DELEGATION,
+            goal = "Check injected memory project isolation",
+            maxHandoffs = 1,
+            availableKeys = emptyList(),
+            autoSwitchOnLimit = false,
+            aiRepo = repo,
+            vectorRepo = null,
+            injectedRagHits = listOf(foreignMemory)
+        )
+        assertTrue("Injected RAG context from another project must be discarded", observedMemoryProjects.isEmpty())
     }
 
     @Test
