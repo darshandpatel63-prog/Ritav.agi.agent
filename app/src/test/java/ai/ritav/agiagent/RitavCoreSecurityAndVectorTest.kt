@@ -1796,7 +1796,8 @@ class RitavCoreSecurityAndVectorTest {
             id = "p_outbound",
             name = "Project owner@example.com",
             description = "Contact +91 98765 43210",
-            instructions = "Use host 192.168.1.50"
+            instructions = "Use host 192.168.1.50",
+            createdAtMs = 1L
         )
         val agent = AgentNode(
             id = "ag_outbound",
