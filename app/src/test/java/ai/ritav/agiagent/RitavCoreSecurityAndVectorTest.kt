@@ -61,12 +61,14 @@ import ai.ritav.agiagent.domain.WorkflowExecutionRun
 import ai.ritav.agiagent.domain.WorkflowRunStatus
 import java.io.ByteArrayInputStream
 import java.util.zip.ZipInputStream
+import java.util.concurrent.atomic.AtomicInteger
 import ai.ritav.agiagent.i18n.LocalizedStrings
 import ai.ritav.agiagent.i18n.WorldLanguages
 import ai.ritav.agiagent.security.SecurityEngine
 import ai.ritav.agiagent.security.WorkspaceCryptoEnvelope
 import ai.ritav.agiagent.viewmodel.AgentAvatarStatusViewModel
 import ai.ritav.agiagent.viewmodel.AgentProcessingStatus
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
@@ -1105,6 +1107,89 @@ class RitavCoreSecurityAndVectorTest {
         assertEquals(3, criticTrace.steps.size)
         assertEquals("Aegis", criticTrace.steps[1].toAgentName)
         assertEquals("Critic Verification", criticTrace.steps[1].roleLabel)
+    }
+
+    @Test
+    fun parallelCrewRunsSpecialistsConcurrentlyAndKeepsDeterministicTraceOrder() = runBlocking {
+        val project = Project(
+            id = "p_parallel",
+            name = "Parallel Test",
+            description = "Verify real concurrent specialist execution",
+            instructions = "Stay in your assigned role",
+            isLocalOnly = true,
+            createdAtMs = 1L
+        )
+        val agents = listOf("Lead", "Research", "Security").mapIndexed { index, role ->
+            AgentNode(
+                id = "ag_parallel_$index",
+                projectId = project.id,
+                name = role,
+                role = role,
+                species = AgentSpecies.LUMA_OWL,
+                personalInstructions = "Work only on $role",
+                x = index * 100f,
+                y = 0f
+            )
+        }
+        val active = AtomicInteger(0)
+        val maxActive = AtomicInteger(0)
+        val repo = object : AiIntelligenceRepository {
+            override suspend fun respondAsAgent(
+                project: Project,
+                agent: AgentNode,
+                userMessage: String,
+                recentHistory: List<Pair<String, String>>,
+                availableKeys: List<ApiKeyRecord>,
+                autoSwitchOnLimit: Boolean,
+                preferredKeyId: String?,
+                retrievedMemories: List<VectorSearchHit>,
+                userPreferences: List<UserPreferenceContextEntity>,
+                vectorLatencyMs: Float
+            ): AgentReplyResult {
+                val now = active.incrementAndGet()
+                maxActive.updateAndGet { previous -> maxOf(previous, now) }
+                try {
+                    delay(100)
+                    return AgentReplyResult(
+                        replyText = "${agent.name} completed its independent analysis.",
+                        provenance = "Concurrent test stub",
+                        inputTokens = 10,
+                        outputTokens = 10
+                    )
+                } finally {
+                    active.decrementAndGet()
+                }
+            }
+
+            override suspend fun testByokKey(record: ApiKeyRecord): KeyTestOutcome =
+                KeyTestOutcome(true, 1L, KeyState.ACTIVE, "OK")
+
+            override suspend fun testRawConnectionAndModel(
+                providerType: ProviderType,
+                baseUrl: String,
+                rawSecret: String,
+                modelId: String,
+                isLocalServer: Boolean
+            ): KeyTestOutcome = KeyTestOutcome(true, 1L, KeyState.ACTIVE, "OK")
+        }
+
+        val trace = MultiAgentTeamEngine.runTeamMission(
+            project = project,
+            agents = agents,
+            mode = MultiAgentTeamMode.PARALLEL_CREW,
+            goal = "Run independent research and security reviews",
+            maxHandoffs = 2,
+            availableKeys = emptyList(),
+            autoSwitchOnLimit = false,
+            aiRepo = repo,
+            vectorRepo = null
+        )
+
+        assertEquals("COMPLETED", trace.status)
+        assertEquals(3, trace.steps.size)
+        assertTrue("Specialist calls must overlap, not run one-by-one", maxActive.get() >= 2)
+        assertEquals(listOf("Lead", "Research"), trace.steps.take(2).map { it.toAgentName })
+        assertEquals("Lead", trace.steps.last().toAgentName)
     }
 
     @Test
