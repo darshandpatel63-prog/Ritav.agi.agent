@@ -807,7 +807,7 @@ class LocalAndByokIntelligenceRepository(
             var localFinalText = inference.text
             val localToolCalls = AiModelRuntimeEngine.parseStructuredToolCalls(
                 inference.text,
-                maxCalls = AiBudgetAndPrivacyPolicy().maxToolCallSteps
+                maxCalls = activeBudgetPolicy.maxToolCallSteps
             )
             if (localToolCalls.isNotEmpty()) {
                 val traces = localToolCalls.mapIndexed { index, invocation ->
