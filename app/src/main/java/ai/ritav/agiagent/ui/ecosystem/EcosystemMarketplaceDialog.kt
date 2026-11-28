@@ -562,6 +562,9 @@ fun EcosystemMarketplaceDialog(
                                             Text(ep.verifiedStatus, style = MaterialTheme.typography.labelSmall, color = col, fontWeight = FontWeight.Bold)
                                         }
                                         Text(ep.endpointUrl, style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
+                                        if (ep.rpcEndpointUrl.isNotBlank()) {
+                                            Text("Verified A2A task URL: ${ep.rpcEndpointUrl}", style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
+                                        }
                                         Text(ep.lastDetail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
                                         if (ep.verifiedStatus == "VERIFIED" && ep.protocolType == "MCP_SERVER") {
