@@ -479,7 +479,7 @@ object AiModelRuntimeEngine {
     fun parseStructuredToolCalls(text: String, maxCalls: Int = 4): List<ParsedToolInvocation> {
         if (text.isBlank() || maxCalls <= 0) return emptyList()
         val limit = maxCalls.coerceAtMost(6)
-        val fence = String(charArrayOf(96, 96, 96))
+        val fence = "`".repeat(3)
         val executableText = text.replace(Regex("(?s)" + Regex.escape(fence) + ".*?" + Regex.escape(fence)), "")
         val calls = mutableListOf<ParsedToolInvocation>()
 
