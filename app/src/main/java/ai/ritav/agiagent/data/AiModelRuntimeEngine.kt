@@ -546,7 +546,8 @@ object AiModelRuntimeEngine {
         invocation: ParsedToolInvocation,
         stepIndex: Int,
         projectId: String,
-        vectorRepo: LocalVectorMemoryRepository? = null
+        vectorRepo: LocalVectorMemoryRepository? = null,
+        agentId: String? = null
     ): ToolCallTraceEntry {
         val t0 = System.currentTimeMillis()
         val argsSummary = invocation.arguments.entries.joinToString(", ") { "${it.key}=${it.value.take(40)}" }
@@ -584,7 +585,7 @@ object AiModelRuntimeEngine {
                 if (vectorRepo == null) {
                     ToolCallTraceEntry(stepIndex, "search_local_memory", argsSummary, "Vector repository unavailable in headless mode.", 1L, false)
                 } else {
-                    val res = vectorRepo.semanticSearch(query, projectId, null, includeQuarantined = false, topK = 3, minScore = 0.12f)
+                    val res = vectorRepo.semanticSearch(query, projectId, agentId, includeQuarantined = false, topK = 3, minScore = 0.12f)
                     val dt = (System.currentTimeMillis() - dt0).coerceAtLeast(1L)
                     val out = if (res.hits.isEmpty()) {
                         "0 local memories matched '$query'."
