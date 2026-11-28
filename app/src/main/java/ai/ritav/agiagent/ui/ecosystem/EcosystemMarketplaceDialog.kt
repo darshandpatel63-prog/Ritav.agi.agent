@@ -594,8 +594,12 @@ fun EcosystemMarketplaceDialog(
                                                         onClick = { selectedMcpToolName = tool.name },
                                                         label = { Text(tool.name) }
                                                     )
-                                                    if (selectedMcpToolName == tool.name && tool.description.isNotBlank()) {
-                                                        Text(tool.description, style = MaterialTheme.typography.bodySmall)
+                                                    if (selectedMcpToolName == tool.name) {
+                                                        if (tool.description.isNotBlank()) {
+                                                            Text(tool.description, style = MaterialTheme.typography.bodySmall)
+                                                        }
+                                                        Text("Input schema", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                                        Text(tool.inputSchemaJson.take(1800), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
                                                     }
                                                 }
                                                 OutlinedTextField(
