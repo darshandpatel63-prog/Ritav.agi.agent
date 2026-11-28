@@ -5854,6 +5854,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
         val probe = EcosystemMarketplaceEngine.probeProtocolEndpoint(draft)
         val finalEp = draft.copy(
             capabilities = probe.discoveredCapabilities,
+            rpcEndpointUrl = probe.discoveredEndpointUrl,
             verifiedStatus = probe.status,
             lastCheckedAtMs = System.currentTimeMillis(),
             lastDetail = probe.detail
