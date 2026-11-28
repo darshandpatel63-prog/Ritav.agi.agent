@@ -42,6 +42,10 @@ The full proprietary license is in [\`LICENSE\`](LICENSE.md).
 **Important:** Keeping a GitHub repository public does not disable GitHub's platform-level ability for users to fork it. The license controls legal use of the Work; it does not override GitHub's Terms of Service. To technically prevent public forks, this repository must be kept private.
 
 
+## AI Models, Agents & Tools — Phase 4
+
+Phase 4 adds real concurrent specialist execution, bounded local tool calls with a model synthesis pass, user-approved MCP Streamable HTTP tool invocation, and user-approved A2A task submission. Team traces include deterministic execution reliability telemetry. Public protocol endpoints require HTTPS; remote tool calls are never auto-approved. Compatibility limits and verification details are documented in [AI Models, Agents & Tools — Phase 4](docs/AI_MODELS_AGENTS_TOOLS_PHASE_4.md).
+
 ## Personal Host security status
 
 The desktop bridge's hardening work is documented in [Personal Host Security — Phase 1](docs/PERSONAL_HOST_SECURITY_PHASE_1.md) and [Personal Host Direct Access — Phase 3](docs/PERSONAL_HOST_SECURITY_PHASE_3.md). It is local-only by default, requires signed replay-protected POST requests, and independently enforces the host owner's `RITAV_ALLOWED_CAPABILITIES` allowlist (default: `system-info` only). Actions are recorded in a local metadata-only JSONL audit log. Auto transport uses direct LAN/VPN only; no relay server or public NAT traversal service is bundled. The current desktop bridge is plain HTTP and must not be exposed through public port-forwarding.
