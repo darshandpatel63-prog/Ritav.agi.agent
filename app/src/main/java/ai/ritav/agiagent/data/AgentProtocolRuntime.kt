@@ -11,7 +11,6 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.URI
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
@@ -77,7 +76,7 @@ object AgentProtocolRuntime {
 
     suspend fun discoverMcpTools(endpoint: ProtocolInteropEndpoint): Result<List<McpToolDefinition>> =
         withContext(Dispatchers.IO) {
-            runCatching {
+            runProtocol {
                 requireVerified(endpoint, "MCP_SERVER")
                 val session = initializeMcp(endpoint.endpointUrl)
                 val result = postRpc(
@@ -105,7 +104,7 @@ object AgentProtocolRuntime {
         argumentsJson: String,
         approved: Boolean
     ): Result<ProtocolTaskResult> = withContext(Dispatchers.IO) {
-        runCatching {
+        runProtocol {
             require(approved) { "APPROVAL_REQUIRED: Review the server, tool name and arguments before running it." }
             requireVerified(endpoint, "MCP_SERVER")
             require(toolName.matches(Regex("[A-Za-z0-9_.:-]{1,128}"))) { "Invalid MCP tool name." }
@@ -147,7 +146,7 @@ object AgentProtocolRuntime {
         taskText: String,
         approved: Boolean
     ): Result<ProtocolTaskResult> = withContext(Dispatchers.IO) {
-        runCatching {
+        runProtocol {
             require(approved) { "APPROVAL_REQUIRED: Review the peer and task before sending." }
             requireVerified(endpoint, "A2A_CARD")
             require(taskText.isNotBlank() && taskText.length <= 16_000) { "Task must be 1..16000 characters." }
@@ -183,9 +182,10 @@ object AgentProtocolRuntime {
     private fun requireVerified(endpoint: ProtocolInteropEndpoint, expectedType: String) {
         require(endpoint.verifiedStatus == "VERIFIED") { "Endpoint must be probed and VERIFIED before invocation." }
         require(endpoint.protocolType == expectedType) { "Endpoint protocol mismatch: expected $expectedType." }
+        val targetUrl = if (expectedType == "A2A_CARD") endpoint.rpcEndpointUrl.ifBlank { endpoint.endpointUrl } else endpoint.endpointUrl
         val verdict = SecurityEngine.validateEndpointUrl(
-            endpoint.endpointUrl,
-            markedAsLocalServer = SecurityEngine.isExplicitLocalEndpoint(endpoint.endpointUrl)
+            targetUrl,
+            markedAsLocalServer = SecurityEngine.isExplicitLocalEndpoint(targetUrl)
         )
         require(verdict.allowed) { verdict.reason }
     }
