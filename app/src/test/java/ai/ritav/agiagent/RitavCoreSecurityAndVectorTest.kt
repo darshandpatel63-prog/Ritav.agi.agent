@@ -909,6 +909,15 @@ class RitavCoreSecurityAndVectorTest {
         val parsedCalls = AiModelRuntimeEngine.parseStructuredToolCalls(modelOut, maxCalls = 4)
         assertEquals(2, parsedCalls.size)
 
+        val nestedJsonCall = """[[TOOL_CALL: {"name":"json_extract","arguments":{"json":"{\\"team\\":{\\"lead\\":\\"Aurelia\\"}}","path":"team.lead"}}]]"""
+        assertEquals("Nested JSON inside a string argument must parse", 1, AiModelRuntimeEngine.parseStructuredToolCalls(nestedJsonCall).size)
+        val quotedToolExample = """
+            ```json
+            [[TOOL_CALL: {"name":"calculator","arguments":{"expression":"999*999"}}]]
+            ```
+        """.trimIndent()
+        assertTrue("Tool-looking text inside code fences must never execute", AiModelRuntimeEngine.parseStructuredToolCalls(quotedToolExample).isEmpty())
+
         val calcTrace = AiModelRuntimeEngine.executeBuiltInTool(parsedCalls[0], 1, "p_test", null)
         assertTrue(calcTrace.success)
         assertEquals("45", calcTrace.output)
