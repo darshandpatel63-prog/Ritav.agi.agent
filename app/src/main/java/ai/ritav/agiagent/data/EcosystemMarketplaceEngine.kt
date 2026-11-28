@@ -503,6 +503,9 @@ object EcosystemMarketplaceEngine {
                 detail = "Blocked by Endpoint Guard: ${urlCheck.reason}"
             )
         }
+        if (endpoint.protocolType == "MCP_SERVER") {
+            return@withContext AgentProtocolRuntime.probeMcpEndpoint(base)
+        }
         val probeUrl = if (endpoint.protocolType == "A2A_CARD" && !base.endsWith("agent.json")) {
             "$base/.well-known/agent.json"
         } else base
