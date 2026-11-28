@@ -17,6 +17,9 @@ import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.security.MessageDigest
+import java.net.URI
+import java.io.IOException
+import okio.Buffer
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -50,13 +53,115 @@ data class ArtifactCheckReport(
  * - Desktop terminal/browser execution delegates honestly to paired Phase 6 Personal Hosts.
  */
 object ComputerUseAndCodingEngine {
+    private const val MAX_BROWSER_REDIRECTS = 5
+    private const val MAX_BROWSER_PAGE_BYTES = 180_000
+    private val browserRedirectCodes = setOf(300, 301, 302, 303, 307, 308)
+
+    private data class BrowserPageFetchResult(
+        val finalUrl: String,
+        val statusCode: Int,
+        val body: String,
+        val redirectsFollowed: Int
+    )
+
+    private class BrowserRedirectPolicyException(message: String) : IOException(message)
+
+    /**
+     * Resolves and validates one redirect hop. Every hop must stay HTTPS, omit URL credentials,
+     * and pass the shared SSRF endpoint guard before another network request is made.
+     */
+    internal fun resolveAndValidateBrowserRedirect(currentUrl: String, location: String): Result<String> = runCatching {
+        require(location.isNotBlank() && location.length <= 4_096) { "Redirect Location is blank or too long." }
+        val current = URI(currentUrl)
+        require(current.scheme.equals("https", ignoreCase = true) && current.rawUserInfo.isNullOrBlank()) {
+            "The current browser URL is not a credential-free HTTPS URL."
+        }
+        val target = current.resolve(URI(location.trim())).normalize()
+        require(target.scheme.equals("https", ignoreCase = true)) {
+            "Browser redirects may not downgrade HTTPS or change to a non-HTTPS scheme."
+        }
+        require(target.rawUserInfo.isNullOrBlank()) { "Redirect URLs containing username/password credentials are blocked." }
+        require(!target.host.isNullOrBlank()) { "Redirect URL does not contain a valid host." }
+        val normalized = target.toASCIIString()
+        val verdict = SecurityEngine.validateEndpointUrl(normalized, markedAsLocalServer = false)
+        require(verdict.allowed) { verdict.reason }
+        normalized
+    }
+
+    /**
+     * Fetches a public HTTPS page with manual, bounded redirects. OkHttp automatic redirects stay
+     * disabled so each destination is re-validated before DNS/network access.
+     */
+    private fun fetchPublicBrowserPage(startUrl: String): BrowserPageFetchResult {
+        var currentUrl = startUrl
+        var redirectsFollowed = 0
+        val visitedUrls = mutableSetOf<String>()
+
+        while (true) {
+            if (!visitedUrls.add(currentUrl)) {
+                throw BrowserRedirectPolicyException("Browser redirect loop detected; navigation stopped.")
+            }
+
+            var redirectLocation: String? = null
+            var finalPage: BrowserPageFetchResult? = null
+            val request = Request.Builder()
+                .url(currentUrl)
+                .get()
+                .header("User-Agent", "RitavAgiAgent-BrowserInspector/1.0")
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                if (response.code in browserRedirectCodes) {
+                    redirectLocation = response.header("Location")
+                        ?: throw BrowserRedirectPolicyException("Redirect response did not include a Location header.")
+                } else {
+                    val responseBody = response.body
+                    if (responseBody != null && responseBody.contentLength() > MAX_BROWSER_PAGE_BYTES) {
+                        throw IOException("Browser response exceeds the ${MAX_BROWSER_PAGE_BYTES}-byte page limit.")
+                    }
+                    val bodyText = if (responseBody == null) "" else {
+                        val source = responseBody.source()
+                        val buffer = Buffer()
+                        while (buffer.size <= MAX_BROWSER_PAGE_BYTES.toLong()) {
+                            val remaining = MAX_BROWSER_PAGE_BYTES.toLong() + 1L - buffer.size
+                            val read = source.read(buffer, minOf(8_192L, remaining))
+                            if (read == -1L) break
+                        }
+                        if (buffer.size > MAX_BROWSER_PAGE_BYTES) {
+                            throw IOException("Browser response exceeds the ${MAX_BROWSER_PAGE_BYTES}-byte page limit.")
+                        }
+                        buffer.readUtf8()
+                    }
+                    finalPage = BrowserPageFetchResult(
+                        finalUrl = currentUrl,
+                        statusCode = response.code,
+                        body = bodyText,
+                        redirectsFollowed = redirectsFollowed
+                    )
+                }
+            }
+
+            finalPage?.let { return it }
+            if (redirectsFollowed >= MAX_BROWSER_REDIRECTS) {
+                throw BrowserRedirectPolicyException("Browser redirect limit ($MAX_BROWSER_REDIRECTS) exceeded.")
+            }
+            val location = redirectLocation
+                ?: throw BrowserRedirectPolicyException("Browser redirect did not provide a destination.")
+            currentUrl = resolveAndValidateBrowserRedirect(currentUrl, location).getOrElse { error ->
+                throw BrowserRedirectPolicyException("Blocked unsafe browser redirect: ${error.message ?: "invalid destination"}")
+            }
+            redirectsFollowed++
+        }
+    }
+
 
     private val jsonValidator = Json { ignoreUnknownKeys = true; isLenient = false }
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(7, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
         .writeTimeout(8, TimeUnit.SECONDS)
-        .followRedirects(true)
+        .followRedirects(false)
+        .followSslRedirects(false)
         .build()
 
     private val titleRegex = Regex("""<title[^>]*>([\s\S]*?)</title>""", RegexOption.IGNORE_CASE)
@@ -253,53 +358,62 @@ object ComputerUseAndCodingEngine {
             )
         }
 
-        // Read-only NAVIGATE_INSPECT / EXTRACT_DOM -> real HTTPS fetch + pure-Kotlin accessibility tree parse
-        runCatching {
-            val req = Request.Builder()
-                .url(cleanUrl)
-                .get()
-                .header("User-Agent", "RitavAgiAgent-BrowserInspector/1.0")
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                val body = resp.body?.string().orEmpty().take(180_000)
-                val dt = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
-                if (!resp.isSuccessful) {
-                    return@withContext BrowserDomActionRecord(
-                        id = id,
-                        projectId = projectId,
-                        url = cleanUrl,
-                        actionType = actionType,
-                        status = "ERROR",
-                        extractedDomSummary = "HTTP ${resp.code} while inspecting $cleanUrl.",
-                        latencyMs = dt,
-                        timestampMs = System.currentTimeMillis()
-                    )
-                }
-                val dom = extractDomAccessibilityElements(body)
-                BrowserDomActionRecord(
-                    id = id,
-                    projectId = projectId,
-                    url = cleanUrl,
-                    actionType = actionType,
-                    status = "EXECUTED",
-                    extractedDomSummary = dom.summaryText,
-                    extractedElements = dom.elements,
-                    latencyMs = dt,
-                    timestampMs = System.currentTimeMillis()
-                )
-            }
-        }.getOrElse { err ->
-            BrowserDomActionRecord(
+        // Read-only NAVIGATE_INSPECT / EXTRACT_DOM -> bounded HTTPS fetch with every redirect re-validated.
+        val page = try {
+            fetchPublicBrowserPage(cleanUrl)
+        } catch (blocked: BrowserRedirectPolicyException) {
+            return@withContext BrowserDomActionRecord(
+                id = id,
+                projectId = projectId,
+                url = cleanUrl,
+                actionType = actionType,
+                status = "BLOCKED_POLICY",
+                extractedDomSummary = blocked.message ?: "Blocked unsafe browser redirect.",
+                latencyMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L),
+                timestampMs = System.currentTimeMillis()
+            )
+        } catch (error: Exception) {
+            return@withContext BrowserDomActionRecord(
                 id = id,
                 projectId = projectId,
                 url = cleanUrl,
                 actionType = actionType,
                 status = "ERROR",
-                extractedDomSummary = "Network inspect failed: ${err.message ?: err.javaClass.simpleName}",
+                extractedDomSummary = "Network inspect failed: ${error.message ?: error.javaClass.simpleName}",
                 latencyMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L),
                 timestampMs = System.currentTimeMillis()
             )
         }
+
+        val dt = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+        if (page.statusCode !in 200..299) {
+            return@withContext BrowserDomActionRecord(
+                id = id,
+                projectId = projectId,
+                url = page.finalUrl,
+                actionType = actionType,
+                status = "ERROR",
+                extractedDomSummary = "HTTP ${page.statusCode} while inspecting ${page.finalUrl}.",
+                latencyMs = dt,
+                timestampMs = System.currentTimeMillis()
+            )
+        }
+
+        val dom = extractDomAccessibilityElements(page.body)
+        BrowserDomActionRecord(
+            id = id,
+            projectId = projectId,
+            url = page.finalUrl,
+            actionType = actionType,
+            status = "EXECUTED",
+            extractedDomSummary = buildString {
+                append(dom.summaryText)
+                if (page.redirectsFollowed > 0) append(" Safely followed ${page.redirectsFollowed} validated redirect(s).")
+            },
+            extractedElements = dom.elements,
+            latencyMs = dt,
+            timestampMs = System.currentTimeMillis()
+        )
     }
 
     /**
