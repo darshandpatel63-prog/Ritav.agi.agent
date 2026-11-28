@@ -1575,6 +1575,56 @@ class RitavCoreSecurityAndVectorTest {
     }
 
     @Test
+    fun phase5BrowserRedirectResolutionBlocksUnsafeTargets() {
+        val relative = ComputerUseAndCodingEngine.resolveAndValidateBrowserRedirect(
+            currentUrl = "https://example.com/account/settings",
+            location = "/login?next=%2Faccount"
+        ).getOrThrow()
+        assertEquals("https://example.com/login?next=%2Faccount", relative)
+
+        val crossOriginHttps = ComputerUseAndCodingEngine.resolveAndValidateBrowserRedirect(
+            currentUrl = "https://example.com/start",
+            location = "https://www.example.org/continue"
+        ).getOrThrow()
+        assertEquals("https://www.example.org/continue", crossOriginHttps)
+
+        val httpsDowngrade = ComputerUseAndCodingEngine.resolveAndValidateBrowserRedirect(
+            "https://example.com/start", "http://example.org/continue"
+        )
+        assertTrue("HTTPS-to-HTTP redirects must be rejected", httpsDowngrade.isFailure)
+
+        val loopback = ComputerUseAndCodingEngine.resolveAndValidateBrowserRedirect(
+            "https://example.com/start", "https://127.0.0.1:8080/admin"
+        )
+        assertTrue("Redirects to loopback addresses must be rejected", loopback.isFailure)
+
+        val privateHost = ComputerUseAndCodingEngine.resolveAndValidateBrowserRedirect(
+            "https://example.com/start", "https://localhost/private"
+        )
+        assertTrue("Redirects to localhost must be rejected", privateHost.isFailure)
+
+        val metadata = ComputerUseAndCodingEngine.resolveAndValidateBrowserRedirect(
+            "https://example.com/start", "https://169.254.169.254/latest/meta-data/"
+        )
+        assertTrue("Cloud metadata redirect targets must be rejected", metadata.isFailure)
+
+        val credentialed = ComputerUseAndCodingEngine.resolveAndValidateBrowserRedirect(
+            "https://example.com/start", "https://user:secret@example.org/private"
+        )
+        assertTrue("Redirect URLs containing embedded credentials must be rejected", credentialed.isFailure)
+
+        val scriptScheme = ComputerUseAndCodingEngine.resolveAndValidateBrowserRedirect(
+            "https://example.com/start", "javascript:alert(1)"
+        )
+        assertTrue("Non-HTTPS redirect schemes must be rejected", scriptScheme.isFailure)
+
+        val malformed = ComputerUseAndCodingEngine.resolveAndValidateBrowserRedirect(
+            "https://example.com/start", "https://[invalid-host"
+        )
+        assertTrue("Malformed redirect URLs must be rejected", malformed.isFailure)
+    }
+
+    @Test
     fun phase7ComputerUseBrowserDomSandboxGitDiffAndApprovalGatesWork() = runBlocking {
         // 1) Pure-Kotlin HTML DOM & Accessibility Element Extraction
         val sampleHtml = """
