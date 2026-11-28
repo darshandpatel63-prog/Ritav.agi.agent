@@ -2069,6 +2069,17 @@ class RitavCoreSecurityAndVectorTest {
     }
 
     @Test
+    fun jvmOrgJsonImplementationIsAvailableForProtocolProbes() {
+        // Android's android.jar JSON methods are mocked in local unit tests unless
+        // the real org.json test dependency is on the runtime classpath.
+        val json = org.json.JSONObject()
+            .put("method", "initialize")
+            .put("params", org.json.JSONObject().put("protocolVersion", "2025-06-18"))
+        assertEquals("initialize", json.getString("method"))
+        assertEquals("2025-06-18", json.getJSONObject("params").getString("protocolVersion"))
+    }
+
+    @Test
     fun phase9SignedPluginsRollbackTemplatesA2aMcpOpenApiAndEvaluationWork() = runBlocking {
         // 1) Signed Declarative Plugin Integrity & Tamper Rejection
         val catalog = EcosystemMarketplaceEngine.builtInMarketplaceCatalog()
