@@ -193,8 +193,9 @@ object MultiAgentTeamEngine {
 
         val finalSynthesis: String = when (mode) {
             MultiAgentTeamMode.SUPERVISOR_DELEGATION -> {
-                // maxHandoffs is a hard cap on total model invocations, including
-                // planning and final synthesis (not just specialist delegations).
+                // maxHandoffs is a hard cap on agent execution steps, including
+                // planning and final synthesis (not just specialist delegations). Each step may itself
+                // perform multiple provider/tool operations inside the agent runtime.
                 if (boundedMax == 1 || specialists.isEmpty()) {
                     invokeStep(
                         stepIndex = 1,
@@ -360,6 +361,8 @@ object MultiAgentTeamEngine {
                 }
             }
         }
+
+        check(steps.size <= boundedMax) { "Team execution exceeded its $boundedMax-step budget." }
 
         val completedAt = System.currentTimeMillis()
         val eval = KnowledgeRagEngine.evaluateRagGrounding(
