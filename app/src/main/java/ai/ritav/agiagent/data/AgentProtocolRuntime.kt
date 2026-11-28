@@ -143,12 +143,10 @@ object AgentProtocolRuntime {
     private fun requireVerified(endpoint: ProtocolInteropEndpoint, expectedType: String) {
         require(endpoint.verifiedStatus == "VERIFIED") { "Endpoint must be probed and VERIFIED before invocation." }
         require(endpoint.protocolType == expectedType) { "Endpoint protocol mismatch: expected $expectedType." }
-        val uri = URI(endpoint.endpointUrl.trim())
-        val host = uri.host?.lowercase().orEmpty()
-        val explicitlyLocal = host == "localhost" || host.endsWith(".local") || host == "::1" ||
-            host.startsWith("127.") || host.startsWith("10.") || host.startsWith("192.168.") ||
-            Regex("""^172\.(1[6-9]|2\d|3[0-1])\.""").containsMatchIn(host)
-        val verdict = SecurityEngine.validateEndpointUrl(endpoint.endpointUrl, markedAsLocalServer = explicitlyLocal)
+        val verdict = SecurityEngine.validateEndpointUrl(
+            endpoint.endpointUrl,
+            markedAsLocalServer = SecurityEngine.isExplicitLocalEndpoint(endpoint.endpointUrl)
+        )
         require(verdict.allowed) { verdict.reason }
     }
 
