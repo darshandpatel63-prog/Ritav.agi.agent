@@ -326,7 +326,8 @@ object MultiAgentTeamEngine {
             !step.blockedOrQuarantined &&
                 step.outputPreview.isNotBlank() &&
                 !step.outputPreview.startsWith("## API Connection / Model Error") &&
-                !step.outputPreview.startsWith("## On-Device Model Error")
+                !step.outputPreview.startsWith("## On-Device Model Error") &&
+                !step.outputPreview.startsWith("## Agent Execution Error")
         }
         val failedSteps = (steps.size - successfulSteps).coerceAtLeast(0)
         val executionSuccessPct = if (steps.isEmpty()) 0 else (successfulSteps * 100 / steps.size)
