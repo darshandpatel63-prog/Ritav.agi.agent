@@ -39,7 +39,11 @@ object MultiAgentTeamEngine {
     ): MultiAgentRunTrace {
         val startedAt = System.currentTimeMillis()
         val boundedMax = maxHandoffs.coerceIn(1, 5)
-        val teamAgents = agents.filter { it.category == NodeCategory.AGENT }
+        val teamAgents = agents
+            .asSequence()
+            .filter { it.projectId == project.id && it.category == NodeCategory.AGENT }
+            .distinctBy { it.id }
+            .toList()
         if (teamAgents.isEmpty()) {
             return MultiAgentRunTrace(
                 id = "team_${UUID.randomUUID().toString().take(8)}",
@@ -49,7 +53,7 @@ object MultiAgentTeamEngine {
                 maxHandoffs = boundedMax,
                 startedAtMs = startedAt,
                 completedAtMs = System.currentTimeMillis(),
-                finalSynthesis = "No specialist agents available in project '${project.name}'. Add at least 1 agent node first.",
+                finalSynthesis = "No eligible agent nodes are available in project '${project.name}'. Add an agent to this project first.",
                 status = "NO_AGENTS"
             )
         }
@@ -80,7 +84,7 @@ object MultiAgentTeamEngine {
                 it.role.contains("Supervisor", ignoreCase = true)
         } ?: teamAgents.first()
 
-        val specialists = teamAgents.filter { it.id != leadAgent.id }.ifEmpty { listOf(leadAgent) }
+        val specialists = teamAgents.filter { it.id != leadAgent.id }
         val steps = mutableListOf<MultiAgentHandoffStep>()
         var totalTokens = 0
 
@@ -189,79 +193,113 @@ object MultiAgentTeamEngine {
 
         val finalSynthesis: String = when (mode) {
             MultiAgentTeamMode.SUPERVISOR_DELEGATION -> {
-                val planReply = invokeStep(
-                    stepIndex = 1,
-                    fromName = "User Mission",
-                    target = leadAgent,
-                    roleLabel = "Supervisor Plan",
-                    objective = "Decompose goal & assign specialist subtasks",
-                    prompt = "You are the Team Supervisor (${leadAgent.name}). Decompose this mission into concise, actionable specialist focus points and cite [1]..[${citations.size}] where relevant:\nMission: $goal"
-                )
-
-                val delegates = specialists.take((boundedMax - 1).coerceAtLeast(1))
-                val delegateReplies = invokeParallelSteps(
-                    firstStepIndex = steps.size + 1,
-                    fromName = leadAgent.name,
-                    targets = delegates,
-                    roleLabel = { target -> "Specialist (${target.role})" },
-                    objective = { target -> "Execute delegated ${target.role} analysis" },
-                    prompt = { target ->
-                        "Delegated by Supervisor ${leadAgent.name} for mission: $goal\n" +
-                            "Supervisor plan summary: ${planReply.replyText.take(360)}\n" +
-                            "Deliver your focused ${target.role} contribution with explicit [1]..[${citations.size}] source citations."
-                    }
-                )
-                val specialistOutputs = delegateReplies.map { (agent, reply) -> agent.name to reply.replyText }
-
-                if (steps.size < boundedMax + 1) {
-                    val synthReply = invokeStep(
-                        stepIndex = steps.size + 1,
-                        fromName = "Specialist Crew",
+                // maxHandoffs is a hard cap on total model invocations, including
+                // planning and final synthesis (not just specialist delegations).
+                if (boundedMax == 1 || specialists.isEmpty()) {
+                    invokeStep(
+                        stepIndex = 1,
+                        fromName = "User Mission",
                         target = leadAgent,
-                        roleLabel = "Final Synthesis",
-                        objective = "Merge specialist findings with verifiable citations",
-                        prompt = buildString {
-                            appendLine("Synthesize the final verified answer for mission: $goal")
-                            specialistOutputs.forEach { (name, out) ->
-                                appendLine("- $name: ${out.take(280)}")
-                            }
-                            appendLine("Preserve verifiable [1]..[${citations.size}] references.")
+                        roleLabel = "Direct Mission Response",
+                        objective = "Deliver the mission within the one-call execution budget",
+                        prompt = "You are the Team Supervisor (\${leadAgent.name}). There is no remaining delegation budget. Deliver the best complete, actionable answer directly for this mission: $goal"
+                    ).replyText
+                } else {
+                    val planReply = invokeStep(
+                        stepIndex = 1,
+                        fromName = "User Mission",
+                        target = leadAgent,
+                        roleLabel = "Supervisor Plan",
+                        objective = "Decompose the goal into bounded specialist subtasks",
+                        prompt = "You are the Team Supervisor (\${leadAgent.name}). Decompose this mission into concise, actionable specialist focus points and cite [1]..[\${citations.size}] where relevant:\nMission: $goal"
+                    )
+
+                    val includeSynthesisCall = boundedMax >= 3
+                    val delegateBudget = (boundedMax - 1 - if (includeSynthesisCall) 1 else 0).coerceAtLeast(1)
+                    val delegates = specialists.take(delegateBudget)
+                    val delegateReplies = invokeParallelSteps(
+                        firstStepIndex = steps.size + 1,
+                        fromName = leadAgent.name,
+                        targets = delegates,
+                        roleLabel = { target -> "Specialist (\${target.role})" },
+                        objective = { target -> "Execute delegated \${target.role} analysis" },
+                        prompt = { target ->
+                            "Delegated by Supervisor \${leadAgent.name} for mission: $goal\n" +
+                                "Supervisor plan summary: \${planReply.replyText.take(360)}\n" +
+                                "Deliver your focused \${target.role} contribution with explicit [1]..[\${citations.size}] source citations."
                         }
                     )
-                    synthReply.replyText
-                } else {
-                    specialistOutputs.joinToString("\n\n") { (n, o) -> "**$n:** $o" }
+                    val specialistOutputs = delegateReplies.map { (agent, reply) -> agent.name to reply.replyText }
+
+                    if (includeSynthesisCall) {
+                        invokeStep(
+                            stepIndex = steps.size + 1,
+                            fromName = "Specialist Crew",
+                            target = leadAgent,
+                            roleLabel = "Final Synthesis",
+                            objective = "Merge specialist findings within the remaining execution budget",
+                            prompt = buildString {
+                                appendLine("Synthesize the final verified answer for mission: $goal")
+                                specialistOutputs.forEach { (name, output) ->
+                                    appendLine("- $name: \${output.take(280)}")
+                                }
+                                appendLine("Preserve verifiable [1]..[\${citations.size}] references.")
+                            }
+                        ).replyText
+                    } else {
+                        buildString {
+                            appendLine("**Supervisor plan (\${leadAgent.name}):**")
+                            appendLine(planReply.replyText)
+                            specialistOutputs.forEach { (name, output) ->
+                                appendLine()
+                                appendLine("**Specialist contribution ($name):**")
+                                appendLine(output)
+                            }
+                        }
+                    }
                 }
             }
 
             MultiAgentTeamMode.PARALLEL_CREW -> {
-                val crewMembers = teamAgents.take(boundedMax.coerceAtLeast(1))
-                val memberReplies = invokeParallelSteps(
-                    firstStepIndex = 1,
-                    fromName = "Crew Broadcast",
-                    targets = crewMembers,
-                    roleLabel = { member -> "Crew Member (${member.role})" },
-                    objective = { "Independent domain pass on shared RAG sources" },
-                    prompt = { member ->
-                        "Parallel Crew Mission: $goal\nAnalyze strictly from your ${member.role} perspective and cite [1]..[${citations.size}] where supported."
-                    }
-                )
-                val memberOutputs = memberReplies.map { (agent, reply) -> agent.name to reply.replyText }
-
-                val mergeReply = invokeStep(
-                    stepIndex = steps.size + 1,
-                    fromName = "${crewMembers.size} Crew Agents",
-                    target = leadAgent,
-                    roleLabel = "Consensus Merge",
-                    objective = "Reconcile parallel outputs into one cited deliverable",
-                    prompt = buildString {
-                        appendLine("Merge these parallel specialist analyses for mission: $goal")
-                        memberOutputs.forEach { (name, out) ->
-                            appendLine("- $name: ${out.take(260)}")
+                if (boundedMax == 1 || specialists.isEmpty()) {
+                    invokeStep(
+                        stepIndex = 1,
+                        fromName = "Crew Mission",
+                        target = leadAgent,
+                        roleLabel = "Direct Crew Response",
+                        objective = "Deliver the mission within the one-call execution budget",
+                        prompt = "As the project lead, deliver the best complete answer you can for this mission without delegating: $goal"
+                    ).replyText
+                } else {
+                    // Reserve one invocation for the lead's merge; all other calls
+                    // are independent specialist analyses running concurrently.
+                    val crewMembers = specialists.take((boundedMax - 1).coerceAtLeast(1))
+                    val memberReplies = invokeParallelSteps(
+                        firstStepIndex = 1,
+                        fromName = "Crew Broadcast",
+                        targets = crewMembers,
+                        roleLabel = { member -> "Crew Member (\${member.role})" },
+                        objective = { "Independent domain pass on shared RAG sources" },
+                        prompt = { member ->
+                            "Parallel Crew Mission: $goal\nAnalyze strictly from your \${member.role} perspective and cite [1]..[\${citations.size}] where supported."
                         }
-                    }
-                )
-                mergeReply.replyText
+                    )
+                    val memberOutputs = memberReplies.map { (agent, reply) -> agent.name to reply.replyText }
+
+                    invokeStep(
+                        stepIndex = steps.size + 1,
+                        fromName = "\${crewMembers.size} Specialist Agents",
+                        target = leadAgent,
+                        roleLabel = "Consensus Merge",
+                        objective = "Reconcile parallel outputs into one cited deliverable",
+                        prompt = buildString {
+                            appendLine("Merge these parallel specialist analyses for mission: $goal")
+                            memberOutputs.forEach { (name, output) ->
+                                appendLine("- $name: \${output.take(260)}")
+                            }
+                        }
+                    ).replyText
+                }
             }
 
             MultiAgentTeamMode.CRITIC_REVIEW_LOOP -> {
@@ -273,41 +311,51 @@ object MultiAgentTeamEngine {
                             it.role.contains("QA", ignoreCase = true) ||
                             it.role.contains("Review", ignoreCase = true)
                         )
-                } ?: leadAgent
+                } ?: teamAgents.firstOrNull { it.id != builder.id }
 
-                val draft = invokeStep(
-                    stepIndex = 1,
-                    fromName = "User Mission",
-                    target = builder,
-                    roleLabel = "Draft Solution",
-                    objective = "Produce initial grounded draft",
-                    prompt = "Draft a thorough, citation-backed solution for: $goal"
-                )
-
-                val critique = invokeStep(
-                    stepIndex = 2,
-                    fromName = builder.name,
-                    target = critic,
-                    roleLabel = "Critic Verification",
-                    objective = "Audit factual grounding, safety & missing edge cases",
-                    prompt = "Review ${builder.name}'s draft for mission '$goal'. Verify citation grounding, flag any gaps or safety risks:\nDraft: ${draft.replyText.take(500)}"
-                )
-
-                if (boundedMax >= 3) {
-                    val revised = invokeStep(
-                        stepIndex = 3,
-                        fromName = critic.name,
+                if (boundedMax == 1 || critic == null) {
+                    invokeStep(
+                        stepIndex = 1,
+                        fromName = "User Mission",
                         target = builder,
-                        roleLabel = "Revised Deliverable",
-                        objective = "Incorporate critic feedback into final output",
-                        prompt = "Revise your solution for '$goal' addressing critic ${critic.name}'s feedback:\nCritic Notes: ${critique.replyText.take(360)}"
-                    )
-                    revised.replyText
+                        roleLabel = "Direct Draft",
+                        objective = "Deliver the best answer within the available review budget",
+                        prompt = "Produce a complete, careful solution for: $goal. No separate critic agent is available within this execution budget."
+                    ).replyText
                 } else {
-                    buildString {
-                        appendLine(draft.replyText)
-                        appendLine()
-                        appendLine("**Critic Verification (${critic.name}):** ${critique.replyText}")
+                    val draft = invokeStep(
+                        stepIndex = 1,
+                        fromName = "User Mission",
+                        target = builder,
+                        roleLabel = "Draft Solution",
+                        objective = "Produce initial grounded draft",
+                        prompt = "Draft a thorough, citation-backed solution for: $goal"
+                    )
+
+                    val critique = invokeStep(
+                        stepIndex = 2,
+                        fromName = builder.name,
+                        target = critic,
+                        roleLabel = "Critic Verification",
+                        objective = "Audit factual grounding, safety & missing edge cases",
+                        prompt = "Review \${builder.name}'s draft for mission '$goal'. Verify citation grounding, flag any gaps or safety risks:\nDraft: \${draft.replyText.take(500)}"
+                    )
+
+                    if (boundedMax >= 3) {
+                        invokeStep(
+                            stepIndex = 3,
+                            fromName = critic.name,
+                            target = builder,
+                            roleLabel = "Revised Deliverable",
+                            objective = "Incorporate critic feedback into final output",
+                            prompt = "Revise your solution for '$goal' addressing critic \${critic.name}'s feedback:\nCritic Notes: \${critique.replyText.take(360)}"
+                        ).replyText
+                    } else {
+                        buildString {
+                            appendLine(draft.replyText)
+                            appendLine()
+                            appendLine("**Critic Verification (\${critic.name}):** \${critique.replyText}")
+                        }
                     }
                 }
             }
