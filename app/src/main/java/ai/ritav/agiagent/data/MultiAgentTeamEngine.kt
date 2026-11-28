@@ -327,6 +327,21 @@ object MultiAgentTeamEngine {
             latencyMs = (completedAt - startedAt).toFloat()
         )
 
+        val successfulSteps = steps.count { step ->
+            !step.blockedOrQuarantined &&
+                step.outputPreview.isNotBlank() &&
+                !step.outputPreview.startsWith("## API Connection / Model Error") &&
+                !step.outputPreview.startsWith("## On-Device Model Error")
+        }
+        val failedSteps = (steps.size - successfulSteps).coerceAtLeast(0)
+        val executionSuccessPct = if (steps.isEmpty()) 0 else (successfulSteps * 100 / steps.size)
+        val evaluationSummary = "Operational evaluation: $successfulSteps/${steps.size} steps returned non-empty, non-blocked outputs. This measures execution only, not factual correctness."
+        val finalStatus = when {
+            steps.any { it.blockedOrQuarantined } -> "COMPLETED_WITH_GUARD"
+            failedSteps > 0 -> "PARTIAL_FAILURE"
+            else -> "COMPLETED"
+        }
+
         return MultiAgentRunTrace(
             id = "team_${UUID.randomUUID().toString().take(8)}",
             projectId = project.id,
@@ -340,7 +355,11 @@ object MultiAgentTeamEngine {
             citations = citationBadges,
             groundednessScorePct = eval.groundednessPct,
             totalTokens = totalTokens,
-            status = if (steps.any { it.blockedOrQuarantined }) "COMPLETED_WITH_GUARD" else "COMPLETED"
+            status = finalStatus,
+            successfulSteps = successfulSteps,
+            failedSteps = failedSteps,
+            executionSuccessPct = executionSuccessPct,
+            evaluationSummary = evaluationSummary
         )
     }
 }
