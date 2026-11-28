@@ -107,7 +107,7 @@ object SecurityEngine {
         val host = runCatching { URI(rawUrl.trim()).host?.lowercase().orEmpty() }.getOrDefault("")
         return host == "localhost" || host == "::1" || host.endsWith(".local") ||
             host.startsWith("127.") || host.startsWith("10.") || host.startsWith("192.168.") ||
-            Regex("""^172\\.(1[6-9]|2\\d|3[0-1])\\.""").containsMatchIn(host)
+            Regex("""^172\.(1[6-9]|2\d|3[0-1])\.""").containsMatchIn(host)
     }
 
     /**
