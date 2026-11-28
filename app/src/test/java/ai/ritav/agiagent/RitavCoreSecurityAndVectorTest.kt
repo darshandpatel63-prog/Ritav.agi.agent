@@ -1801,13 +1801,13 @@ class RitavCoreSecurityAndVectorTest {
         assertTrue(calculated.success)
         assertEquals("108", calculated.output)
 
-        val calls = (1..8).joinToString("\\n") {
+        val calls = (1..8).joinToString("\n") {
             "[[TOOL_CALL: {\\"name\\":\\"get_device_clock\\",\\"arguments\\":{}}]]"
         }
         assertEquals(6, AiModelRuntimeEngine.parseStructuredToolCalls(calls, maxCalls = 20).size)
 
         val fence = Char(96).toString().repeat(3)
-        val fenced = fence + "text\\n[[TOOL_CALL: {\\"name\\":\\"calculator\\",\\"arguments\\":{\\"expression\\":\\"1+1\\"}}]]\\n" + fence
+        val fenced = fence + "text\n[[TOOL_CALL: {\\"name\\":\\"calculator\\",\\"arguments\\":{\\"expression\\":\\"1+1\\"}}]]\n" + fence
         assertTrue(
             "Tool markers inside fenced code must remain inert",
             AiModelRuntimeEngine.parseStructuredToolCalls(fenced).isEmpty()
