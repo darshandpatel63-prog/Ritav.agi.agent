@@ -624,9 +624,9 @@ data class ComputerUseRunState(
     val isRunning: Boolean = false,
     val activeStepIndex: Int = -1, // 0..7
     val targetLabel: String = "Local Scoped Surface",
-    val statusNote: String = "Idle — ready for 8-step verified computer-use check.",
+    val statusNote: String = "Idle — ready for a policy-flow simulation (not live computer control).",
     val uiShiftAborted: Boolean = false,
-    val verifiedComplete: Boolean = false
+    val simulationComplete: Boolean = false
 )
 
 @Serializable

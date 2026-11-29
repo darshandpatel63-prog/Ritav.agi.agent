@@ -1633,6 +1633,39 @@ class RitavCoreSecurityAndVectorTest {
         assertTrue("Malformed redirect URLs must be rejected", malformed.isFailure)
     }
 
+
+    @Test
+    fun phase5BrowserDnsResolutionRejectsPrivateAndReservedAddresses() {
+        val publicAddresses = listOf(
+            java.net.InetAddress.getByName("8.8.8.8"),
+            java.net.InetAddress.getByName("1.1.1.1"),
+            java.net.InetAddress.getByName("2606:4700:4700::1111")
+        )
+        assertTrue(ComputerUseAndCodingEngine.validateResolvedBrowserAddresses(publicAddresses).isSuccess)
+
+        val mixedPublicAndLoopback = publicAddresses + java.net.InetAddress.getByName("127.0.0.1")
+        assertTrue(
+            "A mixed public/private DNS response must be rejected to prevent rebinding",
+            ComputerUseAndCodingEngine.validateResolvedBrowserAddresses(mixedPublicAndLoopback).isFailure
+        )
+
+        listOf(
+            "0.0.0.0", "10.1.2.3", "100.64.0.1", "127.0.0.1",
+            "169.254.169.254", "172.20.0.1", "192.168.1.1", "198.18.0.1",
+            "224.0.0.1", "::1", "fd00::1", "fe80::1", "2001:db8::1"
+        ).forEach { raw ->
+            val address = java.net.InetAddress.getByName(raw)
+            assertTrue(
+                "Non-public DNS address $raw must be rejected",
+                ComputerUseAndCodingEngine.validateResolvedBrowserAddresses(listOf(address)).isFailure
+            )
+        }
+        assertTrue(
+            "An empty DNS response must fail closed",
+            ComputerUseAndCodingEngine.validateResolvedBrowserAddresses(emptyList()).isFailure
+        )
+    }
+
     @Test
     fun phase5WebsiteConnectorsEnforceOriginProjectStatusCapabilitiesAndAgentScope() {
         val connector = ConnectorEntry(

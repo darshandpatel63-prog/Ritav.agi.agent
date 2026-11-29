@@ -18,10 +18,13 @@ import ai.ritav.agiagent.security.SecurityEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.security.MessageDigest
 import java.net.URI
+import java.net.InetAddress
+import java.net.UnknownHostException
 import java.io.IOException
 import okio.Buffer
 import java.util.Locale
@@ -60,6 +63,70 @@ object ComputerUseAndCodingEngine {
     private const val MAX_BROWSER_REDIRECTS = 5
     private const val MAX_BROWSER_PAGE_BYTES = 180_000
     private val browserRedirectCodes = setOf(300, 301, 302, 303, 307, 308)
+
+    /**
+     * Reject DNS answers that point at loopback, private, link-local, shared, multicast,
+     * documentation, or other reserved address ranges. OkHttp receives only the validated
+     * InetAddress list, so it does not perform a second lookup between validation and connect.
+     */
+    internal fun isPublicBrowserAddress(address: InetAddress): Boolean {
+        if (address.isAnyLocalAddress || address.isLoopbackAddress ||
+            address.isLinkLocalAddress || address.isSiteLocalAddress || address.isMulticastAddress
+        ) return false
+        val bytes = address.address
+        if (bytes.size == 4) return isPublicIpv4Address(bytes)
+        if (bytes.size != 16) return false
+        if (bytes.take(12).all { it == 0.toByte() }) return false
+        val mappedIpv4 = bytes.take(10).all { it == 0.toByte() } &&
+            bytes[10] == 0xff.toByte() && bytes[11] == 0xff.toByte()
+        if (mappedIpv4) return isPublicIpv4Address(bytes.copyOfRange(12, 16))
+        val first = bytes[0].toInt() and 0xff
+        val second = bytes[1].toInt() and 0xff
+        val third = bytes[2].toInt() and 0xff
+        val fourth = bytes[3].toInt() and 0xff
+        val uniqueLocal = (first and 0xfe) == 0xfc // fc00::/7
+        val linkLocal = first == 0xfe && (second and 0xc0) == 0x80 // fe80::/10
+        val documentation = first == 0x20 && second == 0x01 && third == 0x0d && fourth == 0xb8
+        return !uniqueLocal && !linkLocal && first != 0xff && !documentation
+    }
+
+    private fun isPublicIpv4Address(bytes: ByteArray): Boolean {
+        if (bytes.size != 4) return false
+        val a = bytes[0].toInt() and 0xff
+        val b = bytes[1].toInt() and 0xff
+        val c = bytes[2].toInt() and 0xff
+        return !(
+            a == 0 || a == 10 || a == 127 ||
+                (a == 100 && b in 64..127) ||
+                (a == 169 && b == 254) ||
+                (a == 172 && b in 16..31) ||
+                (a == 192 && b == 168) ||
+                (a == 192 && b == 0 && c == 0) ||
+                (a == 192 && b == 0 && c == 2) ||
+                (a == 192 && b == 88 && c == 99) ||
+                (a == 198 && b in 18..19) ||
+                (a == 198 && b == 51 && c == 100) ||
+                (a == 203 && b == 0 && c == 113) ||
+                a >= 224
+        )
+    }
+
+    internal fun validateResolvedBrowserAddresses(addresses: List<InetAddress>): Result<List<InetAddress>> =
+        runCatching {
+            require(addresses.isNotEmpty()) { "DNS lookup returned no addresses." }
+            require(addresses.all(::isPublicBrowserAddress)) {
+                "DNS answer contains a private, local, shared, reserved, or otherwise non-public address."
+            }
+            addresses
+        }
+
+    private val browserDns = Dns { hostname ->
+        val resolved = Dns.SYSTEM.lookup(hostname)
+        validateResolvedBrowserAddresses(resolved).getOrElse { error ->
+            val reason = error.message ?: "non-public DNS answer"
+            throw UnknownHostException("Blocked unsafe DNS answer for $hostname: $reason")
+        }
+    }
 
     private data class BrowserPageFetchResult(
         val finalUrl: String,
@@ -225,6 +292,7 @@ object ComputerUseAndCodingEngine {
 
     private val jsonValidator = Json { ignoreUnknownKeys = true; isLenient = false }
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .dns(browserDns)
         .connectTimeout(7, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
         .writeTimeout(8, TimeUnit.SECONDS)

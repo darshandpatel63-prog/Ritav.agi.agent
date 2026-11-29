@@ -4044,19 +4044,19 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
         showBanner("Discarded Agent Factory dry-run proposal.")
     }
 
-    // --- Phase 6: Computer-Use 8-Step Live Verifier (Blueprint §24, §50) ---
+    // --- Phase 6: Computer-Use Policy-Flow Simulation (not live OS control) ---
 
     fun runComputerUseVerification(targetLabel: String, simulateUiShift: Boolean = false) {
         if (_uiState.value.computerUseState.isRunning) return
         val steps = listOf(
-            "1. Observe: Capturing local UI semantic tree (respecting DRM/auth flags)",
-            "2. Identify Target: Located '$targetLabel' via structural anchor",
-            "3. Plan: Prepared minimal reversible action step",
-            "4. Policy Check: Sensitive-Info Firewall & Narrowest Authority PASS",
-            "5. Permission Gate: Verified explicit Owner scope for '$targetLabel'",
-            "6. Act: Executing scoped UI interaction cleanly",
-            "7. Re-Observe: Inspecting post-action surface for unexpected external changes",
-            "8. Verify: Post-condition confirmed & durable checkpoint committed!"
+            "1. Demo Observe: Placeholder only; no OS screen or DOM is captured.",
+            "2. Demo Identify: '$targetLabel' is a sample label; no live node lookup occurs.",
+            "3. Demo Plan: Illustrative plan only; no executable UI action is prepared.",
+            "4. Policy Demo: Shows the intended policy stage; no live OS policy is evaluated.",
+            "5. Permission Demo: This simulation does not grant or verify OS permissions.",
+            "6. Action Demo: No tap, click, type, scroll, or form submission is performed.",
+            "7. Demo Re-Observe: The UI-shift branch is simulated; no real screen is observed.",
+            "8. Simulation Complete: No real action or post-condition has been verified."
         )
         viewModelScope.launch {
             _uiState.update {
@@ -4067,7 +4067,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                         targetLabel = targetLabel,
                         statusNote = steps[0],
                         uiShiftAborted = false,
-                        verifiedComplete = false
+                        simulationComplete = false
                     )
                 )
             }
@@ -4080,13 +4080,13 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                                 isRunning = false,
                                 activeStepIndex = 6,
                                 targetLabel = targetLabel,
-                                statusNote = "SAFE ABORT at Step 7 (Re-Observe): External UI shifted unexpectedly — blind replay refused per Blueprint §24!",
+                                statusNote = "SIMULATED SAFE ABORT: Demo UI-shift branch triggered. No real screen or external app was accessed.",
                                 uiShiftAborted = true,
-                                verifiedComplete = false
+                                simulationComplete = false
                             )
                         )
                     }
-                    showBanner("Computer-Use Safe Abort: External UI changed — no blind replay!")
+                    showBanner("Policy-flow simulation: simulated UI shift safely aborted (no live UI action).")
                     return@launch
                 }
                 _uiState.update {
@@ -4104,11 +4104,11 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                     computerUseState = it.computerUseState.copy(
                         isRunning = false,
                         activeStepIndex = 7,
-                        verifiedComplete = true
+                        simulationComplete = true
                     )
                 )
             }
-            showBanner("Computer-Use 8-Step Verification passed cleanly!")
+            showBanner("Policy-flow simulation completed; no live computer-use action was performed.")
         }
     }
 
@@ -5135,8 +5135,11 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                 agent = agent
             ).getOrNull()
         }.toSet()
-        val host = hostId?.let { id -> state.workspace.remoteDevices.firstOrNull { it.id == id } }
-            ?: state.workspace.remoteDevices.firstOrNull { !it.revoked }
+        val host = if (hostId.isNullOrBlank()) {
+            state.workspace.remoteDevices.firstOrNull { !it.revoked }
+        } else {
+            state.workspace.remoteDevices.firstOrNull { it.id == hostId }
+        }
         val identity = state.workspace.localDeviceIdentity ?: PersonalHostEngine.createLocalDeviceIdentity()
 
         val rawRecord = if (accessFailure != null) {
@@ -5199,8 +5202,11 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
     ): SandboxCommandAuditLog {
         val state = _uiState.value
         val project = state.activeProject ?: state.workspace.projects.first()
-        val host = hostId?.let { id -> state.workspace.remoteDevices.firstOrNull { it.id == id } }
-            ?: state.workspace.remoteDevices.firstOrNull { !it.revoked }
+        val host = if (hostId.isNullOrBlank()) {
+            state.workspace.remoteDevices.firstOrNull { !it.revoked }
+        } else {
+            state.workspace.remoteDevices.firstOrNull { it.id == hostId }
+        }
         val identity = state.workspace.localDeviceIdentity ?: PersonalHostEngine.createLocalDeviceIdentity()
 
         val log = ComputerUseAndCodingEngine.executeSandboxedCommand(

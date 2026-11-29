@@ -454,14 +454,14 @@ fun RealAndroidAppRow(
 }
 
 private val COMPUTER_USE_STEPS = listOf(
-    "1.Observe",
-    "2.Identify",
-    "3.Plan",
+    "1.Demo Obs",
+    "2.Demo ID",
+    "3.Demo Plan",
     "4.Policy",
-    "5.Permit",
-    "6.Act",
-    "7.Re-Obs",
-    "8.Verify"
+    "5.Demo Permit",
+    "6.Demo Act",
+    "7.Demo Re-Obs",
+    "8.Demo End"
 )
 
 /**
@@ -477,7 +477,7 @@ fun ComputerUseVerifierCard(
     val glass = LocalRitavGlass.current
     val accent = when {
         state.uiShiftAborted -> glass.neonCoral
-        state.verifiedComplete -> glass.neonMint
+        state.simulationComplete -> glass.neonMint
         state.isRunning -> glass.neonAmber
         else -> glass.neonCyan
     }
@@ -493,12 +493,12 @@ fun ComputerUseVerifierCard(
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                 Icon(Icons.Default.PhonelinkSetup, null, tint = accent, modifier = Modifier.size(20.dp))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Computer-Use 8-Step Verifier (§24)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text("Computer-Use Policy-Flow Simulation", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
             }
             LiveStatusBeacon(
                 label = when {
                     state.uiShiftAborted -> "SAFE ABORT"
-                    state.verifiedComplete -> "VERIFIED"
+                    state.simulationComplete -> "SIMULATION COMPLETE"
                     state.isRunning -> "RUNNING"
                     else -> "READY"
                 },
@@ -513,7 +513,7 @@ fun ComputerUseVerifierCard(
         ) {
             COMPUTER_USE_STEPS.forEachIndexed { idx, label ->
                 val active = idx == state.activeStepIndex
-                val passed = idx < state.activeStepIndex || state.verifiedComplete
+                val passed = idx < state.activeStepIndex || state.simulationComplete
                 val color = when {
                     active && state.uiShiftAborted -> glass.neonCoral
                     active -> glass.neonAmber
@@ -537,7 +537,7 @@ fun ComputerUseVerifierCard(
 
         Text(state.statusNote, style = MaterialTheme.typography.bodySmall, color = if (state.uiShiftAborted) glass.neonCoral else MaterialTheme.colorScheme.onSurface)
         Text(
-            text = "Strictly enforces Re-Observe before Verify (no blind replay on external UI shifts) and respects OS auth, DRM, and anti-cheat boundaries.",
+            text = "Demonstrates the intended 8-step policy flow only. It does not capture your screen, click/type/scroll, or verify a real action.",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -550,7 +550,7 @@ fun ComputerUseVerifierCard(
             ) {
                 Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(4.dp))
-                Text("Run 8-Step Verify", style = MaterialTheme.typography.labelSmall)
+                Text("Run Simulation", style = MaterialTheme.typography.labelSmall)
             }
             OutlinedButton(
                 onClick = onRunUiShiftAbort,
@@ -558,7 +558,7 @@ fun ComputerUseVerifierCard(
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = glass.neonAmber),
                 modifier = Modifier.weight(1f).testTag("test_ui_shift_abort_btn")
             ) {
-                Text("Test UI-Shift Abort", style = MaterialTheme.typography.labelSmall)
+                Text("Simulate UI-Shift Abort", style = MaterialTheme.typography.labelSmall)
             }
         }
     }
