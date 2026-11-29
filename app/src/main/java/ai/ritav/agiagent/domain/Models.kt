@@ -1001,7 +1001,11 @@ data class BrowserDomActionRecord(
     val extractedDomSummary: String = "",
     val extractedElements: List<String> = emptyList(),
     val latencyMs: Long = 0L,
-    val timestampMs: Long = 0L
+    val timestampMs: Long = 0L,
+    // Persist the exact connector and optional agent scope used for this browser action.
+    // Defaults keep previously stored workspace records backward-compatible.
+    val websiteConnectorId: String? = null,
+    val websiteAgentId: String? = null
 )
 
 @Serializable
