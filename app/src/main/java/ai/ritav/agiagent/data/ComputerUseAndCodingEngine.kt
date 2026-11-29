@@ -120,11 +120,13 @@ object ComputerUseAndCodingEngine {
             addresses
         }
 
-    private val browserDns = Dns { hostname ->
-        val resolved = Dns.SYSTEM.lookup(hostname)
-        validateResolvedBrowserAddresses(resolved).getOrElse { error ->
-            val reason = error.message ?: "non-public DNS answer"
-            throw UnknownHostException("Blocked unsafe DNS answer for $hostname: $reason")
+    private val browserDns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val resolved = Dns.SYSTEM.lookup(hostname)
+            return validateResolvedBrowserAddresses(resolved).getOrElse { error ->
+                val reason = error.message ?: "non-public DNS answer"
+                throw UnknownHostException("Blocked unsafe DNS answer for $hostname: $reason")
+            }
         }
     }
 
