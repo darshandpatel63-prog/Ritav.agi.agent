@@ -4,6 +4,9 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import ai.ritav.agiagent.accessibility.AndroidAccessibilityBridge
+import ai.ritav.agiagent.accessibility.AndroidAccessibilityCommand
+import ai.ritav.agiagent.accessibility.AndroidAccessibilityPolicy
 import ai.ritav.agiagent.data.AiModelRuntimeEngine
 import ai.ritav.agiagent.data.AgentProtocolRuntime
 import ai.ritav.agiagent.data.McpToolDefinition
@@ -154,6 +157,8 @@ data class RitavUiState(
     val settings: UserSettingsState = UserSettingsState(),
     val deviceProfile: DeviceCapabilityProfile? = null,
     val discoveredApps: List<DiscoveredAndroidApp> = emptyList(),
+    // Process-only screen observation; never serialize this field to Room or workspace snapshots.
+    val pendingAccessibilityObservation: String? = null,
     val selectedNodeIds: Set<String> = emptySet(),
     val pendingWireStart: PendingWireStart? = null,
     val activeChatThreadId: String = "",
@@ -321,8 +326,36 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
     init {
         RitavNotificationManager.ensureChannels(application)
         viewModelScope.launch {
+            AndroidAccessibilityBridge.screenObservation.collect { summary ->
+                if (!summary.isNullOrBlank()) {
+                    if (_uiState.value.settings.androidAccessibilityOptIn &&
+                        _uiState.value.activeProject?.isLocalOnly == true
+                    ) {
+                        _uiState.update { it.copy(pendingAccessibilityObservation = summary) }
+                        showBanner("A local screen observation is ready. Ask Ritav about the current screen.")
+                    } else {
+                        AndroidAccessibilityBridge.clearScreenObservation()
+                        _uiState.update { it.copy(pendingAccessibilityObservation = null) }
+                        showBanner("Screen observation discarded: app consent or LOCAL-ONLY project is no longer active.")
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
             prefsRepo.settingsFlow.collect { settings ->
-                _uiState.update { it.copy(settings = settings) }
+                _uiState.update { current ->
+                    current.copy(
+                        settings = settings,
+                        pendingAccessibilityObservation = if (settings.androidAccessibilityOptIn) {
+                            current.pendingAccessibilityObservation
+                        } else {
+                            null
+                        }
+                    )
+                }
+                if (!settings.androidAccessibilityOptIn) {
+                    AndroidAccessibilityBridge.clearScreenObservation()
+                }
             }
         }
         viewModelScope.launch {
@@ -2471,8 +2504,28 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
+            val storedAccessibilityObservation = _uiState.value.pendingAccessibilityObservation
+            val transientAccessibilityObservation = storedAccessibilityObservation?.takeIf { project.isLocalOnly }
+            if (storedAccessibilityObservation != null && transientAccessibilityObservation == null) {
+                _uiState.update { it.copy(pendingAccessibilityObservation = null) }
+                AndroidAccessibilityBridge.clearScreenObservation()
+            }
+            if (transientAccessibilityObservation != null) {
+                // Consume the process-only snapshot once. It is never added to chat history or audits.
+                _uiState.update { current ->
+                    if (current.pendingAccessibilityObservation == transientAccessibilityObservation) {
+                        current.copy(pendingAccessibilityObservation = null)
+                    } else current
+                }
+                AndroidAccessibilityBridge.clearScreenObservation()
+            }
+
             val promptForAi = buildString {
                 append(text)
+                if (!transientAccessibilityObservation.isNullOrBlank()) {
+                    append("\n\n[User-requested Android screen observation — LOCAL-ONLY, transient, not stored]\n")
+                    append(transientAccessibilityObservation)
+                }
                 if (liveActionNote != null) {
                     append("\n\n[Real Device Execution Receipt: $liveActionNote]")
                 }
@@ -3611,6 +3664,29 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
     ): String? {
         val trimmed = prompt.trim()
         val lower = trimmed.lowercase()
+        val project = _uiState.value.workspace.projects.firstOrNull { it.id == projectId }
+            ?: _uiState.value.activeProject
+        val screenCommand = AndroidAccessibilityPolicy.parseCommand(trimmed)
+        if (screenCommand != null) {
+            if (_uiState.value.emergencyStopActive) {
+                return "Android screen control is blocked while Emergency Stop is active."
+            }
+            if (!_uiState.value.settings.androidAccessibilityOptIn) {
+                return "Ritav screen control is off. Enable consent and select apps in Settings first."
+            }
+            if (!AndroidAccessibilityBridge.isEnabledBySystem(getApplication())) {
+                return "Ritav Accessibility Service is not enabled by Android. Open Settings → Android Screen Control → Android Accessibility Settings and enable Ritav."
+            }
+            if (_uiState.value.settings.androidAccessibilityAllowedPackages.isEmpty()) {
+                return "No Android apps are allowed yet. Select one or more apps in Settings → Android Screen Control."
+            }
+            if (project?.isLocalOnly != true) {
+                return "For privacy, Android screen control is available only inside a LOCAL-ONLY project. Switch this project to LOCAL-ONLY; screen text and typed values will not be sent to BYOK/remote AI."
+            }
+            val result = AndroidAccessibilityBridge.queueCommand(screenCommand)
+            return result.message
+        }
+
         val hasActionVerb = listOf(
             "open ", "launch ", "start ", "run ", "kholo", "khol ", "chalu kar", "execute "
         ).any { it in lower }
@@ -4626,6 +4702,38 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setFavoriteAccessory(accessoryName: String) {
         viewModelScope.launch { prefsRepo.setFavoriteAccessory(accessoryName) }
+    }
+
+    fun setAndroidAccessibilityOptIn(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setAndroidAccessibilityOptIn(enabled)
+            showBanner(
+                if (enabled) "Ritav screen-control consent enabled. Select apps and enable Ritav in Android Accessibility Settings."
+                else "Ritav screen-control consent revoked. Pending screen actions were cleared."
+            )
+        }
+    }
+
+    fun setAndroidAccessibilityAllowedPackages(packages: Set<String>) {
+        viewModelScope.launch {
+            prefsRepo.setAndroidAccessibilityAllowedPackages(packages)
+            showBanner("Android screen-control app scope updated (" + packages.size + " selected).")
+        }
+    }
+
+    fun setAndroidAccessibilityAutoApproveSafeActions(enabled: Boolean) {
+        val state = _uiState.value.settings
+        if (enabled && (!state.androidAccessibilityOptIn || state.androidAccessibilityAllowedPackages.isEmpty())) {
+            showBanner("First enable screen-control consent and select at least one app.")
+            return
+        }
+        viewModelScope.launch {
+            prefsRepo.setAndroidAccessibilityAutoApproveSafeActions(enabled)
+            showBanner(
+                if (enabled) "Low-risk screen actions may run without a separate prompt. High-impact actions still require confirmation."
+                else "Every Android screen action now requires a separate confirmation."
+            )
+        }
     }
 
     // --- Phase 7: Hysteresis Thermal Governor, 24x7 Scheduler & Local Model Registry ---

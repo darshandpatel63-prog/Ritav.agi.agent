@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Ritav Agi-Agent</string>
+    <string name="accessibility_service_label">Ritav Android Screen Control</string>
+    <string name="accessibility_service_description">User-enabled screen observation and interaction limited to apps explicitly selected in Ritav. No screenshots or audio are captured.</string>
 </resources>

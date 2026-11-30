@@ -2,6 +2,18 @@ package ai.ritav.agiagent.ui.screens
 
 import android.Manifest
 import android.os.Build
+import ai.ritav.agiagent.accessibility.AndroidAccessibilityBridge
+import ai.ritav.agiagent.accessibility.AndroidAccessibilityPolicy
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.Lifecycle
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.material3.Checkbox
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import android.provider.Settings
+import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -92,7 +104,22 @@ fun SettingsScreen(
     val activeLang = WorldLanguages.byCode(uiState.settings.languageCode)
     val account = uiState.workspace.accountProfile
     val motionState = LocalDeviceMotionState.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val accessibilityRuntime by AndroidAccessibilityBridge.status.collectAsState()
+    var accessibilityEnabledBySystem by remember {
+        mutableStateOf(AndroidAccessibilityBridge.isEnabledBySystem(context))
+    }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                accessibilityEnabledBySystem = AndroidAccessibilityBridge.isEnabledBySystem(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
+    var showAccessibilityConsent by remember { mutableStateOf(false) }
     var showLanguagePicker by remember { mutableStateOf(false) }
     var showAddKeyDialog by remember { mutableStateOf(false) }
     var showAccountDialog by remember { mutableStateOf(false) }
@@ -115,6 +142,33 @@ fun SettingsScreen(
         } else {
             viewModel.showBanner("Mobile notification permission declined. You can enable it anytime in Android Settings.")
         }
+    }
+
+    if (showAccessibilityConsent) {
+        AlertDialog(
+            onDismissRequest = { showAccessibilityConsent = false },
+            title = { Text("Ritav Android Screen Access") },
+            text = {
+                Text(
+                    "You are allowing Ritav to inspect visible UI labels and perform taps, text entry in ordinary fields, and scrolling in the apps you explicitly select. " +
+                        "Password, OTP, PIN, payment, secret, and file fields are blocked. No screenshots or audio are captured. " +
+                        "Screen text is only passed to on-device agents in LOCAL-ONLY projects. Low-risk auto actions are a separate opt-in; high-impact actions require a second confirmation. " +
+                        "You can revoke this consent here and disable the service any time in Android Settings."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showAccessibilityConsent = false
+                        viewModel.setAndroidAccessibilityOptIn(true)
+                    },
+                    modifier = Modifier.testTag("confirm_android_accessibility_consent")
+                ) { Text("I Understand & Consent") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAccessibilityConsent = false }) { Text("Cancel") }
+            }
+        )
     }
 
     if (showDedicatedApiKeysScreen) {
@@ -386,7 +440,151 @@ fun SettingsScreen(
             }
         }
 
-        // 5. Accelerometer & Gyroscope Sensor Gestures + Ritavino Avatar Studio
+        // 5. User-consented Android screen control (AccessibilityService).
+        item {
+            SpatialGlassCard(
+                accentColor = if (uiState.settings.androidAccessibilityOptIn) glass.neonMint else glass.neonIndigo,
+                modifier = Modifier.fillMaxWidth().testTag("android_accessibility_card")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Android Screen Control", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                        Text(
+                            "Ritav can inspect visible screen labels and operate selected apps using Android's Accessibility service.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = uiState.settings.androidAccessibilityOptIn,
+                        onCheckedChange = { enabled ->
+                            if (enabled) showAccessibilityConsent = true
+                            else viewModel.setAndroidAccessibilityOptIn(false)
+                        },
+                        modifier = Modifier.testTag("android_accessibility_opt_in_switch")
+                    )
+                }
+
+                Text(
+                    text = when {
+                        !uiState.settings.androidAccessibilityOptIn -> "App consent: OFF • No screen content is available to Ritav."
+                        accessibilityEnabledBySystem && accessibilityRuntime.serviceConnected -> "App consent: ON • Android service connected."
+                        accessibilityEnabledBySystem -> "App consent: ON • Android setting is enabled; waiting for service connection."
+                        else -> "App consent: ON • Finish enabling Ritav in Android Accessibility Settings."
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (accessibilityEnabledBySystem && accessibilityRuntime.serviceConnected) glass.neonMint else glass.neonAmber
+                )
+                Text(
+                    if (accessibilityRuntime.accessibilityButtonAvailable) {
+                        "Android Accessibility button: available. Queue a command in Ritav, open an allowed app, then press the navigation-bar Accessibility button."
+                    } else {
+                        "Android Accessibility button: unavailable right now. The device must support a software Accessibility button in its navigation area; enable that shortcut in Android Settings."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (accessibilityRuntime.accessibilityButtonAvailable) MaterialTheme.colorScheme.onSurfaceVariant else glass.neonAmber
+                )
+                Text(
+                    "Queue a command in Ritav chat (inspect current screen, tap Save, type text into a named field, or scroll). Then switch to an allowed app and press Android's Accessibility button. Press it again to approve a pending action. Screen observations are transient and LOCAL-ONLY; they are never sent to BYOK/remote AI.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                OutlinedButton(
+                    onClick = {
+                        context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("open_android_accessibility_settings")
+                ) {
+                    Text(if (accessibilityEnabledBySystem) "Manage Android Accessibility Permission" else "Open Android Accessibility Settings")
+                }
+
+                Text(
+                    "Allowed apps (" + uiState.settings.androidAccessibilityAllowedPackages.size + " selected)",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                if (uiState.discoveredApps.isEmpty()) {
+                    Text(
+                        "No eligible user apps discovered yet. System Settings, permission controllers, and package installer apps are excluded.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 240.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        uiState.discoveredApps
+                            .filter { AndroidAccessibilityPolicy.isValidAllowedPackage(it.packageName) }
+                            .take(60)
+                            .forEach { app ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = app.packageName in uiState.settings.androidAccessibilityAllowedPackages,
+                                    onCheckedChange = { checked ->
+                                        val current = uiState.settings.androidAccessibilityAllowedPackages
+                                        viewModel.setAndroidAccessibilityAllowedPackages(
+                                            if (checked) current + app.packageName else current - app.packageName
+                                        )
+                                    },
+                                    enabled = uiState.settings.androidAccessibilityOptIn,
+                                    modifier = Modifier.testTag("android_access_package_" + app.packageName)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(app.appName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                                    Text(app.packageName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Allow low-risk actions without asking", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "When enabled, Ritav may tap, type into ordinary fields, or scroll in selected apps. Sensitive fields stay blocked; high-impact actions always ask again.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = uiState.settings.androidAccessibilityAutoApproveSafeActions,
+                        onCheckedChange = { viewModel.setAndroidAccessibilityAutoApproveSafeActions(it) },
+                        enabled = uiState.settings.androidAccessibilityOptIn &&
+                            uiState.settings.androidAccessibilityAllowedPackages.isNotEmpty(),
+                        modifier = Modifier.testTag("android_accessibility_safe_actions_switch")
+                    )
+                }
+                OutlinedButton(
+                    onClick = {
+                        // DataStore opt-out atomically clears safe-auto mode and the package allow-list.
+                        viewModel.setAndroidAccessibilityOptIn(false)
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("revoke_android_accessibility_scope")
+                ) {
+                    Text("Revoke Ritav App Consent & Clear Allowed Apps")
+                }
+            }
+        }
+
+        // 6. Accelerometer & Gyroscope Sensor Gestures + Ritavino Avatar Studio
         item {
             SpatialGlassCard(
                 accentColor = glass.neonCyan,

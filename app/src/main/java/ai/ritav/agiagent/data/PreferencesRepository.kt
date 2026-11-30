@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import ai.ritav.agiagent.domain.GovernorMode
 import kotlinx.coroutines.flow.Flow
@@ -34,7 +35,10 @@ data class UserSettingsState(
     val sensorGesturesEnabled: Boolean = true,
     val sensorSensitivity: Float = 1.0f,
     val shakeToAutoLayout: Boolean = false,
-    val favoriteAccessory: String = "NONE"
+    val favoriteAccessory: String = "NONE",
+    val androidAccessibilityOptIn: Boolean = false,
+    val androidAccessibilityAllowedPackages: Set<String> = emptySet(),
+    val androidAccessibilityAutoApproveSafeActions: Boolean = false
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -50,6 +54,9 @@ class PreferencesRepository(private val context: Context) {
         val SENSOR_SENSITIVITY = floatPreferencesKey("sensor_sensitivity")
         val SHAKE_TO_AUTO_LAYOUT = booleanPreferencesKey("shake_to_auto_layout")
         val FAVORITE_ACCESSORY = stringPreferencesKey("favorite_accessory")
+        val ANDROID_ACCESSIBILITY_OPT_IN = booleanPreferencesKey("android_accessibility_opt_in")
+        val ANDROID_ACCESSIBILITY_ALLOWED_PACKAGES = stringSetPreferencesKey("android_accessibility_allowed_packages")
+        val ANDROID_ACCESSIBILITY_AUTO_APPROVE_SAFE = booleanPreferencesKey("android_accessibility_auto_approve_safe")
     }
 
     val settingsFlow: Flow<UserSettingsState> = context.ritavPrefsDataStore.data.map { prefs ->
@@ -72,7 +79,12 @@ class PreferencesRepository(private val context: Context) {
             sensorGesturesEnabled = prefs[Keys.SENSOR_GESTURES_ENABLED] ?: true,
             sensorSensitivity = (prefs[Keys.SENSOR_SENSITIVITY] ?: 1.0f).coerceIn(0.4f, 1.8f),
             shakeToAutoLayout = prefs[Keys.SHAKE_TO_AUTO_LAYOUT] ?: false,
-            favoriteAccessory = prefs[Keys.FAVORITE_ACCESSORY] ?: "NONE"
+            favoriteAccessory = prefs[Keys.FAVORITE_ACCESSORY] ?: "NONE",
+            androidAccessibilityOptIn = prefs[Keys.ANDROID_ACCESSIBILITY_OPT_IN] ?: false,
+            androidAccessibilityAllowedPackages = (prefs[Keys.ANDROID_ACCESSIBILITY_ALLOWED_PACKAGES] ?: emptySet())
+                .filter { ai.ritav.agiagent.accessibility.AndroidAccessibilityPolicy.isValidAllowedPackage(it) }
+                .toSet(),
+            androidAccessibilityAutoApproveSafeActions = prefs[Keys.ANDROID_ACCESSIBILITY_AUTO_APPROVE_SAFE] ?: false
         )
     }
 
@@ -122,5 +134,29 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setFavoriteAccessory(accessoryName: String) {
         context.ritavPrefsDataStore.edit { it[Keys.FAVORITE_ACCESSORY] = accessoryName }
+    }
+
+    suspend fun setAndroidAccessibilityOptIn(enabled: Boolean) {
+        context.ritavPrefsDataStore.edit {
+            it[Keys.ANDROID_ACCESSIBILITY_OPT_IN] = enabled
+            if (!enabled) {
+                it[Keys.ANDROID_ACCESSIBILITY_AUTO_APPROVE_SAFE] = false
+                it[Keys.ANDROID_ACCESSIBILITY_ALLOWED_PACKAGES] = emptySet()
+            }
+        }
+    }
+
+    suspend fun setAndroidAccessibilityAllowedPackages(packages: Set<String>) {
+        val safePackages = packages
+            .filter { ai.ritav.agiagent.accessibility.AndroidAccessibilityPolicy.isValidAllowedPackage(it) }
+            .take(60)
+            .toSet()
+        context.ritavPrefsDataStore.edit { it[Keys.ANDROID_ACCESSIBILITY_ALLOWED_PACKAGES] = safePackages }
+    }
+
+    suspend fun setAndroidAccessibilityAutoApproveSafeActions(enabled: Boolean) {
+        context.ritavPrefsDataStore.edit {
+            it[Keys.ANDROID_ACCESSIBILITY_AUTO_APPROVE_SAFE] = enabled
+        }
     }
 }

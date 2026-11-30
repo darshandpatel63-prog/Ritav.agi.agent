@@ -68,27 +68,36 @@ Implemented in code; CI and disposable host-browser verification are pending:
 - Installer guidance documents a separate Chrome profile and explicit origin/capability variables. Never attach an everyday browser profile or sign into sensitive accounts.
 - Chrome 136+ requires a non-default `--user-data-dir` for remote debugging. References: [Chrome remote debugging changes](https://developer.chrome.com/blog/remote-debugging-port) and [DevTools remote debugging](https://developer.chrome.com/docs/devtools/remote-debugging/local-server/).
 
-### 5.5 Android Accessibility API policy boundary
+### 5.5 User-consented Android Accessibility adapter
 
-Not implemented by design:
-- Ritav is a general-purpose agent application, not a disability-support accessibility tool. Google Play's current Accessibility API policy prohibits general apps from using the API for autonomous agent actions that initiate, plan, and execute actions or decisions.
-- Do not set `isAccessibilityTool=true`. Do not add a generic screen-reading/tapping/typing AccessibilityService for AI-generated actions.
-- Android remains on OS-scoped launcher discovery, explicit launch/share intents, and user-visible actions. A narrowly scoped deterministic, human-authored macro workflow would require separate product and policy review before implementation.
-- Reference: [Google Play AccessibilityService policy](https://support.google.com/googleplay/android-developer/answer/10964491).
+Implemented in code; Android CI and physical-device checks are pending:
+- A dedicated `RitavAccessibilityService` is declared with `BIND_ACCESSIBILITY_SERVICE`, an explicit service intent filter, and a bounded XML event configuration. It does not set `isAccessibilityTool=true`.
+- Enabling the feature requires two separate affirmative steps: the user accepts Ritav's in-app disclosure, then manually enables the service in Android Accessibility Settings. Ritav cannot enable it on the user's behalf.
+- The owner must select one or more installed launcher apps. The service's runtime `packageNames` filter contains only those selected apps plus Ritav itself (so the app can receive queued commands). With no selected apps or app-level consent disabled, the service is scoped to Ritav itself and refuses external-app actions. Android Settings, Permission Controller, System UI, Setup Wizard, Device Policy, and package-installer packages are blocked.
+- Window events are used only to keep the current allowed package/status. Screen content is read only when the user explicitly asks to inspect the current screen; no screenshots, gestures, audio, clipboard, notifications, or background screen recording are used.
+- Supported explicit chat commands: `inspect current screen`, `tap <visible label>`, `type "text" into "field"`, `scroll up/down`, and `confirm screen action` (with basic Gujarati/Roman-Gujarati inspect, tap, and scroll phrases). Commands are queued in Ritav; the user switches to an allowed foreground app and presses Android's Accessibility button/shortcut to execute them. This prevents an action requested in Ritav from mistakenly operating Ritav's own chat screen.
+- Actions use visible AccessibilityNodeInfo elements and native node actions only; there are no blind coordinates or arbitrary JavaScript. Labels must match exactly (or a full resource-ID suffix); substring/ambiguous matches are rejected. Pending approvals expire after 90 seconds and are tied to the foreground package plus target view ID/class; a changed app or target aborts execution. The service re-checks that the same allow-listed app remains foreground immediately before dispatch.
+- Safe-action auto mode is a separate opt-in and defaults off. When it is off, the first shortcut press requests approval and a second press executes; users may instead queue `confirm screen action` in Ritav, return to the same target app, and press the shortcut. High-impact controls (send/submit/delete/pay/purchase/transfer/grant/install/etc.) always require a second confirmation within 90 seconds, even when safe-action auto mode is enabled.
+- Password, OTP, PIN, payment/bank-account, token/secret, hidden, file, attachment, and upload controls are not read, typed into, or clicked. Editable field contents are not included in screen summaries. Android Settings, permission controllers, system UI, setup wizard, and package installer packages are excluded from the selectable package scope.
+- After the user presses the Accessibility shortcut on an allowed foreground app, screen summaries remain in process memory and are attached once to the next agent prompt. They are not written as raw screen text into Room/chat/audit logs. The ViewModel permits both queueing and consuming screen context only in a `LOCAL-ONLY` project so screen contents and typed commands are not sent to BYOK or remote AI providers. If the app process dies or consent/project scope changes, the transient observation is discarded.
+- App-level Revoke atomically disables safe-action mode, clears the package allow-list and limits Ritav's service filter to Ritav itself; the user can also turn the service off in Android Settings at any time.
+- This build is suitable for private/sideload testing only until distribution-policy review. Google Play's AccessibilityService policy says non-disability apps must not use the API for agents that autonomously initiate, plan, and execute actions; user consent is necessary for access but does not override that separate Play distribution rule. References: [Android AccessibilityService guide](https://developer.android.com/guide/topics/ui/accessibility/views/service), [Google Play AccessibilityService policy](https://support.google.com/googleplay/android-developer/answer/10964491).
 
 ## Remaining work (not yet implemented/verified)
 
-1. Run CI against the desktop CDP adapter and Kotlin dispatch changes; resolve all compile/test failures.
-2. Add host integration tests with a disposable Chrome/Chromium profile and test page, covering click/fill/submit, wrong tab, cross-origin links/forms, sensitive fields, invalid DevTools WebSocket endpoint, missing host grants, and missing origin allow-list.
-3. Validate the desktop host adapter on Windows, macOS, and Linux using disposable browser profiles; no real-user profile is allowed.
-4. Improve phone-side HTML DOM semantics and test dynamic/unsupported pages honestly; the Android fetch/parse path remains a lightweight extractor, not a full browser engine or JavaScript runtime.
-5. Add Android app discovery/launch tests, capability revocation, permission expiry, UI-shift abort/re-observation, and connector recovery.
+1. Pass CI for the combined Rust/Android Accessibility change set and fix any compile or test failures.
+2. Add Android instrumentation/device tests for service enable/disable, exact package scoping, opt-in revoke, foreground-app change abort, unique element matching, safe auto-action gating, high-impact second confirmation, and sensitive-field rejection.
+3. Add disposable Chrome/Chromium host integration tests for click/fill/submit, wrong tab, cross-origin links/forms, sensitive fields, invalid DevTools WebSocket endpoint, missing host grants, and missing origin allow-list.
+4. Validate the desktop host adapter on Windows, macOS, and Linux using disposable browser profiles; no real-user profile is allowed.
+5. Improve phone-side HTML DOM semantics and test dynamic/unsupported pages honestly; the Android fetch/parse path remains a lightweight extractor, not a full browser engine or JavaScript runtime.
+6. Add Android app discovery/launch tests, capability revocation, permission expiry, UI-shift abort/re-observation, and connector recovery.
 
 ## Current platform truth
 
-- Android: launcher discovery and explicit launch/share intents exist. No generic Android `AccessibilityService` is declared; AI-driven screen tapping/typing/scrolling is intentionally not implemented because of current Play policy restrictions.
+- Android: user-consented AccessibilityService code now queues explicit inspect/tap/type/scroll commands from Ritav chat, then runs them only after the user presses Android's Accessibility button in an allowed foreground app. Observations return as one-use in-memory context to the next LOCAL-ONLY agent prompt. The OS service is enabled manually by the user; app-level consent, package allow-list, service enabled state, shortcut availability, sensitive-node blocks, exact target matching, foreground re-check, and two-step high-impact approval are independent gates. Android CI and physical-device tests are pending.
+- Android distribution: private/sideload testing is the intended path for this general-purpose agent implementation. Google Play policy remains a separate restriction for autonomous AI agents; user consent does not make an otherwise prohibited Play use eligible.
 - Browser on Android: static public HTTPS page inspection exists with origin-scoped grants, bounded redirects, validated DNS answers, and an HTML size cap. JavaScript-rendered single-page applications are not fully supported by the phone-side lightweight HTML parser.
-- Desktop: the Rust Personal Host has a dedicated Chrome/Chromium CDP adapter for approved click/fill/submit actions in a local dedicated profile, behind separate host and controller grants plus exact HTTPS origin allow-lists. Its CI and disposable-host tests are pending; do not treat it as verified until they pass.
+- Desktop: the Rust Personal Host has a dedicated Chrome/Chromium CDP adapter for approved click/fill/submit actions in a local dedicated profile, behind separate host and controller grants plus exact HTTPS origin allow-lists. CI and disposable-host tests are pending; do not treat it as verified until they pass.
 - The 8-step card is a policy-flow simulation, not a live verifier. Physical-device and live external-app tests remain part of the user's final combined device-testing pass.
 
 ## Verification policy

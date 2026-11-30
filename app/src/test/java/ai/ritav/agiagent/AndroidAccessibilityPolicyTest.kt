@@ -1,0 +1,108 @@
+package ai.ritav.agiagent
+
+import ai.ritav.agiagent.accessibility.AndroidAccessibilityCommand
+import ai.ritav.agiagent.accessibility.AndroidAccessibilityPolicy
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AndroidAccessibilityPolicyTest {
+
+    @Test
+    fun parsesOnlyExplicitScreenCommands() {
+        assertEquals(
+            AndroidAccessibilityCommand.Inspect,
+            AndroidAccessibilityPolicy.parseCommand("inspect current screen")
+        )
+        assertEquals(
+            AndroidAccessibilityCommand.Inspect,
+            AndroidAccessibilityPolicy.parseCommand("screen par shu chhe")
+        )
+        assertEquals(
+            AndroidAccessibilityCommand.Click("Save"),
+            AndroidAccessibilityPolicy.parseCommand("દબાવો Save")
+        )
+        assertEquals(
+            AndroidAccessibilityCommand.Scroll(forward = false),
+            AndroidAccessibilityPolicy.parseCommand("ઉપર સ્ક્રોલ કરો")
+        )
+        assertEquals(
+            AndroidAccessibilityCommand.Click("Save"),
+            AndroidAccessibilityPolicy.parseCommand("tap Save")
+        )
+        assertEquals(
+            AndroidAccessibilityCommand.TypeText("hello", "Search"),
+            AndroidAccessibilityPolicy.parseCommand("type \"hello\" into \"Search\"")
+        )
+        assertEquals(
+            AndroidAccessibilityCommand.Scroll(forward = true),
+            AndroidAccessibilityPolicy.parseCommand("scroll down")
+        )
+        assertEquals(
+            AndroidAccessibilityCommand.Scroll(forward = false),
+            AndroidAccessibilityPolicy.parseCommand("scroll up")
+        )
+        assertEquals(
+            AndroidAccessibilityCommand.ConfirmPending,
+            AndroidAccessibilityPolicy.parseCommand("confirm screen action")
+        )
+    }
+
+    @Test
+    fun ignoresAmbiguousOrOversizedNaturalLanguage() {
+        assertNull(AndroidAccessibilityPolicy.parseCommand("open WhatsApp and do something"))
+        assertNull(AndroidAccessibilityPolicy.parseCommand("click"))
+        assertNull(AndroidAccessibilityPolicy.parseCommand("type my password"))
+        assertNull(AndroidAccessibilityPolicy.parseCommand("x".repeat(2_501)))
+    }
+
+    @Test
+    fun requiresASecondConfirmationForHighImpactControls() {
+        assertTrue(AndroidAccessibilityPolicy.requiresExplicitConfirmation("Send", "submit_button"))
+        assertTrue(AndroidAccessibilityPolicy.requiresExplicitConfirmation("Delete account", ""))
+        assertTrue(AndroidAccessibilityPolicy.requiresExplicitConfirmation("Pay now", ""))
+        assertTrue(AndroidAccessibilityPolicy.requiresExplicitConfirmation("મોકલ", ""))
+        assertFalse(AndroidAccessibilityPolicy.requiresExplicitConfirmation("Open menu", ""))
+        assertFalse(AndroidAccessibilityPolicy.requiresExplicitConfirmation("Search", "search_field"))
+    }
+
+    @Test
+    fun sensitiveInputsAreNeverEligibleForTypingOrReading() {
+        assertTrue(AndroidAccessibilityPolicy.isSensitiveNode(true, true, ""))
+        assertTrue(AndroidAccessibilityPolicy.isSensitiveNode(false, true, "login.password_input"))
+        assertTrue(AndroidAccessibilityPolicy.isSensitiveNode(false, true, "otp_code"))
+        assertTrue(AndroidAccessibilityPolicy.isSensitiveNode(false, true, "credit_card_number"))
+        assertTrue(AndroidAccessibilityPolicy.isSensitiveNode(false, true, "bank_account_number"))
+        assertTrue(AndroidAccessibilityPolicy.isSensitiveNode(false, true, "attachment_picker"))
+        assertTrue(AndroidAccessibilityPolicy.isSensitiveNode(false, true, "pin_code_field"))
+        assertFalse(AndroidAccessibilityPolicy.isSensitiveNode(false, false, "shipping_address"))
+        assertFalse(AndroidAccessibilityPolicy.isSensitiveNode(false, false, "profile_tab"))
+        assertTrue(AndroidAccessibilityPolicy.isSensitiveNode(false, false, "file_picker_button"))
+        assertTrue(AndroidAccessibilityPolicy.isSensitiveNode(false, false, "bank_transfer_account"))
+        assertFalse(AndroidAccessibilityPolicy.isSensitiveNode(false, true, "search_query"))
+        assertFalse(AndroidAccessibilityPolicy.isSensitiveNode(false, false, "message_text"))
+    }
+
+    @Test
+    fun safeActionsNeedBothAppConsentAndScopedPackagePermission() {
+        assertFalse(AndroidAccessibilityPolicy.mayAutoExecute(false, true, true, true, false))
+        assertFalse(AndroidAccessibilityPolicy.mayAutoExecute(true, false, true, true, false))
+        assertFalse(AndroidAccessibilityPolicy.mayAutoExecute(true, true, false, true, false))
+        assertFalse(AndroidAccessibilityPolicy.mayAutoExecute(true, true, true, false, false))
+        assertFalse(AndroidAccessibilityPolicy.mayAutoExecute(true, true, true, true, true))
+        assertTrue(AndroidAccessibilityPolicy.mayAutoExecute(true, true, true, true, false))
+    }
+
+    @Test
+    fun systemSettingsAndPermissionControllerAreNeverInUserAppScope() {
+        assertFalse(AndroidAccessibilityPolicy.isValidAllowedPackage("com.android.settings"))
+        assertFalse(AndroidAccessibilityPolicy.isValidAllowedPackage("com.android.permissioncontroller"))
+        assertFalse(AndroidAccessibilityPolicy.isValidAllowedPackage("com.google.android.packageinstaller"))
+        assertFalse(AndroidAccessibilityPolicy.isValidAllowedPackage("com.android.systemui"))
+        assertFalse(AndroidAccessibilityPolicy.isValidAllowedPackage("com.google.android.setupwizard"))
+        assertTrue(AndroidAccessibilityPolicy.isValidAllowedPackage("com.example.reader"))
+        assertFalse(AndroidAccessibilityPolicy.isValidAllowedPackage("not a package"))
+    }
+}
