@@ -6,6 +6,8 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.ComponentName
 import android.content.Context
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -228,7 +230,7 @@ class RitavAccessibilityService : AccessibilityService() {
             }
         }
         buttonCallback = callback
-        controller.registerAccessibilityButtonCallback(callback, null)
+        controller.registerAccessibilityButtonCallback(callback, Handler(Looper.getMainLooper()))
         publishStatus()
     }
 
