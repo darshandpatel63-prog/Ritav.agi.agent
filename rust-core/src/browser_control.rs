@@ -1,0 +1,528 @@
+//! Narrow, owner-approved Chrome DevTools Protocol actions for the desktop Personal Host.
+//!
+//! Security boundary:
+//! - CDP is reachable only through loopback on the host machine.
+//! - The owner must grant `browser-control` and configure exact HTTPS origins.
+//! - The user must open the exact URL in a dedicated, non-default Chrome/Chromium profile.
+//! - Only explicit click, fill, and submit actions are accepted, each requiring approval.
+//! - Password, OTP, payment, secret, hidden, and file inputs are never filled; cross-origin
+//!   links/forms are rejected. No cookies, storage, arbitrary JavaScript, or page source is read.
+
+use ritav_security_core::inspect_outbound_payload;
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::time::{Duration, Instant};
+use tungstenite::{client, Message, WebSocket};
+use url::{Host, Url};
+
+const MAX_DEVTOOLS_HTTP_BYTES: usize = 512 * 1024;
+const MAX_SELECTOR_CHARS: usize = 512;
+const MAX_INPUT_CHARS: usize = 2_048;
+const CDP_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BrowserActionRequest {
+    action: String,
+    url: String,
+    selector: String,
+    value: String,
+    origin: String,
+}
+
+pub fn parse_allowed_origins(raw: &str) -> Result<HashSet<String>, String> {
+    let mut origins = HashSet::new();
+    for item in raw.split(',').map(str::trim).filter(|item| !item.is_empty()) {
+        let parsed = Url::parse(item)
+            .map_err(|_| format!("Invalid URL in RITAV_BROWSER_ALLOWED_ORIGINS: {item}"))?;
+        if parsed.scheme() != "https"
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.path() != "/"
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
+            return Err(format!(
+                "Browser allow-list entries must be bare credential-free HTTPS origins: {item}"
+            ));
+        }
+        origins.insert(parsed.origin().ascii_serialization());
+    }
+    if origins.is_empty() {
+        return Err("RITAV_BROWSER_ALLOWED_ORIGINS is empty; browser control stays disabled.".to_string());
+    }
+    Ok(origins)
+}
+
+fn public_https_url(raw: &str) -> Result<Url, String> {
+    if raw.len() > 4_096 || raw.chars().any(char::is_control) {
+        return Err("Browser URL is too long or contains control characters.".to_string());
+    }
+    let parsed = Url::parse(raw).map_err(|_| "Browser target URL is invalid.".to_string())?;
+    if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Browser actions require a credential-free HTTPS URL.".to_string());
+    }
+    match parsed.host() {
+        Some(Host::Domain(domain)) => {
+            let domain = domain.to_ascii_lowercase();
+            if domain == "localhost"
+                || domain.ends_with(".localhost")
+                || domain.ends_with(".local")
+                || domain.ends_with(".internal")
+                || domain.ends_with(".test")
+                || domain.ends_with(".invalid")
+                || domain.ends_with(".example")
+            {
+                return Err("Local, reserved, and internal website hosts are blocked.".to_string());
+            }
+        }
+        _ => return Err("IP-literal and opaque browser target hosts are blocked.".to_string()),
+    }
+    Ok(parsed)
+}
+
+fn parse_browser_action_request(
+    raw: &str,
+    allowed_origins: &HashSet<String>,
+) -> Result<BrowserActionRequest, String> {
+    if raw.len() > 6_000 {
+        return Err("Browser action payload exceeds the host limit.".to_string());
+    }
+    let payload: Value = serde_json::from_str(raw)
+        .map_err(|_| "Browser action payload must be JSON.".to_string())?;
+    if payload.get("approved").and_then(Value::as_bool) != Some(true) {
+        return Err("Browser action requires an explicit owner-approved action record.".to_string());
+    }
+    let action = payload.get("action").and_then(Value::as_str).unwrap_or("").trim();
+    if !matches!(action, "CLICK_SELECTOR" | "FILL_INPUT" | "SUBMIT_FORM") {
+        return Err("Desktop browser host accepts only CLICK_SELECTOR, FILL_INPUT, and SUBMIT_FORM.".to_string());
+    }
+    let raw_url = payload.get("url").and_then(Value::as_str).unwrap_or("").trim();
+    let parsed_url = public_https_url(raw_url)?;
+    let origin = parsed_url.origin().ascii_serialization();
+    if !allowed_origins.contains(&origin) {
+        return Err("Desktop host owner has not allow-listed this exact website origin.".to_string());
+    }
+
+    let selector = payload.get("selector").and_then(Value::as_str).unwrap_or("").trim();
+    if selector.is_empty()
+        || selector.chars().count() > MAX_SELECTOR_CHARS
+        || selector.chars().any(char::is_control)
+    {
+        return Err("A CSS selector of 1–512 printable characters is required.".to_string());
+    }
+    let value = payload.get("value").and_then(Value::as_str).unwrap_or("");
+    if value.chars().count() > MAX_INPUT_CHARS || value.chars().any(char::is_control) {
+        return Err("Browser input value is too long or contains control characters.".to_string());
+    }
+    if action != "FILL_INPUT" && !value.is_empty() {
+        return Err("Only FILL_INPUT may include a value.".to_string());
+    }
+    if action == "FILL_INPUT" && value.is_empty() {
+        return Err("FILL_INPUT requires a non-empty user-approved value.".to_string());
+    }
+    let firewall = inspect_outbound_payload(value);
+    if !firewall.allowed {
+        return Err(format!("Browser input was blocked by the sensitive-data firewall ({}).", firewall.rule));
+    }
+
+    Ok(BrowserActionRequest {
+        action: action.to_string(),
+        url: parsed_url.to_string(),
+        selector: selector.to_string(),
+        value: value.to_string(),
+        origin,
+    })
+}
+
+fn normalized_url_without_fragment(raw: &str) -> Result<String, String> {
+    let mut parsed = Url::parse(raw).map_err(|_| "Browser tab URL is invalid.".to_string())?;
+    parsed.set_fragment(None);
+    Ok(parsed.to_string())
+}
+
+fn read_devtools_target_list(port: u16) -> Result<Vec<Value>, String> {
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2))
+        .map_err(|_| "No local Chrome/Chromium DevTools session is listening on the configured loopback port.".to_string())?;
+    stream.set_read_timeout(Some(CDP_TIMEOUT)).map_err(|e| e.to_string())?;
+    stream.set_write_timeout(Some(CDP_TIMEOUT)).map_err(|e| e.to_string())?;
+    write!(
+        stream,
+        "GET /json/list HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nAccept: application/json\r\n\r\n"
+    )
+    .map_err(|e| format!("Could not request local DevTools targets: {e}"))?;
+
+    let mut reader = BufReader::new(stream);
+    let mut status_line = String::new();
+    reader.read_line(&mut status_line).map_err(|e| e.to_string())?;
+    if !status_line.starts_with("HTTP/1.1 200 ") && !status_line.starts_with("HTTP/1.0 200 ") {
+        return Err("Local Chrome DevTools did not return HTTP 200 for /json/list.".to_string());
+    }
+
+    let mut content_length = None;
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).map_err(|e| e.to_string())?;
+        if line.is_empty() {
+            return Err("Local DevTools response ended before its headers completed.".to_string());
+        }
+        if line == "\r\n" || line == "\n" {
+            break;
+        }
+        let (name, value) = line.trim_end_matches(&['\r', '\n'][..])
+            .split_once(':')
+            .ok_or_else(|| "Malformed local DevTools response header.".to_string())?;
+        if name.eq_ignore_ascii_case("transfer-encoding") {
+            return Err("Chunked DevTools responses are not accepted.".to_string());
+        }
+        if name.eq_ignore_ascii_case("content-length") {
+            content_length = Some(
+                value.trim().parse::<usize>()
+                    .map_err(|_| "Invalid local DevTools Content-Length.".to_string())?
+            );
+        }
+    }
+
+    let length = content_length.ok_or_else(|| "Local DevTools response omitted Content-Length.".to_string())?;
+    if length == 0 || length > MAX_DEVTOOLS_HTTP_BYTES {
+        return Err("Local DevTools target response is empty or exceeds 512 KiB.".to_string());
+    }
+    let mut body = vec![0u8; length];
+    reader.read_exact(&mut body).map_err(|e| format!("Incomplete local DevTools target response: {e}"))?;
+    let parsed: Value = serde_json::from_slice(&body)
+        .map_err(|_| "Local DevTools target list is malformed JSON.".to_string())?;
+    parsed.as_array().cloned().ok_or_else(|| "Local DevTools target list is not an array.".to_string())
+}
+
+fn validated_websocket_url(raw: &str, port: u16) -> Result<Url, String> {
+    let parsed = Url::parse(raw).map_err(|_| "Chrome returned an invalid DevTools WebSocket URL.".to_string())?;
+    if parsed.scheme() != "ws"
+        || !matches!(parsed.host_str(), Some("127.0.0.1" | "localhost"))
+        || parsed.port_or_known_default() != Some(port)
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || !parsed.path().starts_with("/devtools/page/")
+    {
+        return Err("DevTools WebSocket URL must remain on the configured local page endpoint.".to_string());
+    }
+    Ok(parsed)
+}
+
+fn cdp_command(
+    socket: &mut WebSocket<TcpStream>,
+    id: u64,
+    method: &str,
+    params: Value,
+) -> Result<Value, String> {
+    let request = json!({"id": id, "method": method, "params": params});
+    socket.send(Message::Text(request.to_string().into()))
+        .map_err(|e| format!("Could not send a local browser command: {e}"))?;
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    for _ in 0..128 {
+        if Instant::now() >= deadline {
+            return Err("Local browser did not answer within the 10-second action deadline.".to_string());
+        }
+        let message = socket.read().map_err(|e| format!("Local browser command timed out or disconnected: {e}"))?;
+        let text = match message {
+            Message::Text(text) => text.to_string(),
+            Message::Binary(bytes) => String::from_utf8(bytes.to_vec())
+                .map_err(|_| "Local browser returned a non-text protocol message.".to_string())?,
+            Message::Ping(payload) => {
+                socket.send(Message::Pong(payload)).map_err(|e| e.to_string())?;
+                continue;
+            }
+            Message::Pong(_) => continue,
+            Message::Close(_) => return Err("Local browser closed the DevTools connection.".to_string()),
+            Message::Frame(_) => continue,
+        };
+        let response: Value = serde_json::from_str(&text)
+            .map_err(|_| "Local browser returned malformed DevTools JSON.".to_string())?;
+        if response.get("id").and_then(Value::as_u64) != Some(id) {
+            continue;
+        }
+        if let Some(error) = response.get("error") {
+            return Err(format!("Local browser rejected the command: {}", error.get("message").and_then(Value::as_str).unwrap_or("unknown CDP error")));
+        }
+        return Ok(response);
+    }
+    Err("Local browser did not answer the DevTools command.".to_string())
+}
+
+fn create_isolated_page_context(socket: &mut WebSocket<TcpStream>) -> Result<i64, String> {
+    cdp_command(socket, 10, "Page.enable", json!({}))?;
+    let frame_tree = cdp_command(socket, 11, "Page.getFrameTree", json!({}))?;
+    let frame_id = frame_tree.pointer("/result/frameTree/frame/id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Local browser did not expose the main frame ID.".to_string())?;
+    let isolated = cdp_command(
+        socket,
+        12,
+        "Page.createIsolatedWorld",
+        json!({
+            "frameId": frame_id,
+            "worldName": "RitavPolicyIsolatedWorld",
+            "grantUniveralAccess": false
+        }),
+    )?;
+    isolated.pointer("/result/executionContextId")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| "Local browser could not create the isolated policy execution world.".to_string())
+}
+
+fn evaluate_page(
+    socket: &mut WebSocket<TcpStream>,
+    id: u64,
+    context_id: i64,
+    expression: &str,
+) -> Result<Value, String> {
+    let response = cdp_command(
+        socket,
+        id,
+        "Runtime.evaluate",
+        json!({
+            "expression": expression,
+            "contextId": context_id,
+            "returnByValue": true,
+            "awaitPromise": false,
+            "userGesture": true
+        }),
+    )?;
+    let evaluation = response.pointer("/result")
+        .ok_or_else(|| "Local browser omitted the evaluation result.".to_string())?;
+    if evaluation.get("exceptionDetails").is_some() {
+        return Err("The browser page rejected the requested action.".to_string());
+    }
+    evaluation.pointer("/result/value").cloned()
+        .ok_or_else(|| "The browser page returned no action result.".to_string())
+}
+
+fn action_expression(request: &BrowserActionRequest) -> Result<String, String> {
+    let selector = serde_json::to_string(&request.selector).map_err(|e| e.to_string())?;
+    let value = serde_json::to_string(&request.value).map_err(|e| e.to_string())?;
+    let action = serde_json::to_string(&request.action).map_err(|e| e.to_string())?;
+    Ok(format!(
+        r#"(() => {{
+            const e = document.querySelector({selector});
+            const value = {value};
+            const action = {action};
+            if (!e) throw new Error("Selector did not match an element.");
+            const style = window.getComputedStyle(e);
+            if (!e.getClientRects().length || style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {{
+                throw new Error("The selected element is not visible.");
+            }}
+            if (e.disabled || e.getAttribute("aria-disabled") === "true") {{
+                throw new Error("The selected element is disabled.");
+            }}
+            const sensitive = (node) => {{
+                const type = (node.type || "").toLowerCase();
+                const hints = [node.name, node.id, node.autocomplete, node.getAttribute("aria-label"), node.getAttribute("placeholder")].join(" ");
+                return type === "password" || type === "hidden" || type === "file" ||
+                    /password|passcode|one-time-code|otp|credit|card|cvv|cvc|secret|token|api.?key|ssn|social.?security/i.test(hints);
+            }};
+            if (action === "CLICK_SELECTOR") {{
+                const control = e.closest("a,button,[role='button'],input[type='button']") || e;
+                if (!control.matches("a,button,[role='button'],input[type='button']")) {{
+                    throw new Error("Click is limited to links and button controls.");
+                }}
+                if (sensitive(control)) throw new Error("Sensitive controls cannot be activated by this adapter.");
+                if (control instanceof HTMLButtonElement && control.type !== "button") {{
+                    throw new Error("Form submit buttons require the separate Submit Form action.");
+                }}
+                if (control instanceof HTMLAnchorElement) {{
+                    const destination = new URL(control.href, location.href);
+                    if (destination.origin !== location.origin) throw new Error("Cross-origin links are blocked.");
+                }}
+                control.click();
+            }} else if (action === "FILL_INPUT") {{
+                if (sensitive(e)) throw new Error("Password, OTP, payment, secret, hidden, and file inputs are blocked.");
+                if (e instanceof HTMLInputElement) {{
+                    if (!["text","search","email","tel","url","number"].includes((e.type || "text").toLowerCase())) {{
+                        throw new Error("Only ordinary text-like inputs can be filled.");
+                    }}
+                    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(e, value);
+                }} else if (e instanceof HTMLTextAreaElement) {{
+                    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(e, value);
+                }} else {{
+                    throw new Error("Fill is limited to text-like input and textarea elements.");
+                }}
+                e.dispatchEvent(new Event("input", {{bubbles:true, composed:true}}));
+                e.dispatchEvent(new Event("change", {{bubbles:true}}));
+            }} else if (action === "SUBMIT_FORM") {{
+                const form = e instanceof HTMLFormElement ? e : e.form || e.closest("form");
+                if (!form) throw new Error("The selected element is not inside a form.");
+                if (e !== form && !e.matches("button[type='submit'],input[type='submit']")) {{
+                    throw new Error("Select the form or its submit button.");
+                }}
+                if (Array.from(form.elements).some(sensitive)) {{
+                    throw new Error("Forms containing password, OTP, payment, secret, or file controls are blocked.");
+                }}
+                const destination = new URL(form.action || location.href, location.href);
+                if (destination.origin !== location.origin) throw new Error("Cross-origin form submission is blocked.");
+                if (e === form) form.requestSubmit(); else form.requestSubmit(e);
+            }} else {{
+                throw new Error("Unsupported browser action.");
+            }}
+            return "Action dispatched; the website response is not verified.";
+        }})()"#,
+        selector = selector,
+        value = value,
+        action = action
+    ))
+}
+
+pub fn execute_browser_action(
+    raw: &str,
+    allowed_origins: &HashSet<String>,
+    port: u16,
+) -> Result<String, String> {
+    if !(1_024..=65_535).contains(&port) {
+        return Err("Chrome DevTools port must be between 1024 and 65535.".to_string());
+    }
+    let request = parse_browser_action_request(raw, allowed_origins)?;
+    let desired_url = normalized_url_without_fragment(&request.url)?;
+    let pages = read_devtools_target_list(port)?;
+    let target = pages.iter().find(|page| {
+        page.get("type").and_then(Value::as_str) == Some("page")
+            && page.get("url").and_then(Value::as_str)
+                .and_then(|url| normalized_url_without_fragment(url).ok())
+                .as_deref() == Some(desired_url.as_str())
+    }).ok_or_else(|| "Open the exact allow-listed HTTPS page in the dedicated Chrome/Chromium profile, then retry.".to_string())?;
+
+    let websocket_raw = target.get("webSocketDebuggerUrl").and_then(Value::as_str)
+        .ok_or_else(|| "The selected browser tab did not provide a DevTools page endpoint.".to_string())?;
+    let websocket_url = validated_websocket_url(websocket_raw, port)?;
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    let stream = TcpStream::connect_timeout(&address, Duration::from_secs(2))
+        .map_err(|_| "Could not connect to the local Chrome/Chromium DevTools socket.".to_string())?;
+    stream.set_read_timeout(Some(CDP_TIMEOUT)).map_err(|e| e.to_string())?;
+    stream.set_write_timeout(Some(CDP_TIMEOUT)).map_err(|e| e.to_string())?;
+    let (mut socket, _) = client(websocket_url.as_str(), stream)
+        .map_err(|e| format!("Could not establish the local DevTools session: {e}"))?;
+
+    // Isolated-world built-ins prevent a hostile page from replacing the DOM/URL helpers
+    // used by the policy adapter in the page's ordinary JavaScript world.
+    let context_id = create_isolated_page_context(&mut socket)?;
+    let page_state = evaluate_page(
+        &mut socket,
+        1,
+        context_id,
+        "({href: location.href, origin: location.origin, ready: document.readyState})",
+    )?;
+    let actual_url = page_state.get("href").and_then(Value::as_str)
+        .ok_or_else(|| "The browser page did not expose its current URL.".to_string())?;
+    let actual_origin = page_state.get("origin").and_then(Value::as_str).unwrap_or("");
+    if actual_origin != request.origin || normalized_url_without_fragment(actual_url)? != desired_url {
+        return Err("The active browser tab changed after discovery; no action was performed.".to_string());
+    }
+    if page_state.get("ready").and_then(Value::as_str) == Some("loading") {
+        return Err("The selected browser page is still loading; retry after it finishes.".to_string());
+    }
+
+    let expression = action_expression(&request)?;
+    let output = evaluate_page(&mut socket, 2, context_id, &expression)?;
+    let _ = socket.close(None);
+    let browser_message = output.as_str().unwrap_or("Action dispatched; the website response is not verified.");
+    Ok(format!("{} — {}", request.action, browser_message))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn allowed() -> HashSet<String> {
+        parse_allowed_origins("https://example.com,https://portal.example.org").unwrap()
+    }
+
+    fn payload(action: &str, url: &str, selector: &str, value: &str, approved: bool) -> String {
+        json!({
+            "action": action,
+            "url": url,
+            "selector": selector,
+            "value": value,
+            "approved": approved
+        }).to_string()
+    }
+
+    #[test]
+    fn browser_allowlist_accepts_only_exact_bare_https_origins() {
+        let origins = allowed();
+        assert!(origins.contains("https://example.com"));
+        assert!(origins.contains("https://portal.example.org"));
+        assert!(parse_allowed_origins("http://example.com").is_err());
+        assert!(parse_allowed_origins("https://user:pass@example.com").is_err());
+        assert!(parse_allowed_origins("https://example.com/path").is_err());
+        assert!(parse_allowed_origins("").is_err());
+    }
+
+    #[test]
+    fn browser_action_requires_owner_approval_and_an_exact_allowlisted_origin() {
+        let origins = allowed();
+        assert!(parse_browser_action_request(
+            &payload("CLICK_SELECTOR", "https://example.com/account", "#continue", "", false),
+            &origins
+        ).is_err());
+        assert!(parse_browser_action_request(
+            &payload("CLICK_SELECTOR", "https://attacker.example/account", "#continue", "", true),
+            &origins
+        ).is_err());
+        assert!(parse_browser_action_request(
+            &payload("CLICK_SELECTOR", "http://example.com/account", "#continue", "", true),
+            &origins
+        ).is_err());
+        assert!(parse_browser_action_request(
+            &payload("CLICK_SELECTOR", "https://user:pass@example.com/account", "#continue", "", true),
+            &origins
+        ).is_err());
+    }
+
+    #[test]
+    fn browser_action_restricts_payload_size_selectors_and_input_kinds() {
+        let origins = allowed();
+        assert!(parse_browser_action_request(
+            &payload("FILL_INPUT", "https://example.com/form", "#name", "Hello", true),
+            &origins
+        ).is_ok());
+        assert!(parse_browser_action_request(
+            &payload("FILL_INPUT", "https://example.com/form", "#name", "", true),
+            &origins
+        ).is_err());
+        assert!(parse_browser_action_request(
+            &payload("SUBMIT_FORM", "https://example.com/form", "form", "unexpected", true),
+            &origins
+        ).is_err());
+        assert!(parse_browser_action_request(
+            &payload("RUN_SCRIPT", "https://example.com/", "body", "", true),
+            &origins
+        ).is_err());
+        let too_long = "x".repeat(MAX_SELECTOR_CHARS + 1);
+        assert!(parse_browser_action_request(
+            &payload("CLICK_SELECTOR", "https://example.com/", &too_long, "", true),
+            &origins
+        ).is_err());
+    }
+
+    #[test]
+    fn browser_action_expression_is_escaped_and_contains_sensitive_field_guards() {
+        let request = parse_browser_action_request(
+            &payload("FILL_INPUT", "https://example.com/form", r#"input[name="display"]"#, "O'Reilly", true),
+            &allowed()
+        ).unwrap();
+        let expression = action_expression(&request).unwrap();
+        assert!(expression.contains("O\\'Reilly") || expression.contains("O\\u0027Reilly") || expression.contains("O'Reilly"));
+        assert!(expression.contains("one-time-code"));
+        assert!(expression.contains("Cross-origin form submission is blocked."));
+    }
+
+    #[test]
+    fn websocket_endpoint_must_remain_on_the_local_configured_page_port() {
+        assert!(validated_websocket_url("ws://127.0.0.1:9222/devtools/page/abc", 9222).is_ok());
+        assert!(validated_websocket_url("ws://evil.example:9222/devtools/page/abc", 9222).is_err());
+        assert!(validated_websocket_url("ws://127.0.0.1:9333/devtools/page/abc", 9222).is_err());
+        assert!(validated_websocket_url("ws://127.0.0.1:9222/devtools/browser/abc", 9222).is_err());
+    }
+}

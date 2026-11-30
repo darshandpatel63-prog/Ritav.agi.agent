@@ -23,6 +23,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+mod browser_control;
+
 type HmacSha256 = Hmac<Sha256>;
 
 const DEFAULT_PORT: u16 = 7742;
@@ -32,7 +34,7 @@ const MAX_ACTIVE_CONNECTIONS: usize = 32;
 const SIGNATURE_WINDOW_MS: u64 = 120_000;
 const MAX_NONCE_CACHE: usize = 8_192;
 const MAX_AUDIT_LOG_BYTES: u64 = 2 * 1024 * 1024;
-const SUPPORTED_HOST_CAPABILITIES: [&str; 4] = ["system-info", "open-app", "open-url", "run-command"];
+const SUPPORTED_HOST_CAPABILITIES: [&str; 5] = ["system-info", "open-app", "open-url", "run-command", "browser-control"];
 
 struct HttpRequest {
     method: String,
@@ -124,10 +126,15 @@ fn configured_host_capabilities() -> Vec<&'static str> {
     let raw = env::var("RITAV_ALLOWED_CAPABILITIES")
         .unwrap_or_else(|_| "system-info".to_string());
     let allowed = parse_host_capabilities(&raw);
+    let browser_ready = env::var("RITAV_BROWSER_ALLOWED_ORIGINS")
+        .ok()
+        .and_then(|value| browser_control::parse_allowed_origins(&value).ok())
+        .is_some();
     SUPPORTED_HOST_CAPABILITIES
         .iter()
         .copied()
         .filter(|capability| allowed.contains(capability))
+        .filter(|capability| *capability != "browser-control" || browser_ready)
         .collect()
 }
 
@@ -137,6 +144,7 @@ fn required_host_capability(path: &str) -> Option<&'static str> {
         "/api/control/open-app" => Some("open-app"),
         "/api/control/open-url" => Some("open-url"),
         "/api/control/run-command" => Some("run-command"),
+        "/api/control/browser-action" => Some("browser-control"),
         _ => None,
     }
 }
@@ -428,6 +436,7 @@ p{{line-height:1.55;color:var(--muted)}}.tag{{display:inline-block;border:1px so
 <p><strong>Secure by default:</strong> the host listens on 127.0.0.1. LAN access is disabled unless the owner explicitly configures it.</p>
 <p><strong>Pairing:</strong> copy the pairing token from the host's local launch terminal into the Ritav app. Never share it in screenshots, chats, or public logs.</p>
 <p><strong>Remote terminal:</strong> arbitrary shell execution is disabled. The command endpoint only allows a small set of read-only diagnostic commands.</p>
+<p><strong>Browser actions:</strong> optional and disabled by default. They require the owner to grant browser-control, set exact HTTPS origins in RITAV_BROWSER_ALLOWED_ORIGINS, and attach only to a dedicated Chrome/Chromium profile on loopback. Never use your everyday browser profile.</p>
 <p><strong>Network:</strong> this host does not provide an internet relay or TLS endpoint. For cross-network access, use a trusted VPN such as Tailscale; do not port-forward this HTTP service to the public internet.</p>
 </section></main></body></html>"##,
         os = detect_os_name()
@@ -730,6 +739,17 @@ fn handle_client(
         "/api/control/open-app" => open_native_app(target),
         "/api/control/open-url" => open_url_in_os_browser(target),
         "/api/control/run-command" => run_safe_command(target),
+        "/api/control/browser-action" => {
+            let allowlist = env::var("RITAV_BROWSER_ALLOWED_ORIGINS")
+                .ok()
+                .and_then(|value| browser_control::parse_allowed_origins(&value).ok())
+                .unwrap_or_default();
+            let port = env::var("RITAV_CHROME_DEBUGGING_PORT")
+                .ok()
+                .and_then(|value| value.parse::<u16>().ok())
+                .unwrap_or(9222);
+            browser_control::execute_browser_action(target, &allowlist, port)
+        }
         "/api/control/system-info" => Ok(collect_system_info()),
         _ => {
             json_response(&mut stream, "404 Not Found", json!({"ok": false, "message": "Unknown endpoint."}));
@@ -901,6 +921,7 @@ mod tests {
         assert!(parsed.contains("system-info"));
         assert!(parsed.contains("open-app"));
         assert!(parsed.contains("run-command"));
+        assert!(parse_host_capabilities("browser-control").contains("browser-control"));
         assert!(!parsed.contains("unknown"));
         assert!(!parsed.contains("open-url"));
     }
@@ -912,6 +933,7 @@ mod tests {
         assert_eq!(required_host_capability("/api/control/open-url"), Some("open-url"));
         assert_eq!(required_host_capability("/api/control/open-app"), Some("open-app"));
         assert_eq!(required_host_capability("/api/control/run-command"), Some("run-command"));
+        assert_eq!(required_host_capability("/api/control/browser-action"), Some("browser-control"));
         assert!(allowed.contains(required_host_capability("/api/control/system-info").unwrap()));
         assert!(!allowed.contains(required_host_capability("/api/control/open-app").unwrap()));
         assert!(!allowed.contains(required_host_capability("/api/control/run-command").unwrap()));
@@ -926,6 +948,7 @@ mod tests {
         assert!(!defaults.contains("open-app"));
         assert!(!defaults.contains("open-url"));
         assert!(!defaults.contains("run-command"));
+        assert!(!defaults.contains("browser-control"));
     }
 
     #[test]

@@ -501,7 +501,7 @@ object PersonalHostEngine {
                     deviceId = device.id,
                     deviceName = device.name,
                     action = action,
-                    target = target.take(120),
+                    target = if (action.equals("browser-action", ignoreCase = true)) "[BROWSER ACTION PAYLOAD REDACTED]" else target.take(120),
                     transportUsed = "Policy Gate",
                     status = policy.statusCode,
                     outputPreview = policy.reason,
@@ -521,7 +521,7 @@ object PersonalHostEngine {
                     deviceId = device.id,
                     deviceName = device.name,
                     action = action,
-                    target = target.take(120),
+                    target = if (action.equals("browser-action", ignoreCase = true)) "[BROWSER ACTION PAYLOAD REDACTED]" else target.take(120),
                     transportUsed = "None",
                     status = "WAITING_OFFLINE",
                     outputPreview = "No transport URL configured. Pair your host via QR or enter a LAN/VPN/Relay endpoint.",
@@ -571,6 +571,7 @@ object PersonalHostEngine {
                     "open-app" -> "/api/control/open-app"
                     "open-url" -> "/api/control/open-url"
                     "run-command" -> "/api/control/run-command"
+                    "browser-action" -> "/api/control/browser-action"
                     else -> "/api/control/system-info"
                 }
                 val directBody = JsonObject(
@@ -617,7 +618,7 @@ object PersonalHostEngine {
                                 deviceId = device.id,
                                 deviceName = device.name,
                                 action = action,
-                                target = target.take(120),
+                                target = if (action.equals("browser-action", ignoreCase = true)) "[BROWSER ACTION PAYLOAD REDACTED]" else target.take(120),
                                 transportUsed = candidate.mode.label,
                                 status = "EXECUTED",
                                 outputPreview = parsedOut,
@@ -644,7 +645,7 @@ object PersonalHostEngine {
                 deviceId = device.id,
                 deviceName = device.name,
                 action = action,
-                target = target.take(120),
+                target = if (action.equals("browser-action", ignoreCase = true)) "[BROWSER ACTION PAYLOAD REDACTED]" else target.take(120),
                 transportUsed = device.transportMode.label,
                 status = "WAITING_OFFLINE",
                 outputPreview = "Host '${device.name}' is OFFLINE / WAITING (${diagnostics.joinToString(" • ")}). Command queued status reported honestly — not executed.",
@@ -714,6 +715,344 @@ object PersonalHostEngine {
                 # Host owner allowlist defaults to system-info only.
                 ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info"
                 # Optional: explicitly grant app launching and URL opening:
+                # Optional dedicated Chrome browser control (owner opt-in):
+                # ${'                # ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info,open-app,open-url"
+                # Never port-forward this plain-HTTP service to the public internet.
+                .\RitavAgiAgent.exe
+            """.trimIndent()
+            RemoteOsPlatform.MACOS -> """
+                # Ritav Personal Host (macOS); host allowlist defaults to system-info only.
+                RITAV_ALLOWED_CAPABILITIES=system-info RITAV_PORT=$safePort RITAV_BIND_ADDRESS=127.0.0.1 \
+                  /Applications/RitavAgiAgent.app/Contents/MacOS/ritav-agi-agent
+                # For Tailscale: bind the Tailscale IP and set RITAV_ALLOW_INSECURE_LAN=true.
+                # Optional dedicated Chrome browser control (owner opt-in):
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-url,browser-control
+                # export RITAV_BROWSER_ALLOWED_ORIGINS=https://example.com
+                # export RITAV_CHROME_DEBUGGING_PORT=9222
+                # google-chrome --remote-debugging-port=9222 --user-data-dir="$HOME/.local/share/ritav/chrome-control"
+                # Never attach your everyday browser profile or sign into sensitive accounts.
+                # Never port-forward this plain-HTTP service to the public internet.
+                # Optional: tailscale ip -4
+            """.trimIndent()
+            RemoteOsPlatform.LINUX -> """
+                # Ritav Personal Host (Linux); host allowlist defaults to system-info only.
+                RITAV_ALLOWED_CAPABILITIES=system-info RITAV_PORT=$safePort RITAV_BIND_ADDRESS=127.0.0.1 \
+                  ./ritav-agi-agent
+                # For Tailscale: bind the Tailscale IP and set RITAV_ALLOW_INSECURE_LAN=true.
+                # Optional dedicated Chrome browser control (owner opt-in):
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-url,browser-control
+                # export RITAV_BROWSER_ALLOWED_ORIGINS=https://example.com
+                # export RITAV_CHROME_DEBUGGING_PORT=9222
+                # google-chrome --remote-debugging-port=9222 --user-data-dir="$HOME/.local/share/ritav/chrome-control"
+                # Never attach your everyday browser profile or sign into sensitive accounts.
+                # Never port-forward this plain-HTTP service to the public internet.
+                # Optional: tailscale ip -4
+            """.trimIndent()
+            RemoteOsPlatform.IOS -> """
+                # Ritav iOS Companion Bridge
+                # Open Ritav iOS -> Settings -> Personal Host Bridge -> Port $safePort
+                # Trusted Controller ID: ${controllerIdentity.deviceId}
+            """.trimIndent()
+        }
+    }
+
+    private fun parseHealthBody(
+        body: String,
+        device: RemoteDeviceBridgeConfig
+    ): Pair<String, List<HostCapabilityScope>?> {
+        return runCatching {
+            val obj = jsonCodec.parseToJsonElement(body).jsonObject
+            val os = (obj["os"] as? JsonPrimitive)?.contentOrNull ?: device.platform.label
+            val host = (obj["hostname"] as? JsonPrimitive)?.contentOrNull ?: device.name
+            val capabilities = obj["capabilities"]?.jsonArray?.mapNotNull { value ->
+                when ((value as? JsonPrimitive)?.contentOrNull?.lowercase(Locale.US)) {
+                    "open-app" -> HostCapabilityScope.OPEN_APP
+                    "open-url" -> HostCapabilityScope.OPEN_URL
+                    "run-command" -> HostCapabilityScope.RUN_TERMINAL
+                    "system-info" -> HostCapabilityScope.SYSTEM_TELEMETRY
+                    "file-workspace" -> HostCapabilityScope.FILE_WORKSPACE
+                    "browser-control" -> HostCapabilityScope.BROWSER_CONTROL
+                    else -> null
+                }
+            }?.distinct()
+            val grants = when {
+                capabilities == null -> "host allowlist not reported"
+                capabilities.isEmpty() -> "no host capabilities granted"
+                else -> capabilities.joinToString { it.label }
+            }
+            "$os ($host) ONLINE • Host grants: $grants" to capabilities
+        }.getOrElse {
+            "${device.platform.label} Personal Host ONLINE • Host allowlist not reported" to null
+        }
+    }
+
+    private fun parseCommandOutput(body: String): String {
+        return runCatching {
+            val obj = jsonCodec.parseToJsonElement(body).jsonObject
+            val out = (obj["output"] as? JsonPrimitive)?.contentOrNull
+            val msg = (obj["message"] as? JsonPrimitive)?.contentOrNull
+            out?.takeIf { it.isNotBlank() } ?: msg?.takeIf { it.isNotBlank() } ?: body.take(300)
+        }.getOrElse { body.take(300).ifBlank { "Executed cleanly." } }
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String {
+        return MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+    }
+
+    private fun constantTimeEquals(a: String, b: String): Boolean {
+        if (a.length != b.length) return false
+        var diff = 0
+        for (i in a.indices) {
+            diff = diff or (a[i].code xor b[i].code)
+        }
+        return diff == 0
+    }
+}
+}env:RITAV_ALLOWED_CAPABILITIES = "system-info,open-app,open-url,browser-control"
+                # ${'                # ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info,open-app,open-url"
+                # Never port-forward this plain-HTTP service to the public internet.
+                .\RitavAgiAgent.exe
+            """.trimIndent()
+            RemoteOsPlatform.MACOS -> """
+                # Ritav Personal Host (macOS); host allowlist defaults to system-info only.
+                RITAV_ALLOWED_CAPABILITIES=system-info RITAV_PORT=$safePort RITAV_BIND_ADDRESS=127.0.0.1 \
+                  /Applications/RitavAgiAgent.app/Contents/MacOS/ritav-agi-agent
+                # For Tailscale: bind the Tailscale IP and set RITAV_ALLOW_INSECURE_LAN=true.
+                # Never port-forward this plain-HTTP service to the public internet.
+                # Optional: tailscale ip -4
+            """.trimIndent()
+            RemoteOsPlatform.LINUX -> """
+                # Ritav Personal Host (Linux); host allowlist defaults to system-info only.
+                RITAV_ALLOWED_CAPABILITIES=system-info RITAV_PORT=$safePort RITAV_BIND_ADDRESS=127.0.0.1 \
+                  ./ritav-agi-agent
+                # For Tailscale: bind the Tailscale IP and set RITAV_ALLOW_INSECURE_LAN=true.
+                # Never port-forward this plain-HTTP service to the public internet.
+                # Optional: tailscale ip -4
+            """.trimIndent()
+            RemoteOsPlatform.IOS -> """
+                # Ritav iOS Companion Bridge
+                # Open Ritav iOS -> Settings -> Personal Host Bridge -> Port $safePort
+                # Trusted Controller ID: ${controllerIdentity.deviceId}
+            """.trimIndent()
+        }
+    }
+
+    private fun parseHealthBody(
+        body: String,
+        device: RemoteDeviceBridgeConfig
+    ): Pair<String, List<HostCapabilityScope>?> {
+        return runCatching {
+            val obj = jsonCodec.parseToJsonElement(body).jsonObject
+            val os = (obj["os"] as? JsonPrimitive)?.contentOrNull ?: device.platform.label
+            val host = (obj["hostname"] as? JsonPrimitive)?.contentOrNull ?: device.name
+            val capabilities = obj["capabilities"]?.jsonArray?.mapNotNull { value ->
+                when ((value as? JsonPrimitive)?.contentOrNull?.lowercase(Locale.US)) {
+                    "open-app" -> HostCapabilityScope.OPEN_APP
+                    "open-url" -> HostCapabilityScope.OPEN_URL
+                    "run-command" -> HostCapabilityScope.RUN_TERMINAL
+                    "system-info" -> HostCapabilityScope.SYSTEM_TELEMETRY
+                    "file-workspace" -> HostCapabilityScope.FILE_WORKSPACE
+                    "browser-control" -> HostCapabilityScope.BROWSER_CONTROL
+                    else -> null
+                }
+            }?.distinct()
+            val grants = when {
+                capabilities == null -> "host allowlist not reported"
+                capabilities.isEmpty() -> "no host capabilities granted"
+                else -> capabilities.joinToString { it.label }
+            }
+            "$os ($host) ONLINE • Host grants: $grants" to capabilities
+        }.getOrElse {
+            "${device.platform.label} Personal Host ONLINE • Host allowlist not reported" to null
+        }
+    }
+
+    private fun parseCommandOutput(body: String): String {
+        return runCatching {
+            val obj = jsonCodec.parseToJsonElement(body).jsonObject
+            val out = (obj["output"] as? JsonPrimitive)?.contentOrNull
+            val msg = (obj["message"] as? JsonPrimitive)?.contentOrNull
+            out?.takeIf { it.isNotBlank() } ?: msg?.takeIf { it.isNotBlank() } ?: body.take(300)
+        }.getOrElse { body.take(300).ifBlank { "Executed cleanly." } }
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String {
+        return MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+    }
+
+    private fun constantTimeEquals(a: String, b: String): Boolean {
+        if (a.length != b.length) return false
+        var diff = 0
+        for (i in a.indices) {
+            diff = diff or (a[i].code xor b[i].code)
+        }
+        return diff == 0
+    }
+}
+}env:RITAV_BROWSER_ALLOWED_ORIGINS = "https://example.com"
+                # ${'                # ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info,open-app,open-url"
+                # Never port-forward this plain-HTTP service to the public internet.
+                .\RitavAgiAgent.exe
+            """.trimIndent()
+            RemoteOsPlatform.MACOS -> """
+                # Ritav Personal Host (macOS); host allowlist defaults to system-info only.
+                RITAV_ALLOWED_CAPABILITIES=system-info RITAV_PORT=$safePort RITAV_BIND_ADDRESS=127.0.0.1 \
+                  /Applications/RitavAgiAgent.app/Contents/MacOS/ritav-agi-agent
+                # For Tailscale: bind the Tailscale IP and set RITAV_ALLOW_INSECURE_LAN=true.
+                # Never port-forward this plain-HTTP service to the public internet.
+                # Optional: tailscale ip -4
+            """.trimIndent()
+            RemoteOsPlatform.LINUX -> """
+                # Ritav Personal Host (Linux); host allowlist defaults to system-info only.
+                RITAV_ALLOWED_CAPABILITIES=system-info RITAV_PORT=$safePort RITAV_BIND_ADDRESS=127.0.0.1 \
+                  ./ritav-agi-agent
+                # For Tailscale: bind the Tailscale IP and set RITAV_ALLOW_INSECURE_LAN=true.
+                # Never port-forward this plain-HTTP service to the public internet.
+                # Optional: tailscale ip -4
+            """.trimIndent()
+            RemoteOsPlatform.IOS -> """
+                # Ritav iOS Companion Bridge
+                # Open Ritav iOS -> Settings -> Personal Host Bridge -> Port $safePort
+                # Trusted Controller ID: ${controllerIdentity.deviceId}
+            """.trimIndent()
+        }
+    }
+
+    private fun parseHealthBody(
+        body: String,
+        device: RemoteDeviceBridgeConfig
+    ): Pair<String, List<HostCapabilityScope>?> {
+        return runCatching {
+            val obj = jsonCodec.parseToJsonElement(body).jsonObject
+            val os = (obj["os"] as? JsonPrimitive)?.contentOrNull ?: device.platform.label
+            val host = (obj["hostname"] as? JsonPrimitive)?.contentOrNull ?: device.name
+            val capabilities = obj["capabilities"]?.jsonArray?.mapNotNull { value ->
+                when ((value as? JsonPrimitive)?.contentOrNull?.lowercase(Locale.US)) {
+                    "open-app" -> HostCapabilityScope.OPEN_APP
+                    "open-url" -> HostCapabilityScope.OPEN_URL
+                    "run-command" -> HostCapabilityScope.RUN_TERMINAL
+                    "system-info" -> HostCapabilityScope.SYSTEM_TELEMETRY
+                    "file-workspace" -> HostCapabilityScope.FILE_WORKSPACE
+                    "browser-control" -> HostCapabilityScope.BROWSER_CONTROL
+                    else -> null
+                }
+            }?.distinct()
+            val grants = when {
+                capabilities == null -> "host allowlist not reported"
+                capabilities.isEmpty() -> "no host capabilities granted"
+                else -> capabilities.joinToString { it.label }
+            }
+            "$os ($host) ONLINE • Host grants: $grants" to capabilities
+        }.getOrElse {
+            "${device.platform.label} Personal Host ONLINE • Host allowlist not reported" to null
+        }
+    }
+
+    private fun parseCommandOutput(body: String): String {
+        return runCatching {
+            val obj = jsonCodec.parseToJsonElement(body).jsonObject
+            val out = (obj["output"] as? JsonPrimitive)?.contentOrNull
+            val msg = (obj["message"] as? JsonPrimitive)?.contentOrNull
+            out?.takeIf { it.isNotBlank() } ?: msg?.takeIf { it.isNotBlank() } ?: body.take(300)
+        }.getOrElse { body.take(300).ifBlank { "Executed cleanly." } }
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String {
+        return MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+    }
+
+    private fun constantTimeEquals(a: String, b: String): Boolean {
+        if (a.length != b.length) return false
+        var diff = 0
+        for (i in a.indices) {
+            diff = diff or (a[i].code xor b[i].code)
+        }
+        return diff == 0
+    }
+}
+}env:RITAV_CHROME_DEBUGGING_PORT = "9222"
+                # chrome.exe --remote-debugging-port=9222 --user-data-dir="${'                # ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info,open-app,open-url"
+                # Never port-forward this plain-HTTP service to the public internet.
+                .\RitavAgiAgent.exe
+            """.trimIndent()
+            RemoteOsPlatform.MACOS -> """
+                # Ritav Personal Host (macOS); host allowlist defaults to system-info only.
+                RITAV_ALLOWED_CAPABILITIES=system-info RITAV_PORT=$safePort RITAV_BIND_ADDRESS=127.0.0.1 \
+                  /Applications/RitavAgiAgent.app/Contents/MacOS/ritav-agi-agent
+                # For Tailscale: bind the Tailscale IP and set RITAV_ALLOW_INSECURE_LAN=true.
+                # Never port-forward this plain-HTTP service to the public internet.
+                # Optional: tailscale ip -4
+            """.trimIndent()
+            RemoteOsPlatform.LINUX -> """
+                # Ritav Personal Host (Linux); host allowlist defaults to system-info only.
+                RITAV_ALLOWED_CAPABILITIES=system-info RITAV_PORT=$safePort RITAV_BIND_ADDRESS=127.0.0.1 \
+                  ./ritav-agi-agent
+                # For Tailscale: bind the Tailscale IP and set RITAV_ALLOW_INSECURE_LAN=true.
+                # Never port-forward this plain-HTTP service to the public internet.
+                # Optional: tailscale ip -4
+            """.trimIndent()
+            RemoteOsPlatform.IOS -> """
+                # Ritav iOS Companion Bridge
+                # Open Ritav iOS -> Settings -> Personal Host Bridge -> Port $safePort
+                # Trusted Controller ID: ${controllerIdentity.deviceId}
+            """.trimIndent()
+        }
+    }
+
+    private fun parseHealthBody(
+        body: String,
+        device: RemoteDeviceBridgeConfig
+    ): Pair<String, List<HostCapabilityScope>?> {
+        return runCatching {
+            val obj = jsonCodec.parseToJsonElement(body).jsonObject
+            val os = (obj["os"] as? JsonPrimitive)?.contentOrNull ?: device.platform.label
+            val host = (obj["hostname"] as? JsonPrimitive)?.contentOrNull ?: device.name
+            val capabilities = obj["capabilities"]?.jsonArray?.mapNotNull { value ->
+                when ((value as? JsonPrimitive)?.contentOrNull?.lowercase(Locale.US)) {
+                    "open-app" -> HostCapabilityScope.OPEN_APP
+                    "open-url" -> HostCapabilityScope.OPEN_URL
+                    "run-command" -> HostCapabilityScope.RUN_TERMINAL
+                    "system-info" -> HostCapabilityScope.SYSTEM_TELEMETRY
+                    "file-workspace" -> HostCapabilityScope.FILE_WORKSPACE
+                    "browser-control" -> HostCapabilityScope.BROWSER_CONTROL
+                    else -> null
+                }
+            }?.distinct()
+            val grants = when {
+                capabilities == null -> "host allowlist not reported"
+                capabilities.isEmpty() -> "no host capabilities granted"
+                else -> capabilities.joinToString { it.label }
+            }
+            "$os ($host) ONLINE • Host grants: $grants" to capabilities
+        }.getOrElse {
+            "${device.platform.label} Personal Host ONLINE • Host allowlist not reported" to null
+        }
+    }
+
+    private fun parseCommandOutput(body: String): String {
+        return runCatching {
+            val obj = jsonCodec.parseToJsonElement(body).jsonObject
+            val out = (obj["output"] as? JsonPrimitive)?.contentOrNull
+            val msg = (obj["message"] as? JsonPrimitive)?.contentOrNull
+            out?.takeIf { it.isNotBlank() } ?: msg?.takeIf { it.isNotBlank() } ?: body.take(300)
+        }.getOrElse { body.take(300).ifBlank { "Executed cleanly." } }
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String {
+        return MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+    }
+
+    private fun constantTimeEquals(a: String, b: String): Boolean {
+        if (a.length != b.length) return false
+        var diff = 0
+        for (i in a.indices) {
+            diff = diff or (a[i].code xor b[i].code)
+        }
+        return diff == 0
+    }
+}
+}env:LOCALAPPDATA\\Ritav\\Chrome-Control"
+                # Never attach your everyday browser profile or sign into sensitive accounts.
                 # ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info,open-app,open-url"
                 # Never port-forward this plain-HTTP service to the public internet.
                 .\RitavAgiAgent.exe

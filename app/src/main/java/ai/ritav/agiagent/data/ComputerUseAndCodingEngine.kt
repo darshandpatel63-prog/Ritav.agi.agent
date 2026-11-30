@@ -30,6 +30,7 @@ import okio.Buffer
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import org.json.JSONObject
 
 data class DomAccessibilitySummary(
     val title: String,
@@ -57,7 +58,7 @@ data class ArtifactCheckReport(
  * - Browser DOM inspection uses validated HTTPS requests & pure-Kotlin HTML/ARIA extraction.
  * - Mutating browser actions & risky terminal commands ALWAYS require explicit human approval.
  * - On-device Workspace Sandbox executes bounded read/search/test/git-inspection commands over project artifacts.
- * - Desktop terminal/browser execution delegates honestly to paired Phase 6 Personal Hosts.
+ * - Desktop terminal/browser execution delegates honestly to paired Personal Hosts.
  */
 object ComputerUseAndCodingEngine {
     private const val MAX_BROWSER_REDIRECTS = 5
@@ -473,7 +474,7 @@ object ComputerUseAndCodingEngine {
                 url = cleanUrl,
                 actionType = actionType,
                 selector = selector.trim(),
-                inputValuePreview = inputValue.take(40),
+                inputValuePreview = if (inputValue.isNotEmpty()) "[REDACTED]" else "",
                 requiresApproval = true,
                 approved = false,
                 status = "PENDING_APPROVAL",
@@ -492,16 +493,22 @@ object ComputerUseAndCodingEngine {
                     url = cleanUrl,
                     actionType = actionType,
                     selector = selector.trim(),
-                    inputValuePreview = inputValue.take(40),
+                    inputValuePreview = if (inputValue.isNotEmpty()) "[REDACTED]" else "",
                     requiresApproval = true,
                     approved = true,
                     status = "WAITING_OFFLINE",
-                    extractedDomSummary = "Approved, but no paired Personal Host with Browser Control is connected. Pair a desktop host in Phase 6 to execute live DOM clicks/forms.",
+                    extractedDomSummary = "Approved, but no owner-enabled desktop browser host is connected. Start a dedicated Chrome/Chromium profile, grant Browser Control on the host, and allow-list this exact origin.",
                     latencyMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L),
                     timestampMs = System.currentTimeMillis()
                 )
             }
-            val targetPayload = "${actionType.name}|$cleanUrl|$selector|$inputValue"
+            val targetPayload = JSONObject()
+                .put("action", actionType.name)
+                .put("url", cleanUrl)
+                .put("selector", selector.trim())
+                .put("value", inputValue)
+                .put("approved", true)
+                .toString()
             val dispatch = PersonalHostEngine.dispatchRemoteTask(
                 device = pairedHost,
                 action = "browser-action",
@@ -515,7 +522,7 @@ object ComputerUseAndCodingEngine {
                 url = cleanUrl,
                 actionType = actionType,
                 selector = selector.trim(),
-                inputValuePreview = inputValue.take(40),
+                inputValuePreview = if (inputValue.isNotEmpty()) "[REDACTED]" else "",
                 requiresApproval = true,
                 approved = true,
                 status = dispatch.log.status,
