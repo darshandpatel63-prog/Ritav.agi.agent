@@ -53,20 +53,42 @@ Implemented:
 - The Browser DOM panel now lets the user choose Owner / Manual or one of the agents explicitly assigned to the selected Website connector.
 - The chosen agent ID is passed into the ViewModel and checked against connector assignment, project ownership, connector capability grants, and the agent's own capability grants before an action can proceed.
 - Switching Website connectors clears the previous agent selection so an identity cannot silently carry across origins.
-- UI labels no longer claim a verified browser/accessibility connector. They state that inspection is limited to fetched HTML and JavaScript-rendered pages are not fully supported; desktop browser execution remains unavailable.
+- UI labels no longer claim a verified accessibility connector. Android inspection remains limited to fetched HTML; the new desktop CDP adapter is available behind owner grants and exact origin allow-lists, pending CI and disposable-browser verification.
+
+### 5.4 Desktop Chrome/Chromium browser-control adapter
+
+Implemented in code; CI and disposable host-browser verification are pending:
+- The Rust Personal Host has a dedicated `browser-control` capability and `/api/control/browser-action` route. It is not part of the default host allow-list.
+- Browser Control is only reported by the host when the owner has both explicitly granted `browser-control` and configured a valid non-empty `RITAV_BROWSER_ALLOWED_ORIGINS` list of bare HTTPS origins.
+- The Android controller independently requires the paired host to grant `BROWSER_CONTROL`; the website connector and optional assigned agent are independently checked before dispatch.
+- The host connects only to the loopback Chrome/Chromium DevTools port (`RITAV_CHROME_DEBUGGING_PORT`, default 9222). The user must already have the exact requested HTTPS URL open in a dedicated, non-default browser profile; the adapter does not navigate to arbitrary pages or attach to a supplied remote endpoint.
+- Only `CLICK_SELECTOR`, `FILL_INPUT`, and `SUBMIT_FORM` are supported, each requiring the app's explicit approval and a host-side approval marker. Selectors are capped at 512 characters and values at 2,048 characters.
+- CDP actions execute in a separate isolated page world. Clicks are limited to visible same-origin links and button controls. Fill is limited to ordinary text-like inputs and textareas. Password, OTP, payment, token/secret, hidden, and file controls are blocked. Submissions containing sensitive controls or targeting another origin are blocked.
+- The adapter does not expose arbitrary user-supplied JavaScript, cookies, browser storage, password manager data, or page source. Filled values are redacted from local action previews and remote dispatch logs. The result reports dispatch, not successful completion of the website's workflow.
+- Installer guidance documents a separate Chrome profile and explicit origin/capability variables. Never attach an everyday browser profile or sign into sensitive accounts.
+- Chrome 136+ requires a non-default `--user-data-dir` for remote debugging. References: [Chrome remote debugging changes](https://developer.chrome.com/blog/remote-debugging-port) and [DevTools remote debugging](https://developer.chrome.com/docs/devtools/remote-debugging/local-server/).
+
+### 5.5 Android Accessibility API policy boundary
+
+Not implemented by design:
+- Ritav is a general-purpose agent application, not a disability-support accessibility tool. Google Play's current Accessibility API policy prohibits general apps from using the API for autonomous agent actions that initiate, plan, and execute actions or decisions.
+- Do not set `isAccessibilityTool=true`. Do not add a generic screen-reading/tapping/typing AccessibilityService for AI-generated actions.
+- Android remains on OS-scoped launcher discovery, explicit launch/share intents, and user-visible actions. A narrowly scoped deterministic, human-authored macro workflow would require separate product and policy review before implementation.
+- Reference: [Google Play AccessibilityService policy](https://support.google.com/googleplay/android-developer/answer/10964491).
 
 ## Remaining work (not yet implemented/verified)
 
-1. Implement a real desktop browser-control endpoint/adapter. The Rust Personal Host currently supports system-info, app launch, URL open and bounded command routes; it does not implement browser DOM click/fill/submit endpoints, so a paired host does not yet provide live browser automation.
-2. Decide and implement a user-consented Android screen-observation/action adapter only where platform and app-store policy permit it. Current Android app inventory and launch/share intents do **not** mean full screen control exists.
-3. Improve browser DOM semantics and test dynamic/unsupported pages honestly; current HTML extraction is a lightweight parser, not a full browser engine or JavaScript runtime.
-4. Add platform-specific tests for app discovery/launch, capability revocation, permission expiry, live observation/action verification (once adapters exist), UI-shift abort/re-observation and connector recovery.
+1. Run CI against the desktop CDP adapter and Kotlin dispatch changes; resolve all compile/test failures.
+2. Add host integration tests with a disposable Chrome/Chromium profile and test page, covering click/fill/submit, wrong tab, cross-origin links/forms, sensitive fields, invalid DevTools WebSocket endpoint, missing host grants, and missing origin allow-list.
+3. Validate the desktop host adapter on Windows, macOS, and Linux using disposable browser profiles; no real-user profile is allowed.
+4. Improve phone-side HTML DOM semantics and test dynamic/unsupported pages honestly; the Android fetch/parse path remains a lightweight extractor, not a full browser engine or JavaScript runtime.
+5. Add Android app discovery/launch tests, capability revocation, permission expiry, UI-shift abort/re-observation, and connector recovery.
 
 ## Current platform truth
 
-- Android: launcher discovery and explicit launch/share intents exist. No Android `AccessibilityService` is currently declared, so generic screen tapping/typing/scrolling is not yet implemented on-device.
-- Browser: static public HTTPS page inspection exists with origin-scoped grants, bounded redirects and validated DNS answers. JavaScript-rendered single-page applications are not fully supported by the lightweight HTML parser.
-- Desktop: the Rust Personal Host currently supports system info, opening apps/URLs and bounded command routes under owner grants. A browser-control endpoint for live DOM actions is not implemented; do not treat pairing or a requested browser action as successful automation.
+- Android: launcher discovery and explicit launch/share intents exist. No generic Android `AccessibilityService` is declared; AI-driven screen tapping/typing/scrolling is intentionally not implemented because of current Play policy restrictions.
+- Browser on Android: static public HTTPS page inspection exists with origin-scoped grants, bounded redirects, validated DNS answers, and an HTML size cap. JavaScript-rendered single-page applications are not fully supported by the phone-side lightweight HTML parser.
+- Desktop: the Rust Personal Host has a dedicated Chrome/Chromium CDP adapter for approved click/fill/submit actions in a local dedicated profile, behind separate host and controller grants plus exact HTTPS origin allow-lists. Its CI and disposable-host tests are pending; do not treat it as verified until they pass.
 - The 8-step card is a policy-flow simulation, not a live verifier. Physical-device and live external-app tests remain part of the user's final combined device-testing pass.
 
 ## Verification policy
