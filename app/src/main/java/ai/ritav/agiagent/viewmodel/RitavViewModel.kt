@@ -3763,12 +3763,43 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
         browserConnectorId: String?,
         siteName: String,
         originUrl: String,
-        capabilities: List<WebsiteCapability>
+        capabilities: List<WebsiteCapability>,
+        assignedAgentIds: List<String> = emptyList()
     ) {
-        val proj = _uiState.value.activeProject ?: return
+        val state = _uiState.value
+        val proj = state.activeProject ?: return
         val cleanName = siteName.trim()
         val cleanOrigin = originUrl.trim()
         if (cleanName.isBlank() || cleanOrigin.isBlank()) return
+
+        val browserId = browserConnectorId?.takeIf { it.isNotBlank() } ?: run {
+            showBanner("Choose a connected Browser connector before adding a website origin.")
+            return
+        }
+        val parentBrowser = state.workspace.connectors.firstOrNull {
+            it.id == browserId &&
+                it.projectId == proj.id &&
+                it.kind.equals("Browser", ignoreCase = true) &&
+                it.status == ConnectorStatus.CONNECTED
+        }
+        if (parentBrowser == null) {
+            showBanner("Select a connected Browser connector in the active project.")
+            return
+        }
+
+        val selectedCapabilities = capabilities.distinct()
+        val missingBaseline = setOf(WebsiteCapability.READ, WebsiteCapability.NAVIGATE) - selectedCapabilities.toSet()
+        if (missingBaseline.isNotEmpty()) {
+            showBanner("Website inspection requires explicit Read and Navigate grants.")
+            return
+        }
+
+        val projectAgentIds = state.activeProjectAgents.map { it.id }.toSet()
+        val selectedAgentIds = assignedAgentIds.distinct()
+        if (!projectAgentIds.containsAll(selectedAgentIds)) {
+            showBanner("Only agents in the active project can be assigned to this website.")
+            return
+        }
 
         val urlVerdict = SecurityEngine.validateEndpointUrl(cleanOrigin, markedAsLocalServer = false)
         if (!urlVerdict.allowed) {
@@ -3779,18 +3810,6 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             showBanner(error.message ?: "Invalid website origin.")
             return
         }
-        if (browserConnectorId != null) {
-            val parentBrowser = _uiState.value.workspace.connectors.firstOrNull {
-                it.id == browserConnectorId &&
-                    it.projectId == proj.id &&
-                    it.kind.equals("Browser", ignoreCase = true) &&
-                    it.status == ConnectorStatus.CONNECTED
-            }
-            if (parentBrowser == null) {
-                showBanner("Select a connected Browser connector in the active project.")
-                return
-            }
-        }
 
         val entry = ConnectorEntry(
             id = "conn_${UUID.randomUUID().toString().take(8)}",
@@ -3799,13 +3818,19 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             kind = "Website",
             originOrPackage = canonicalOrigin,
             status = ConnectorStatus.CONNECTED,
-            capabilities = capabilities.distinct().ifEmpty { listOf(WebsiteCapability.READ) },
-            assignedAgentIds = _uiState.value.activeProjectAgents.take(1).map { it.id },
-            parentBrowserId = browserConnectorId,
-            lastDiagnosticNote = "HTTPS origin validated • Scoped explicitly beneath browser (§21)"
+            capabilities = selectedCapabilities,
+            assignedAgentIds = selectedAgentIds,
+            parentBrowserId = parentBrowser.id,
+            lastDiagnosticNote = "HTTPS origin validated • Explicit project and agent scope stored (§21)"
         )
         commitWorkspace { ws -> ws.copy(connectors = ws.connectors + entry) }
-        showBanner("Added scoped website origin '$cleanName' (${entry.capabilities.size} cap(s)).")
+        showBanner(
+            if (selectedAgentIds.isEmpty()) {
+                "Added owner-operated website origin '$cleanName' (${entry.capabilities.size} cap(s)); no agents assigned."
+            } else {
+                "Added website origin '$cleanName' with ${selectedAgentIds.size} explicit agent assignment(s)."
+            }
+        )
     }
 
     fun runConnectorDiagnostic(connectorId: String) {
@@ -3825,7 +3850,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             "Website" -> {
                 val verdict = SecurityEngine.validateEndpointUrl(target.originOrPackage, markedAsLocalServer = false)
                 if (verdict.allowed) {
-                    "Diagnostic PASS: TLS/HTTPS & SSRF boundary verified (${target.capabilities.size}/12 capabilities active)."
+                    "Configuration PASS: HTTPS URL syntax and URL/SSRF policy accepted; live TLS handshake and network reachability were not tested (${target.capabilities.size}/12 capability grants)."
                 } else {
                     "Diagnostic WARN: ${verdict.reason}"
                 }

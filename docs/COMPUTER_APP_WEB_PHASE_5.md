@@ -36,6 +36,17 @@ Implemented:
 
 Commit: `3c96f1a` (followed by compile type corrections and regression tests).
 
+### 5.2 Explicit Website agent grants and diagnostic honesty
+
+Implemented:
+- Website origin creation requires a connected Browser parent in the active project.
+- The dialog defaults to the minimum `READ + NAVIGATE` grants needed for supported page inspection and displays the full 12-capability list.
+- Agent assignment is optional and explicit. New origins are owner-operated by default; no agent is silently granted access. Only agents in the active project may be selected.
+- Agent use continues to require the selected agent to be explicitly assigned and independently hold every capability required by the requested action.
+- Connector diagnostics report URL/SSRF policy acceptance only. They explicitly do not claim a live TLS handshake or network-reachability test.
+
+Regression coverage verifies the required capability set for inspection, DOM extraction, click, fill and submit actions, plus rejection of non-HTTPS and credential-bearing origin inputs.
+
 ## Remaining work (not yet implemented/verified)
 
 1. Implement a real desktop browser-control endpoint/adapter. The Rust Personal Host currently supports system-info, app launch, URL open and bounded command routes; it does not implement browser DOM click/fill/submit endpoints, so a paired host does not yet provide live browser automation.

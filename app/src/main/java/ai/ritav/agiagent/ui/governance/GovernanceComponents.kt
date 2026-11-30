@@ -62,6 +62,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import ai.ritav.agiagent.domain.AgentNode
 import ai.ritav.agiagent.domain.ApprovalRequest
 import ai.ritav.agiagent.domain.ComputerUseRunState
 import ai.ritav.agiagent.domain.ConnectorEntry
@@ -567,13 +568,15 @@ fun ComputerUseVerifierCard(
 @Composable
 fun AddScopedWebsiteDialog(
     browserName: String,
-    onAdd: (String, String, List<WebsiteCapability>) -> Unit,
+    availableAgents: List<AgentNode>,
+    onAdd: (String, String, List<WebsiteCapability>, List<String>) -> Unit,
     onDismiss: () -> Unit
 ) {
     val glass = LocalRitavGlass.current
     var name by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("https://") }
-    var caps by remember { mutableStateOf(setOf(WebsiteCapability.READ, WebsiteCapability.SEARCH)) }
+    var caps by remember { mutableStateOf(setOf(WebsiteCapability.READ, WebsiteCapability.NAVIGATE)) }
+    var selectedAgentIds by remember { mutableStateOf(emptySet<String>()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -589,6 +592,10 @@ fun AddScopedWebsiteDialog(
                 Text("Browser access never implies every website (§21). Grant exact per-origin capabilities.", style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Website Name *") }, placeholder = { Text("GitHub Docs") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("HTTPS Origin *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Text(
+                    "Read + Navigate are the baseline for page inspection. Mutating actions need their own grants and a separate human approval.",
+                    style = MaterialTheme.typography.bodySmall
+                )
                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     WebsiteCapability.entries.forEach { cap ->
                         FilterChip(
@@ -598,12 +605,47 @@ fun AddScopedWebsiteDialog(
                         )
                     }
                 }
+                Text("Assign agents (optional)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                if (availableAgents.isEmpty()) {
+                    Text("No agents are available in this project. This website will remain owner-operated.", style = MaterialTheme.typography.bodySmall)
+                } else {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        availableAgents.forEach { agent ->
+                            FilterChip(
+                                selected = agent.id in selectedAgentIds,
+                                onClick = {
+                                    selectedAgentIds = if (agent.id in selectedAgentIds) {
+                                        selectedAgentIds - agent.id
+                                    } else {
+                                        selectedAgentIds + agent.id
+                                    }
+                                },
+                                label = { Text(agent.name, style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.testTag("website_agent_${agent.id}")
+                            )
+                        }
+                    }
+                }
+                Text(
+                    if (selectedAgentIds.isEmpty()) {
+                        "No agent selected: agents cannot use this origin; owner-initiated actions remain available."
+                    } else {
+                        "${selectedAgentIds.size} agent(s) explicitly assigned to this origin."
+                    },
+                    style = MaterialTheme.typography.bodySmall
+                )
             }
         },
         confirmButton = {
             Button(
-                onClick = { onAdd(name, url, caps.toList()) },
-                enabled = name.isNotBlank() && url.startsWith("https://")
+                onClick = { onAdd(name, url, caps.toList(), selectedAgentIds.toList()) },
+                enabled = name.isNotBlank() &&
+                    url.trim().startsWith("https://", ignoreCase = true) &&
+                    WebsiteCapability.READ in caps &&
+                    WebsiteCapability.NAVIGATE in caps
             ) { Text("Add Scoped Origin") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }

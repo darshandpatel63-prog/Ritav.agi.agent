@@ -1764,6 +1764,33 @@ class RitavCoreSecurityAndVectorTest {
     }
 
     @Test
+    fun phase5BrowserActionsRequireExplicitMinimalWebsiteCapabilities() {
+        val readNavigate = setOf(WebsiteCapability.READ, WebsiteCapability.NAVIGATE)
+        assertEquals(
+            readNavigate,
+            ComputerUseAndCodingEngine.requiredWebsiteCapabilities(BrowserActionType.NAVIGATE_INSPECT)
+        )
+        assertEquals(
+            readNavigate,
+            ComputerUseAndCodingEngine.requiredWebsiteCapabilities(BrowserActionType.EXTRACT_DOM)
+        )
+        assertEquals(
+            readNavigate + WebsiteCapability.SENSITIVE_ACTION,
+            ComputerUseAndCodingEngine.requiredWebsiteCapabilities(BrowserActionType.CLICK_SELECTOR)
+        )
+        assertEquals(
+            readNavigate + WebsiteCapability.EDIT,
+            ComputerUseAndCodingEngine.requiredWebsiteCapabilities(BrowserActionType.FILL_INPUT)
+        )
+        assertEquals(
+            readNavigate + WebsiteCapability.SEND_POST,
+            ComputerUseAndCodingEngine.requiredWebsiteCapabilities(BrowserActionType.SUBMIT_FORM)
+        )
+        assertTrue(ComputerUseAndCodingEngine.normalizeWebsiteOrigin("http://example.com").isFailure)
+        assertTrue(ComputerUseAndCodingEngine.normalizeWebsiteOrigin("https://user:pass@example.com").isFailure)
+    }
+
+    @Test
     fun phase7ComputerUseBrowserDomSandboxGitDiffAndApprovalGatesWork() = runBlocking {
         // 1) Pure-Kotlin HTML DOM & Accessibility Element Extraction
         val sampleHtml = """

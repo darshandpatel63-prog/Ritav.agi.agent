@@ -408,8 +408,9 @@ fun ApprovalsConnectorsScreen(
     addSiteForBrowser?.let { browser ->
         AddScopedWebsiteDialog(
             browserName = browser.name,
-            onAdd = { name, url, caps ->
-                viewModel.addWebsiteOriginUnderBrowser(browser.id, name, url, caps)
+            availableAgents = uiState.workspace.agents.filter { it.projectId == uiState.activeProject?.id },
+            onAdd = { name, url, caps, agentIds ->
+                viewModel.addWebsiteOriginUnderBrowser(browser.id, name, url, caps, agentIds)
                 addSiteForBrowser = null
             },
             onDismiss = { addSiteForBrowser = null }
