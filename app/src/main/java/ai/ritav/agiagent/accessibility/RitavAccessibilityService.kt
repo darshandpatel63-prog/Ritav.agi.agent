@@ -37,6 +37,13 @@ data class AndroidAccessibilityResult(
     val confirmationRequired: Boolean = false
 )
 
+/** Process-only screen snapshot; never serialized into workspace or chat history. */
+data class AndroidAccessibilityObservation(
+    val projectId: String,
+    val text: String,
+    val capturedAtMs: Long = System.currentTimeMillis()
+)
+
 /**
  * Process-local bridge. Screen text and pending actions are never persisted here or in Room.
  * Calls into AccessibilityService are marshalled to the main thread.
@@ -44,26 +51,32 @@ data class AndroidAccessibilityResult(
 object AndroidAccessibilityBridge {
     private val _status = MutableStateFlow(AndroidAccessibilityStatus())
     val status = _status.asStateFlow()
-    private val _screenObservation = MutableStateFlow<String?>(null)
+    private val _screenObservation = MutableStateFlow<AndroidAccessibilityObservation?>(null)
     val screenObservation = _screenObservation.asStateFlow()
 
-    internal fun publishScreenObservation(text: String) {
-        _screenObservation.value = text.take(5_800)
+    internal fun publishScreenObservation(projectId: String, text: String) {
+        if (projectId.isBlank()) return
+        _screenObservation.value = AndroidAccessibilityObservation(
+            projectId = projectId,
+            text = text.take(5_800)
+        )
     }
 
     fun clearScreenObservation() {
         _screenObservation.value = null
     }
 
-    suspend fun queueCommand(command: AndroidAccessibilityCommand): AndroidAccessibilityResult =
-        withContext(Dispatchers.Main.immediate) {
-            val current = service
-                ?: return@withContext AndroidAccessibilityResult(
-                    false,
-                    "Ritav Accessibility Service is not connected. Enable it in Android Accessibility Settings."
-                )
-            current.queueCommand(command)
-        }
+    suspend fun queueCommand(
+        command: AndroidAccessibilityCommand,
+        projectId: String
+    ): AndroidAccessibilityResult = withContext(Dispatchers.Main.immediate) {
+        val current = service
+            ?: return@withContext AndroidAccessibilityResult(
+                false,
+                "Ritav Accessibility Service is not connected. Enable it in Android Accessibility Settings."
+            )
+        current.queueCommand(command, projectId)
+    }
 
     @Volatile
     private var service: RitavAccessibilityService? = null
@@ -102,9 +115,15 @@ object AndroidAccessibilityBridge {
  * button while an explicitly allowed app is in the foreground.
  */
 class RitavAccessibilityService : AccessibilityService() {
+    private data class QueuedCommand(
+        val command: AndroidAccessibilityCommand,
+        val projectId: String,
+        val expiresAtMs: Long
+    )
+
     private var serviceScope: CoroutineScope? = null
     private var settings = UserSettingsState()
-    private var queuedCommand: AndroidAccessibilityCommand? = null
+    private var queuedCommand: QueuedCommand? = null
     private var pendingAction: PendingAction? = null
     private var buttonController: AccessibilityButtonController? = null
     private var buttonCallback: AccessibilityButtonController.AccessibilityButtonCallback? = null
@@ -113,6 +132,7 @@ class RitavAccessibilityService : AccessibilityService() {
     private data class PendingAction(
         val command: AndroidAccessibilityCommand,
         val packageName: String,
+        val projectId: String,
         val expiresAtMs: Long,
         val targetViewId: String?,
         val targetClassName: String?
@@ -224,12 +244,15 @@ class RitavAccessibilityService : AccessibilityService() {
     }
 
     private fun handleAccessibilityButtonPress() {
-        val command = queuedCommand ?: if (pendingAction != null) {
+        val queued = queuedCommand
+        val pending = pendingAction
+        val command = queued?.command ?: if (pending != null) {
             AndroidAccessibilityCommand.ConfirmPending
         } else {
             null
         }
-        if (command == null) {
+        val projectId = queued?.projectId ?: pending?.projectId.orEmpty()
+        if (command == null || projectId.isBlank()) {
             Toast.makeText(
                 this,
                 "No Ritav screen action is queued. Send a screen command in Ritav first.",
@@ -237,13 +260,18 @@ class RitavAccessibilityService : AccessibilityService() {
             ).show()
             return
         }
+        if (queued != null && System.currentTimeMillis() > queued.expiresAtMs) {
+            queuedCommand = null
+            Toast.makeText(this, "The queued screen command expired. Request it again in Ritav.", Toast.LENGTH_LONG).show()
+            return
+        }
         queuedCommand = null
-        val result = executeCommand(command)
+        val result = executeCommand(command, projectId)
         if (command is AndroidAccessibilityCommand.Inspect && result.success) {
-            AndroidAccessibilityBridge.publishScreenObservation(result.message)
+            AndroidAccessibilityBridge.publishScreenObservation(projectId, result.message)
             Toast.makeText(
                 this,
-                "Screen observed locally. Return to Ritav and ask about the current screen.",
+                "Screen observed locally for the requesting project. Return to that project in Ritav and ask about the screen.",
                 Toast.LENGTH_LONG
             ).show()
         } else {
@@ -257,7 +285,13 @@ class RitavAccessibilityService : AccessibilityService() {
         publishStatus()
     }
 
-    fun queueCommand(command: AndroidAccessibilityCommand): AndroidAccessibilityResult {
+    fun queueCommand(
+        command: AndroidAccessibilityCommand,
+        projectId: String
+    ): AndroidAccessibilityResult {
+        if (projectId.isBlank()) {
+            return AndroidAccessibilityResult(false, "The requesting project identity is missing; no screen command was queued.")
+        }
         if (!settings.androidAccessibilityOptIn) {
             return AndroidAccessibilityResult(false, "Ritav screen-control consent is off.")
         }
@@ -273,16 +307,22 @@ class RitavAccessibilityService : AccessibilityService() {
                 "Android does not currently expose an Accessibility button for this service. Enable the software Accessibility button/shortcut in Android Settings, then retry."
             )
         }
-        if (command is AndroidAccessibilityCommand.ConfirmPending && pendingAction == null) {
-            return AndroidAccessibilityResult(false, "There is no screen action waiting for confirmation.")
+        if (command is AndroidAccessibilityCommand.ConfirmPending &&
+            (pendingAction == null || pendingAction?.projectId != projectId)
+        ) {
+            return AndroidAccessibilityResult(false, "There is no pending screen action for this project.")
         }
         if (command !is AndroidAccessibilityCommand.ConfirmPending) {
             pendingAction = null
         }
-        queuedCommand = command
+        queuedCommand = QueuedCommand(
+            command = command,
+            projectId = projectId,
+            expiresAtMs = System.currentTimeMillis() + 90_000L
+        )
         return AndroidAccessibilityResult(
             true,
-            "Queued. Switch to one of Ritav's allowed apps, then press the Android Accessibility button to run this command."
+            "Queued for this project for 90 seconds. Switch to one of Ritav's allowed apps, then press the Android Accessibility button."
         )
     }
 
@@ -324,8 +364,10 @@ class RitavAccessibilityService : AccessibilityService() {
             AccessibilityEvent.TYPE_VIEW_FOCUSED
         info.feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
         info.notificationTimeout = 120
-        info.flags = info.flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
+        val managedFlags = AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
             AccessibilityServiceInfo.FLAG_REQUEST_ACCESSIBILITY_BUTTON
+        val requestedFlags = if (value.androidAccessibilityOptIn) managedFlags else 0
+        info.flags = (info.flags and managedFlags.inv()) or requestedFlags
         setServiceInfo(info)
     }
 
@@ -416,7 +458,13 @@ class RitavAccessibilityService : AccessibilityService() {
         return AndroidAccessibilityResult(true, output.toString().trim())
     }
 
-    fun executeCommand(command: AndroidAccessibilityCommand): AndroidAccessibilityResult {
+    fun executeCommand(
+        command: AndroidAccessibilityCommand,
+        projectId: String
+    ): AndroidAccessibilityResult {
+        if (projectId.isBlank()) {
+            return AndroidAccessibilityResult(false, "The requesting project identity is missing.")
+        }
         if (command is AndroidAccessibilityCommand.Inspect) {
             pendingAction = null
             return inspectCurrentScreen()
@@ -424,7 +472,7 @@ class RitavAccessibilityService : AccessibilityService() {
         if (!settings.androidAccessibilityOptIn) {
             return AndroidAccessibilityResult(false, "Ritav screen control is turned off in app settings.")
         }
-        if (command is AndroidAccessibilityCommand.ConfirmPending) return confirmPendingAction()
+        if (command is AndroidAccessibilityCommand.ConfirmPending) return confirmPendingAction(projectId)
         pendingAction = null
 
         val (root, packageName) = currentRootForAllowedApp()
@@ -469,6 +517,7 @@ class RitavAccessibilityService : AccessibilityService() {
             pendingAction = PendingAction(
                 command = command,
                 packageName = packageName,
+                projectId = projectId,
                 expiresAtMs = System.currentTimeMillis() + 90_000L,
                 targetViewId = candidate.viewIdResourceName,
                 targetClassName = candidate.className?.toString()
@@ -487,9 +536,12 @@ class RitavAccessibilityService : AccessibilityService() {
         return performResolvedAction(command, root, candidate)
     }
 
-    private fun confirmPendingAction(): AndroidAccessibilityResult {
+    private fun confirmPendingAction(projectId: String): AndroidAccessibilityResult {
         val pending = pendingAction ?: return AndroidAccessibilityResult(false, "There is no pending Android screen action.")
         pendingAction = null
+        if (pending.projectId != projectId) {
+            return AndroidAccessibilityResult(false, "The pending action belongs to another project. No action was performed.")
+        }
         if (System.currentTimeMillis() > pending.expiresAtMs) {
             return AndroidAccessibilityResult(false, "The pending screen action expired. Request it again.")
         }

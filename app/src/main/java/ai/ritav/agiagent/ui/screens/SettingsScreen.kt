@@ -152,6 +152,7 @@ fun SettingsScreen(
                 Text(
                     "You are allowing Ritav to inspect visible UI labels and perform taps, text entry in ordinary fields, and scrolling in the apps you explicitly select. " +
                         "Password, OTP, PIN, payment, secret, and file fields are blocked. No screenshots or audio are captured. " +
+                        "This optional capability is intended for direct APK/sideload builds; Google Play distribution approval is not guaranteed. " +
                         "Screen text is only passed to on-device agents in LOCAL-ONLY projects. Low-risk auto actions are a separate opt-in; high-impact actions require a second confirmation. " +
                         "You can revoke this consent here and disable the service any time in Android Settings."
                 )

@@ -91,6 +91,84 @@ class AndroidAccessibilityPolicyTest {
     }
 
     @Test
+    fun screenObservationsAreBoundToTheirLocalOnlyProjectAndExpire() {
+        assertTrue(
+            AndroidAccessibilityPolicy.mayUseObservation(
+                appOptIn = true,
+                sourceProjectId = "project_a",
+                targetProjectId = "project_a",
+                targetProjectIsLocalOnly = true,
+                capturedAtMs = 1_000L,
+                nowMs = 30_000L
+            )
+        )
+        assertFalse(
+            AndroidAccessibilityPolicy.mayUseObservation(
+                appOptIn = false,
+                sourceProjectId = "project_a",
+                targetProjectId = "project_a",
+                targetProjectIsLocalOnly = true,
+                capturedAtMs = 1_000L,
+                nowMs = 30_000L
+            )
+        )
+        assertFalse(
+            AndroidAccessibilityPolicy.mayUseObservation(
+                appOptIn = true,
+                sourceProjectId = "project_a",
+                targetProjectId = "project_b",
+                targetProjectIsLocalOnly = true,
+                capturedAtMs = 1_000L,
+                nowMs = 30_000L
+            )
+        )
+        assertFalse(
+            AndroidAccessibilityPolicy.mayUseObservation(
+                appOptIn = true,
+                sourceProjectId = "project_a",
+                targetProjectId = "project_a",
+                targetProjectIsLocalOnly = false,
+                capturedAtMs = 1_000L,
+                nowMs = 30_000L
+            )
+        )
+        assertFalse(
+            AndroidAccessibilityPolicy.mayUseObservation(
+                appOptIn = true,
+                sourceProjectId = "project_a",
+                targetProjectId = "project_a",
+                targetProjectIsLocalOnly = true,
+                capturedAtMs = 1_000L,
+                nowMs = 91_001L
+            )
+        )
+        assertFalse(
+            AndroidAccessibilityPolicy.mayUseObservation(
+                appOptIn = true,
+                sourceProjectId = "project_a",
+                targetProjectId = "project_a",
+                targetProjectIsLocalOnly = true,
+                capturedAtMs = 2_000L,
+                nowMs = 1_999L
+            )
+        )
+    }
+
+    @Test
+    fun redactedScreenCommandSummariesNeverContainTargetsOrTypedValues() {
+        val click = AndroidAccessibilityPolicy.redactedPromptSummary(
+            AndroidAccessibilityCommand.Click("Delete my account")
+        )
+        val type = AndroidAccessibilityPolicy.redactedPromptSummary(
+            AndroidAccessibilityCommand.TypeText("secret typed text", "Payment reference")
+        )
+        assertFalse(click.contains("Delete my account"))
+        assertFalse(type.contains("secret typed text"))
+        assertFalse(type.contains("Payment reference"))
+        assertTrue(type.contains("kept out of chat history"))
+    }
+
+    @Test
     fun safeActionsNeedBothAppConsentAndScopedPackagePermission() {
         assertFalse(AndroidAccessibilityPolicy.mayAutoExecute(false, true, true, true, false))
         assertFalse(AndroidAccessibilityPolicy.mayAutoExecute(true, false, true, true, false))

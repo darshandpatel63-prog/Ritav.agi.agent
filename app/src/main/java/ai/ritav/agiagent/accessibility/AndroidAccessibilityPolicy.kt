@@ -1,5 +1,7 @@
 package ai.ritav.agiagent.accessibility
 
+import java.util.Locale
+
 /**
  * Pure command and safety policy shared by the Android Accessibility adapter and JVM tests.
  * It deliberately accepts only short, explicit user commands; no arbitrary scripts or coordinates.
@@ -14,7 +16,7 @@ sealed class AndroidAccessibilityCommand {
 
 object AndroidAccessibilityPolicy {
     private val sensitiveHints = Regex(
-        "password|passcode|pin|otp|one.?time.?code|verification.?code|cvv|cvc|credit.?card|card.?number|bank.?account|account.?number|routing.?number|iban|upi|wallet|api.?key|secret|token|social.?security|file|attachment|upload",
+        """\b(password|passcode|pin|otp|one\s*time\s*code|verification\s*code|cvv|cvc|credit\s*card|card\s*number|bank\s*(transfer\s*)?account|account\s*number|routing\s*number|iban|upi|wallet|api\s*key|secret|token|social\s*security|file|attachment|upload)\b""",
         RegexOption.IGNORE_CASE
     )
     private val highImpactHints = Regex(
@@ -87,11 +89,62 @@ object AndroidAccessibilityPolicy {
     private fun cleanTarget(value: String): String =
         value.trim().removeSurrounding("\"").removeSurrounding("'").take(180)
 
-    fun isSensitiveNode(isPassword: Boolean, isEditable: Boolean, hints: String): Boolean =
-        isPassword || (isEditable && sensitiveHints.containsMatchIn(hints))
+    /**
+     * Treat sensitive names as protected even when they belong to a button or static label.
+     * Normalize separators first so "file_picker" is caught but "profile_tab" is not.
+     */
+    fun isSensitiveNode(isPassword: Boolean, hints: String): Boolean {
+        if (isPassword) return true
+        val normalized = hints
+            .replace(Regex("([a-z0-9])([A-Z])"), "\$1 \$2")
+            .replace(Regex("[^A-Za-z0-9]+"), " ")
+            .lowercase(Locale.ROOT)
+            .trim()
+        return sensitiveHints.containsMatchIn(normalized)
+    }
 
     fun requiresExplicitConfirmation(label: String, resourceId: String): Boolean =
         highImpactHints.containsMatchIn("$label $resourceId")
+
+
+    /**
+     * A screen snapshot may only be consumed by the same LOCAL-ONLY project that requested it.
+     * Observations are process-only and expire quickly; they are never shared across projects.
+     */
+    fun mayUseObservation(
+        appOptIn: Boolean,
+        sourceProjectId: String,
+        targetProjectId: String,
+        targetProjectIsLocalOnly: Boolean,
+        capturedAtMs: Long,
+        nowMs: Long,
+        maxAgeMs: Long = 90_000L
+    ): Boolean =
+        appOptIn &&
+            targetProjectIsLocalOnly &&
+            sourceProjectId.isNotBlank() &&
+            sourceProjectId == targetProjectId &&
+            capturedAtMs > 0L &&
+            nowMs >= capturedAtMs &&
+            maxAgeMs >= 0L &&
+            nowMs - capturedAtMs <= maxAgeMs
+
+    /**
+     * Screen commands are executed locally but their targets and typed values must not be
+     * copied into durable chat history, RAG memories, audits, or remote prompt context.
+     */
+    fun redactedPromptSummary(command: AndroidAccessibilityCommand): String = when (command) {
+        is AndroidAccessibilityCommand.Inspect ->
+            "[User requested an Android screen inspection. The screen context is transient and local-only.]"
+        is AndroidAccessibilityCommand.ConfirmPending ->
+            "[User requested confirmation of a pending Android screen action.]"
+        is AndroidAccessibilityCommand.Click ->
+            "[User requested an Android screen tap. The target label is kept out of chat history.]"
+        is AndroidAccessibilityCommand.TypeText ->
+            "[User requested Android screen text entry. The target and typed value are kept out of chat history.]"
+        is AndroidAccessibilityCommand.Scroll ->
+            "[User requested an Android screen scroll action.]"
+    }
 
     fun mayAutoExecute(
         appOptIn: Boolean,

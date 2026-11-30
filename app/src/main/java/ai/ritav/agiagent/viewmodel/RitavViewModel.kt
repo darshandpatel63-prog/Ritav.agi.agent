@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import ai.ritav.agiagent.accessibility.AndroidAccessibilityBridge
 import ai.ritav.agiagent.accessibility.AndroidAccessibilityCommand
+import ai.ritav.agiagent.accessibility.AndroidAccessibilityObservation
 import ai.ritav.agiagent.accessibility.AndroidAccessibilityPolicy
 import ai.ritav.agiagent.data.AiModelRuntimeEngine
 import ai.ritav.agiagent.data.AgentProtocolRuntime
@@ -158,7 +159,7 @@ data class RitavUiState(
     val deviceProfile: DeviceCapabilityProfile? = null,
     val discoveredApps: List<DiscoveredAndroidApp> = emptyList(),
     // Process-only screen observation; never serialize this field to Room or workspace snapshots.
-    val pendingAccessibilityObservation: String? = null,
+    val pendingAccessibilityObservation: AndroidAccessibilityObservation? = null,
     val selectedNodeIds: Set<String> = emptySet(),
     val pendingWireStart: PendingWireStart? = null,
     val activeChatThreadId: String = "",
@@ -326,18 +327,32 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
     init {
         RitavNotificationManager.ensureChannels(application)
         viewModelScope.launch {
-            AndroidAccessibilityBridge.screenObservation.collect { summary ->
-                if (!summary.isNullOrBlank()) {
-                    if (_uiState.value.settings.androidAccessibilityOptIn &&
-                        _uiState.value.activeProject?.isLocalOnly == true
-                    ) {
-                        _uiState.update { it.copy(pendingAccessibilityObservation = summary) }
-                        showBanner("A local screen observation is ready. Ask Ritav about the current screen.")
+            AndroidAccessibilityBridge.screenObservation.collect { observation ->
+                if (observation != null) {
+                    val state = _uiState.value
+                    val sourceProject = state.workspace.projects.firstOrNull { it.id == observation.projectId }
+                    val eligible = AndroidAccessibilityPolicy.mayUseObservation(
+                        appOptIn = state.settings.androidAccessibilityOptIn,
+                        sourceProjectId = observation.projectId,
+                        targetProjectId = sourceProject?.id.orEmpty(),
+                        targetProjectIsLocalOnly = sourceProject?.isLocalOnly == true,
+                        capturedAtMs = observation.capturedAtMs,
+                        nowMs = System.currentTimeMillis()
+                    )
+                    if (eligible) {
+                        _uiState.update { current ->
+                            val liveSource = current.workspace.projects.firstOrNull { it.id == observation.projectId }
+                            if (current.settings.androidAccessibilityOptIn && liveSource?.isLocalOnly == true) {
+                                current.copy(pendingAccessibilityObservation = observation)
+                            } else {
+                                current
+                            }
+                        }
+                        showBanner("A local screen observation is ready for the requesting project. Ask Ritav about that screen within 90 seconds.")
                     } else {
-                        AndroidAccessibilityBridge.clearScreenObservation()
-                        _uiState.update { it.copy(pendingAccessibilityObservation = null) }
-                        showBanner("Screen observation discarded: app consent or LOCAL-ONLY project is no longer active.")
+                        showBanner("Screen observation discarded: app consent, project scope, LOCAL-ONLY mode, or its 90-second window was not valid.")
                     }
+                    AndroidAccessibilityBridge.clearScreenObservation()
                 }
             }
         }
@@ -2222,6 +2237,10 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
     fun sendChatMessage(rawText: String, preferredKeyId: String? = null) {
         val text = rawText.trim()
         if (text.isBlank()) return
+        val parsedAndroidScreenCommand = AndroidAccessibilityPolicy.parseCommand(text)
+        val safeHistoryText = parsedAndroidScreenCommand?.let {
+            AndroidAccessibilityPolicy.redactedPromptSummary(it)
+        } ?: text
         if (_uiState.value.emergencyStopActive) {
             showBanner("Emergency Stop is active. Release E-Stop to resume agent messaging.")
             return
@@ -2277,7 +2296,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             senderName = state.workspace.accountProfile.displayName,
             senderRole = "Owner",
             isUser = true,
-            content = text,
+            content = safeHistoryText,
             timestampMs = now,
             provenanceTag = "User Input"
         )
@@ -2292,7 +2311,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
 
             // Parse @AgentName mentions inside Group War-Room
             val mentionRegex = Regex("""@([A-Za-z0-9_\-]+)""")
-            val mentionTokens = mentionRegex.findAll(text).map { it.groupValues[1].lowercase() }.toSet()
+            val mentionTokens = mentionRegex.findAll(safeHistoryText).map { it.groupValues[1].lowercase() }.toSet()
             val mentionedAgents = if (mentionTokens.isNotEmpty()) {
                 groupAgents.filter { ag ->
                     val firstWord = ag.name.split(" ").first().lowercase()
@@ -2372,14 +2391,19 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             .takeLast(8)
             .map { (if (it.isUser) "user" else "assistant") to it.content }
 
+        val parsedAndroidScreenCommand = AndroidAccessibilityPolicy.parseCommand(text)
+        val safeAgentPromptText = parsedAndroidScreenCommand?.let {
+            AndroidAccessibilityPolicy.redactedPromptSummary(it)
+        } ?: text
+
         for (agent in responders) {
-            // Wrong-Task / Wrong-Agent protection (Blueprint §14)
-            val routingCheck = SecurityEngine.verifyTaskForAgent(agent, project.id, text)
+            // Wrong-Task / Wrong-Agent protection never receives transient screen labels or typed values.
+            val routingCheck = SecurityEngine.verifyTaskForAgent(agent, project.id, safeAgentPromptText)
             if (!routingCheck.accepted) {
                 val suggested = SecurityEngine.findBestRerouteAgent(
                     candidates = _uiState.value.activeProjectAgents,
                     projectId = project.id,
-                    taskDescription = text,
+                    taskDescription = safeAgentPromptText,
                     suggestedRole = routingCheck.suggestedRole,
                     excludeAgentId = agent.id
                 )
@@ -2398,7 +2422,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                             content = routingCheck.explanation,
                             timestampMs = System.currentTimeMillis(),
                             provenanceTag = "Wrong-Agent Guard (§14)",
-                            reroutePayload = text,
+                            reroutePayload = safeAgentPromptText,
                             suggestedAgentId = suggested?.id,
                             suggestedAgentName = suggested?.let { "${it.name} (${it.role})" },
                             rerouteReason = routingCheck.explanation,
@@ -2441,7 +2465,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val recall = vectorRepo.semanticSearch(
-                query = text,
+                query = safeAgentPromptText,
                 projectId = project.id,
                 agentId = agent.id,
                 includeQuarantined = false,
@@ -2481,7 +2505,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
 
             val deepResearchContext = if (deepResearchOn) {
                 _uiState.update { it.copy(streamingStageLabel = "Deep Research: gathering local & web sources...") }
-                gatherDeepResearchContext(project = project, query = text, localRecallHits = recall.hits)
+                gatherDeepResearchContext(project = project, query = safeAgentPromptText, localRecallHits = recall.hits)
             } else null
 
             _uiState.update {
@@ -2505,15 +2529,20 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val storedAccessibilityObservation = _uiState.value.pendingAccessibilityObservation
-            val transientAccessibilityObservation = storedAccessibilityObservation?.takeIf { project.isLocalOnly }
-            if (storedAccessibilityObservation != null && transientAccessibilityObservation == null) {
-                _uiState.update { it.copy(pendingAccessibilityObservation = null) }
-                AndroidAccessibilityBridge.clearScreenObservation()
+            val transientAccessibilityObservation = storedAccessibilityObservation?.takeIf { observation ->
+                AndroidAccessibilityPolicy.mayUseObservation(
+                    appOptIn = _uiState.value.settings.androidAccessibilityOptIn,
+                    sourceProjectId = observation.projectId,
+                    targetProjectId = project.id,
+                    targetProjectIsLocalOnly = project.isLocalOnly,
+                    capturedAtMs = observation.capturedAtMs,
+                    nowMs = System.currentTimeMillis()
+                )
             }
-            if (transientAccessibilityObservation != null) {
-                // Consume the process-only snapshot once. It is never added to chat history or audits.
+            if (storedAccessibilityObservation != null) {
+                // Consume once or discard on project mismatch, opt-out, non-local mode, or expiry.
                 _uiState.update { current ->
-                    if (current.pendingAccessibilityObservation == transientAccessibilityObservation) {
+                    if (current.pendingAccessibilityObservation == storedAccessibilityObservation) {
                         current.copy(pendingAccessibilityObservation = null)
                     } else current
                 }
@@ -2521,10 +2550,10 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val promptForAi = buildString {
-                append(text)
-                if (!transientAccessibilityObservation.isNullOrBlank()) {
+                append(safeAgentPromptText)
+                if (transientAccessibilityObservation != null && transientAccessibilityObservation.text.isNotBlank()) {
                     append("\n\n[User-requested Android screen observation — LOCAL-ONLY, transient, not stored]\n")
-                    append(transientAccessibilityObservation)
+                    append(transientAccessibilityObservation.text)
                 }
                 if (liveActionNote != null) {
                     append("\n\n[Real Device Execution Receipt: $liveActionNote]")
@@ -2594,8 +2623,9 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             // Automatic Continuous Learning Pipeline (Blueprint §40)
-            val learnedTitle = if (!result.blockedByFirewall) {
-                vectorRepo.autoLearnFromInteraction(project.id, agent.id, text)
+            // Screen commands and their transient targets/typed values are never copied into RAG memory.
+            val learnedTitle = if (!result.blockedByFirewall && parsedAndroidScreenCommand == null) {
+                vectorRepo.autoLearnFromInteraction(project.id, agent.id, safeAgentPromptText)
             } else null
             if (learnedTitle != null) {
                 _uiState.update { it.copy(bannerMessage = "Learned locally in Room Vector DB: $learnedTitle") }
@@ -3668,6 +3698,9 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             ?: _uiState.value.activeProject
         val screenCommand = AndroidAccessibilityPolicy.parseCommand(trimmed)
         if (screenCommand != null) {
+            if (isGroup) {
+                return "Android screen control is available only in a direct one-to-one chat."
+            }
             if (_uiState.value.emergencyStopActive) {
                 return "Android screen control is blocked while Emergency Stop is active."
             }
@@ -3683,7 +3716,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             if (project?.isLocalOnly != true) {
                 return "For privacy, Android screen control is available only inside a LOCAL-ONLY project. Switch this project to LOCAL-ONLY; screen text and typed values will not be sent to BYOK/remote AI."
             }
-            val result = AndroidAccessibilityBridge.queueCommand(screenCommand)
+            val result = AndroidAccessibilityBridge.queueCommand(screenCommand, project.id)
             return result.message
         }
 
