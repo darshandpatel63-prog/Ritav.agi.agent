@@ -18,7 +18,7 @@ object AndroidAccessibilityPolicy {
         RegexOption.IGNORE_CASE
     )
     private val highImpactHints = Regex(
-        "send|submit|delete|remove|pay|payment|purchase|buy|transfer|withdraw|install|uninstall|grant|allow|revoke|subscribe|confirm|authorize|publish|post|share|sign.?out|log.?out|સેન્ડ|મોકલ|ડિલીટ|કાઢી|ખરીદ|ચૂકવ|ટ્રાન્સફર|મંજૂર",
+        "send|submit|delete|remove|pay|payment|purchase|buy|transfer|withdraw|install|uninstall|grant|allow|revoke|subscribe|confirm|authorize|publish|post|share|sign.?out|log.?out|checkout|place.?order|add.?to.?cart|sign.?in|log.?in|accept|agree|સેન્ડ|મોકલ|ડિલીટ|કાઢી|ખરીદ|ચૂકવ|ટ્રાન્સફર|મંજૂર",
         RegexOption.IGNORE_CASE
     )
 

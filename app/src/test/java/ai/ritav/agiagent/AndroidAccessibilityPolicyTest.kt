@@ -66,23 +66,28 @@ class AndroidAccessibilityPolicyTest {
         assertTrue(AndroidAccessibilityPolicy.requiresExplicitConfirmation("મોકલ", ""))
         assertFalse(AndroidAccessibilityPolicy.requiresExplicitConfirmation("Open menu", ""))
         assertFalse(AndroidAccessibilityPolicy.requiresExplicitConfirmation("Search", "search_field"))
+        assertTrue(AndroidAccessibilityPolicy.requiresExplicitConfirmation("Checkout", ""))
+        assertTrue(AndroidAccessibilityPolicy.requiresExplicitConfirmation("Place order", ""))
     }
 
     @Test
     fun sensitiveInputsAreNeverEligibleForTypingOrReading() {
-        assertTrue(AndroidAccessibilityPolicy.isSensitiveNode(true, true, ""))
-        assertTrue(AndroidAccessibilityPolicy.isSensitiveNode(false, true, "login.password_input"))
-        assertTrue(AndroidAccessibilityPolicy.isSensitiveNode(false, true, "otp_code"))
-        assertTrue(AndroidAccessibilityPolicy.isSensitiveNode(false, true, "credit_card_number"))
-        assertTrue(AndroidAccessibilityPolicy.isSensitiveNode(false, true, "bank_account_number"))
-        assertTrue(AndroidAccessibilityPolicy.isSensitiveNode(false, true, "attachment_picker"))
-        assertTrue(AndroidAccessibilityPolicy.isSensitiveNode(false, true, "pin_code_field"))
-        assertFalse(AndroidAccessibilityPolicy.isSensitiveNode(false, false, "shipping_address"))
-        assertFalse(AndroidAccessibilityPolicy.isSensitiveNode(false, false, "profile_tab"))
-        assertTrue(AndroidAccessibilityPolicy.isSensitiveNode(false, false, "file_picker_button"))
-        assertTrue(AndroidAccessibilityPolicy.isSensitiveNode(false, false, "bank_transfer_account"))
-        assertFalse(AndroidAccessibilityPolicy.isSensitiveNode(false, true, "search_query"))
-        assertFalse(AndroidAccessibilityPolicy.isSensitiveNode(false, false, "message_text"))
+        assertTrue(AndroidAccessibilityPolicy.isSensitiveNode(true, ""))
+        assertTrue(AndroidAccessibilityPolicy.isSensitiveNode(false, "login.password_input"))
+        assertTrue(AndroidAccessibilityPolicy.isSensitiveNode(false, "otp_code"))
+        assertTrue(AndroidAccessibilityPolicy.isSensitiveNode(false, "credit_card_number"))
+        assertTrue(AndroidAccessibilityPolicy.isSensitiveNode(false, "bank_account_number"))
+        assertTrue(AndroidAccessibilityPolicy.isSensitiveNode(false, "attachment_picker"))
+        assertTrue(AndroidAccessibilityPolicy.isSensitiveNode(false, "pin_code_field"))
+        assertFalse(AndroidAccessibilityPolicy.isSensitiveNode(false, "shipping_address"))
+        assertFalse(AndroidAccessibilityPolicy.isSensitiveNode(false, "profile_tab"))
+        assertTrue(AndroidAccessibilityPolicy.isSensitiveNode(false, "file_picker_button"))
+        assertTrue(AndroidAccessibilityPolicy.isSensitiveNode(false, "bank_transfer_account"))
+        assertTrue(AndroidAccessibilityPolicy.isSensitiveNode(false, "creditCardNumber"))
+        assertTrue(AndroidAccessibilityPolicy.isSensitiveNode(false, "one_time_code"))
+        assertTrue(AndroidAccessibilityPolicy.isSensitiveNode(false, "Verification Code"))
+        assertFalse(AndroidAccessibilityPolicy.isSensitiveNode(false, "search_query"))
+        assertFalse(AndroidAccessibilityPolicy.isSensitiveNode(false, "message_text"))
     }
 
     @Test

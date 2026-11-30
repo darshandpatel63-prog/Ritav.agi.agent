@@ -370,11 +370,11 @@ class RitavAccessibilityService : AccessibilityService() {
                 node.viewIdResourceName,
                 node.className?.toString(),
                 node.contentDescription?.toString(),
-                node.hintText?.toString()
+                node.hintText?.toString(),
+                if (!isEditable) node.text?.toString() else null
             ).joinToString(" ")
             val sensitive = AndroidAccessibilityPolicy.isSensitiveNode(
                 isPassword = node.isPassword,
-                isEditable = isEditable,
                 hints = hints
             )
             val safeText = if (!isEditable && !sensitive) node.text?.toString().orEmpty().trim() else ""
@@ -540,9 +540,10 @@ class RitavAccessibilityService : AccessibilityService() {
                     clickable.viewIdResourceName,
                     clickable.className?.toString(),
                     clickable.contentDescription?.toString(),
-                    clickable.hintText?.toString()
+                    clickable.hintText?.toString(),
+                    clickable.text?.toString()
                 ).joinToString(" ")
-                if (AndroidAccessibilityPolicy.isSensitiveNode(clickable.isPassword, clickable.isEditable, clickableHints)) {
+                if (AndroidAccessibilityPolicy.isSensitiveNode(clickable.isPassword, clickableHints)) {
                     return AndroidAccessibilityResult(false, "Clicks on password, OTP, PIN, payment, bank, file, attachment, and secret controls are blocked.")
                 }
                 if (!clickable.isVisibleToUser || !clickable.isEnabled) {
@@ -558,7 +559,7 @@ class RitavAccessibilityService : AccessibilityService() {
                     candidate.hintText?.toString()
                 ).joinToString(" ")
                 if (!candidate.isEditable ||
-                    AndroidAccessibilityPolicy.isSensitiveNode(candidate.isPassword, true, hints)
+                    AndroidAccessibilityPolicy.isSensitiveNode(candidate.isPassword, hints)
                 ) {
                     return AndroidAccessibilityResult(false, "Typing is blocked for non-editable, password, OTP, PIN, payment, or secret fields.")
                 }
@@ -603,8 +604,14 @@ class RitavAccessibilityService : AccessibilityService() {
         fun visit(node: AccessibilityNodeInfo, depth: Int) {
             if (depth > 8 || visited >= 320 || !node.isVisibleToUser) return
             visited++
-            val hints = listOfNotNull(node.viewIdResourceName, node.className?.toString(), node.contentDescription?.toString(), node.hintText?.toString()).joinToString(" ")
-            val sensitive = AndroidAccessibilityPolicy.isSensitiveNode(node.isPassword, node.isEditable, hints)
+            val hints = listOfNotNull(
+                node.viewIdResourceName,
+                node.className?.toString(),
+                node.contentDescription?.toString(),
+                node.hintText?.toString(),
+                if (!node.isEditable) node.text?.toString() else null
+            ).joinToString(" ")
+            val sensitive = AndroidAccessibilityPolicy.isSensitiveNode(node.isPassword, hints)
             val text = if (!node.isEditable && !sensitive) node.text?.toString().orEmpty() else ""
             val description = if (sensitive) "" else if (node.isEditable) node.hintText?.toString().orEmpty() else node.contentDescription?.toString().orEmpty()
             val resourceId = if (sensitive) "" else node.viewIdResourceName.orEmpty()
