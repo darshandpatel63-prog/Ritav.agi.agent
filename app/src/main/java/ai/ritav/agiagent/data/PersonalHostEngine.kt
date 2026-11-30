@@ -579,7 +579,9 @@ object PersonalHostEngine {
                     // duplicate user-entered text four times inside the 8 KiB host request cap.
                     JsonObject(
                         mapOf(
-                            "target" to JsonPrimitive(target),
+                            // Embed the browser action as JSON instead of a JSON-encoded string.
+                            // This avoids a second escaping expansion against the host's 8 KiB body cap.
+                            "target" to jsonCodec.parseToJsonElement(target),
                             "controllerId" to JsonPrimitive(controllerIdentity.deviceId)
                         )
                     ).toString()

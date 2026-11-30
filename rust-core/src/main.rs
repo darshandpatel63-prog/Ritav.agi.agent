@@ -706,11 +706,18 @@ fn handle_client(
             return;
         }
     };
-    let target = ["target", "app", "url", "command"]
-        .iter()
-        .find_map(|key| payload.get(*key).and_then(Value::as_str))
-        .unwrap_or("")
-        .trim();
+    let target_value = if request.path == "/api/control/browser-action" {
+        // Browser commands are nested JSON values so their content is encoded only once
+        // and does not expand unpredictably against the bounded HTTP request body.
+        payload.get("target").map(Value::to_string).unwrap_or_default()
+    } else {
+        ["target", "app", "url", "command"]
+            .iter()
+            .find_map(|key| payload.get(*key).and_then(Value::as_str))
+            .unwrap_or("")
+            .to_string()
+    };
+    let target = target_value.trim();
 
     let header_controller = request.headers.get("x-ritav-device-id").map(String::as_str);
     let body_controller = payload.get("controllerId").and_then(Value::as_str);
