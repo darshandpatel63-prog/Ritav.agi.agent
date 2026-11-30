@@ -728,28 +728,33 @@ object PersonalHostEngine {
                 # Host owner allowlist defaults to system-info only.
                 ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info"
                 # Optional: explicitly grant app launching and URL opening:
+                # ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info,open-app,open-url"
                 # Optional dedicated Chrome browser control (owner opt-in):
-                # ${'                # ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info,open-app,open-url"
+                # ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info,open-app,open-url,browser-control"
+                # ${'$'}env:RITAV_BROWSER_ALLOWED_ORIGINS = "https://example.com"
+                # ${'$'}env:RITAV_CHROME_DEBUGGING_PORT = "9222"
+                # chrome.exe --remote-debugging-port=9222 --user-data-dir="${'$'}env:LOCALAPPDATA\Ritav\Chrome-Control"
+                # Never attach your everyday browser profile or sign into sensitive accounts.
                 # Never port-forward this plain-HTTP service to the public internet.
                 .\RitavAgiAgent.exe
             """.trimIndent()
             RemoteOsPlatform.MACOS -> """
                 # Ritav Personal Host (macOS); host allowlist defaults to system-info only.
-                RITAV_ALLOWED_CAPABILITIES=system-info RITAV_PORT=$safePort RITAV_BIND_ADDRESS=127.0.0.1 \
+                RITAV_PORT=$safePort RITAV_BIND_ADDRESS=127.0.0.1 \
                   /Applications/RitavAgiAgent.app/Contents/MacOS/ritav-agi-agent
                 # For Tailscale: bind the Tailscale IP and set RITAV_ALLOW_INSECURE_LAN=true.
                 # Optional dedicated Chrome browser control (owner opt-in):
                 # export RITAV_ALLOWED_CAPABILITIES=system-info,open-url,browser-control
                 # export RITAV_BROWSER_ALLOWED_ORIGINS=https://example.com
                 # export RITAV_CHROME_DEBUGGING_PORT=9222
-                # google-chrome --remote-debugging-port=9222 --user-data-dir="$HOME/.local/share/ritav/chrome-control"
+                # open -na "Google Chrome" --args --remote-debugging-port=9222 --user-data-dir="$HOME/Library/Application Support/Ritav/Chrome-Control"
                 # Never attach your everyday browser profile or sign into sensitive accounts.
                 # Never port-forward this plain-HTTP service to the public internet.
                 # Optional: tailscale ip -4
             """.trimIndent()
             RemoteOsPlatform.LINUX -> """
                 # Ritav Personal Host (Linux); host allowlist defaults to system-info only.
-                RITAV_ALLOWED_CAPABILITIES=system-info RITAV_PORT=$safePort RITAV_BIND_ADDRESS=127.0.0.1 \
+                RITAV_PORT=$safePort RITAV_BIND_ADDRESS=127.0.0.1 \
                   ./ritav-agi-agent
                 # For Tailscale: bind the Tailscale IP and set RITAV_ALLOW_INSECURE_LAN=true.
                 # Optional dedicated Chrome browser control (owner opt-in):
