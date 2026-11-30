@@ -1527,6 +1527,7 @@ fun BlueprintGraphScreen(
                     it.kind.equals("Website", ignoreCase = true) &&
                     it.status == ConnectorStatus.CONNECTED
             },
+            availableAgents = uiState.activeProjectAgents,
             browserLogs = uiState.activeProjectBrowserLogs,
             sandboxLogs = uiState.activeProjectSandboxLogs,
             diffProposals = uiState.activeProjectDiffProposals,
