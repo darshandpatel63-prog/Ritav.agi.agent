@@ -130,6 +130,9 @@ fun ComputerUseAndCodingStudioDialog(
     var selectedAction by remember { mutableStateOf(BrowserActionType.NAVIGATE_INSPECT) }
     var cssSelector by remember { mutableStateOf("") }
     var inputValue by remember { mutableStateOf("") }
+    // Sensitive fill values live only in this dialog's memory until the matching approval is used.
+    // They are never copied into persisted BrowserDomActionRecord previews.
+    var pendingFillValues by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var isRunningBrowser by remember { mutableStateOf(false) }
     var selectedHostId by remember(pairedHosts) {
         mutableStateOf(pairedHosts.firstOrNull { !it.revoked }?.id)
@@ -283,27 +286,52 @@ fun ComputerUseAndCodingStudioDialog(
                                 isRunningBrowser = true
                                 try {
                                     if (recOverride != null) {
-                                        onRunBrowserAction(
-                                            recOverride.url,
-                                            recOverride.actionType,
-                                            recOverride.selector,
-                                            recOverride.inputValuePreview,
-                                            true,
-                                            selectedHostId,
-                                            recOverride.websiteConnectorId,
-                                            recOverride.websiteAgentId
-                                        )
+                                        val pendingValue = pendingFillValues[recOverride.id]
+                                        if (recOverride.actionType == BrowserActionType.FILL_INPUT && pendingValue != inputValue) {
+                                            // The value changed or was lost after process recreation. Re-issue
+                                            // a fresh request instead of silently approving stale/empty data.
+                                            pendingFillValues = pendingFillValues - recOverride.id
+                                            val refreshed = onRunBrowserAction(
+                                                recOverride.url,
+                                                recOverride.actionType,
+                                                recOverride.selector,
+                                                inputValue,
+                                                false,
+                                                selectedHostId,
+                                                recOverride.websiteConnectorId,
+                                                recOverride.websiteAgentId
+                                            )
+                                            if (refreshed.status == "PENDING_APPROVAL") {
+                                                pendingFillValues = pendingFillValues + (refreshed.id to inputValue)
+                                            }
+                                        } else {
+                                            val dispatched = onRunBrowserAction(
+                                                recOverride.url,
+                                                recOverride.actionType,
+                                                recOverride.selector,
+                                                if (recOverride.actionType == BrowserActionType.FILL_INPUT) pendingValue.orEmpty() else "",
+                                                true,
+                                                selectedHostId,
+                                                recOverride.websiteConnectorId,
+                                                recOverride.websiteAgentId
+                                            )
+                                            pendingFillValues = pendingFillValues - recOverride.id - dispatched.id
+                                        }
                                     } else {
-                                        onRunBrowserAction(
+                                        val requestedValue = if (selectedAction == BrowserActionType.FILL_INPUT) inputValue else ""
+                                        val requested = onRunBrowserAction(
                                             browserUrl,
                                             selectedAction,
                                             cssSelector,
-                                            inputValue,
+                                            requestedValue,
                                             approved,
                                             selectedHostId,
                                             selectedWebsiteConnectorId,
                                             selectedWebsiteAgentId
                                         )
+                                        if (requested.status == "PENDING_APPROVAL" && selectedAction == BrowserActionType.FILL_INPUT) {
+                                            pendingFillValues = pendingFillValues + (requested.id to requestedValue)
+                                        }
                                     }
                                 } finally {
                                     isRunningBrowser = false
@@ -517,7 +545,7 @@ private fun BrowserDomTabContent(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth().testTag("browser_selector_input")
                         )
-                        if (selectedAction == BrowserActionType.FILL_INPUT || selectedAction == BrowserActionType.SUBMIT_FORM) {
+                        if (selectedAction == BrowserActionType.FILL_INPUT) {
                             OutlinedTextField(
                                 value = inputValue,
                                 onValueChange = onInputValueChange,

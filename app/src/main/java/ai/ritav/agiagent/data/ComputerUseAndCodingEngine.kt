@@ -467,6 +467,33 @@ object ComputerUseAndCodingEngine {
             )
         }
 
+        if (actionType == BrowserActionType.FILL_INPUT && inputValue.isBlank()) {
+            return@withContext BrowserDomActionRecord(
+                id = id,
+                projectId = projectId,
+                url = cleanUrl,
+                actionType = actionType,
+                selector = selector.trim(),
+                status = "BLOCKED_POLICY",
+                extractedDomSummary = "Blocked: Fill Input requires a non-empty value. Enter the value and request approval again.",
+                latencyMs = 1L,
+                timestampMs = System.currentTimeMillis()
+            )
+        }
+        if (actionType != BrowserActionType.FILL_INPUT && inputValue.isNotEmpty()) {
+            return@withContext BrowserDomActionRecord(
+                id = id,
+                projectId = projectId,
+                url = cleanUrl,
+                actionType = actionType,
+                selector = selector.trim(),
+                status = "BLOCKED_POLICY",
+                extractedDomSummary = "Blocked: only Fill Input accepts a text value.",
+                latencyMs = 1L,
+                timestampMs = System.currentTimeMillis()
+            )
+        }
+
         if (actionType.isMutating && !approved) {
             return@withContext BrowserDomActionRecord(
                 id = id,
