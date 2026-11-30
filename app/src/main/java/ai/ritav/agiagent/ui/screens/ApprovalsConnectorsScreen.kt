@@ -445,6 +445,7 @@ fun ApprovalsConnectorsScreen(
             artifacts = uiState.activeProjectArtifacts,
             pairedHosts = uiState.workspace.remoteDevices,
             websiteConnectors = websiteConnectors.filter { it.status == ConnectorStatus.CONNECTED },
+            availableAgents = uiState.workspace.agents.filter { it.projectId == uiState.activeProject?.id },
             browserLogs = uiState.activeProjectBrowserLogs,
             sandboxLogs = uiState.activeProjectSandboxLogs,
             diffProposals = uiState.activeProjectDiffProposals,

@@ -47,6 +47,14 @@ Implemented:
 
 Regression coverage verifies the required capability set for inspection, DOM extraction, click, fill and submit actions, plus rejection of non-HTTPS and credential-bearing origin inputs.
 
+### 5.3 Browser action identity selection and truthful UI
+
+Implemented:
+- The Browser DOM panel now lets the user choose Owner / Manual or one of the agents explicitly assigned to the selected Website connector.
+- The chosen agent ID is passed into the ViewModel and checked against connector assignment, project ownership, connector capability grants, and the agent's own capability grants before an action can proceed.
+- Switching Website connectors clears the previous agent selection so an identity cannot silently carry across origins.
+- UI labels no longer claim a verified browser/accessibility connector. They state that inspection is limited to fetched HTML and JavaScript-rendered pages are not fully supported; desktop browser execution remains unavailable.
+
 ## Remaining work (not yet implemented/verified)
 
 1. Implement a real desktop browser-control endpoint/adapter. The Rust Personal Host currently supports system-info, app launch, URL open and bounded command routes; it does not implement browser DOM click/fill/submit endpoints, so a paired host does not yet provide live browser automation.

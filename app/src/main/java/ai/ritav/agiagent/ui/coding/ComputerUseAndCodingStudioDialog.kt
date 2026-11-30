@@ -68,6 +68,7 @@ import ai.ritav.agiagent.domain.BrowserDomActionRecord
 import ai.ritav.agiagent.domain.CodingDiffProposal
 import ai.ritav.agiagent.domain.ConnectorEntry
 import ai.ritav.agiagent.domain.ConnectorStatus
+import ai.ritav.agiagent.domain.AgentNode
 import ai.ritav.agiagent.domain.GitSandboxCommit
 import ai.ritav.agiagent.domain.ProjectArtifactFile
 import ai.ritav.agiagent.domain.RemoteDeviceBridgeConfig
@@ -87,6 +88,7 @@ fun ComputerUseAndCodingStudioDialog(
     artifacts: List<ProjectArtifactFile>,
     pairedHosts: List<RemoteDeviceBridgeConfig>,
     websiteConnectors: List<ConnectorEntry>,
+    availableAgents: List<AgentNode>,
     browserLogs: List<BrowserDomActionRecord>,
     sandboxLogs: List<SandboxCommandAuditLog>,
     diffProposals: List<CodingDiffProposal>,
@@ -121,6 +123,7 @@ fun ComputerUseAndCodingStudioDialog(
     var selectedWebsiteConnectorId by remember(websiteConnectors) {
         mutableStateOf(websiteConnectors.firstOrNull { it.status == ConnectorStatus.CONNECTED }?.id)
     }
+    var selectedWebsiteAgentId by remember(selectedWebsiteConnectorId) { mutableStateOf<String?>(null) }
     var browserUrl by remember(websiteConnectors) {
         mutableStateOf(websiteConnectors.firstOrNull { it.status == ConnectorStatus.CONNECTED }?.originOrPackage ?: "https://example.com")
     }
@@ -256,8 +259,12 @@ fun ComputerUseAndCodingStudioDialog(
                         selectedWebsiteConnectorId = selectedWebsiteConnectorId,
                         onSelectWebsiteConnector = { id ->
                             selectedWebsiteConnectorId = id
+                            selectedWebsiteAgentId = null
                             websiteConnectors.firstOrNull { it.id == id }?.let { browserUrl = it.originOrPackage }
                         },
+                        availableAgents = availableAgents,
+                        selectedWebsiteAgentId = selectedWebsiteAgentId,
+                        onSelectWebsiteAgent = { selectedWebsiteAgentId = it },
                         browserUrl = browserUrl,
                         onUrlChange = { browserUrl = it },
                         selectedAction = selectedAction,
@@ -295,7 +302,7 @@ fun ComputerUseAndCodingStudioDialog(
                                             approved,
                                             selectedHostId,
                                             selectedWebsiteConnectorId,
-                                            null
+                                            selectedWebsiteAgentId
                                         )
                                     }
                                 } finally {
@@ -367,6 +374,9 @@ private fun BrowserDomTabContent(
     websiteConnectors: List<ConnectorEntry>,
     selectedWebsiteConnectorId: String?,
     onSelectWebsiteConnector: (String) -> Unit,
+    availableAgents: List<AgentNode>,
+    selectedWebsiteAgentId: String?,
+    onSelectWebsiteAgent: (String?) -> Unit,
     browserUrl: String,
     onUrlChange: (String) -> Unit,
     selectedAction: BrowserActionType,
@@ -400,7 +410,7 @@ private fun BrowserDomTabContent(
                         Icon(Icons.Default.GppGood, null, tint = glass.neonCyan, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Verified Browser DOM & Accessibility Connector",
+                            text = "Website HTML Inspection (Limited Browser Engine)",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
@@ -409,7 +419,7 @@ private fun BrowserDomTabContent(
                         text = if (isLocalOnlyProject) {
                             "LOCAL-ONLY privacy mode is ON — outbound web inspection is safely blocked until switched to hybrid project mode."
                         } else {
-                            "Read-only actions parse live HTTPS semantic DOM nodes. Mutating actions (Click / Fill / Submit) always pause for explicit Human Approval before host dispatch."
+                            "Read-only actions inspect fetched HTTPS HTML; JavaScript-rendered pages are not fully supported. Click / Fill / Submit are policy-gated and require explicit approval; desktop browser execution is not available yet."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -440,6 +450,36 @@ private fun BrowserDomTabContent(
                                 )
                             }
                         }
+                    }
+
+                    val selectedConnector = websiteConnectors.firstOrNull { it.id == selectedWebsiteConnectorId }
+                    val assignedAgents = availableAgents.filter { agent -> agent.id in (selectedConnector?.assignedAgentIds ?: emptyList()) }
+                    Text("Execution identity", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilterChip(
+                            selected = selectedWebsiteAgentId == null,
+                            onClick = { onSelectWebsiteAgent(null) },
+                            label = { Text("Owner / Manual", style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier.testTag("browser_agent_owner")
+                        )
+                        assignedAgents.forEach { agent ->
+                            FilterChip(
+                                selected = selectedWebsiteAgentId == agent.id,
+                                onClick = { onSelectWebsiteAgent(agent.id) },
+                                label = { Text(agent.name, style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.testTag("browser_agent_${agent.id}")
+                            )
+                        }
+                    }
+                    if (selectedWebsiteAgentId != null && assignedAgents.none { it.id == selectedWebsiteAgentId }) {
+                        Text("Selected agent is no longer assigned to this website. Choose Owner / Manual or an assigned agent.", color = SolarAmber, style = MaterialTheme.typography.bodySmall)
+                    } else if (assignedAgents.isEmpty()) {
+                        Text("No agents are assigned to this website. Actions run only under the owner/manual identity.", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        Text("Agent actions are checked against both website grants and the agent's own capabilities.", style = MaterialTheme.typography.bodySmall)
                     }
 
                     OutlinedTextField(
