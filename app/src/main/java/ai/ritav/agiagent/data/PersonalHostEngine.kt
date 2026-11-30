@@ -574,16 +574,27 @@ object PersonalHostEngine {
                     "browser-action" -> "/api/control/browser-action"
                     else -> "/api/control/system-info"
                 }
-                val directBody = JsonObject(
-                    mapOf(
-                        "action" to JsonPrimitive(action),
-                        "target" to JsonPrimitive(target),
-                        "command" to JsonPrimitive(target),
-                        "url" to JsonPrimitive(target),
-                        "app" to JsonPrimitive(target),
-                        "controllerId" to JsonPrimitive(controllerIdentity.deviceId)
-                    )
-                ).toString()
+                val directBody = if (action.equals("browser-action", ignoreCase = true)) {
+                    // Browser payloads already contain a structured JSON command. Do not
+                    // duplicate user-entered text four times inside the 8 KiB host request cap.
+                    JsonObject(
+                        mapOf(
+                            "target" to JsonPrimitive(target),
+                            "controllerId" to JsonPrimitive(controllerIdentity.deviceId)
+                        )
+                    ).toString()
+                } else {
+                    JsonObject(
+                        mapOf(
+                            "action" to JsonPrimitive(action),
+                            "target" to JsonPrimitive(target),
+                            "command" to JsonPrimitive(target),
+                            "url" to JsonPrimitive(target),
+                            "app" to JsonPrimitive(target),
+                            "controllerId" to JsonPrimitive(controllerIdentity.deviceId)
+                        )
+                    ).toString()
+                }
                 path to directBody
             }
 
