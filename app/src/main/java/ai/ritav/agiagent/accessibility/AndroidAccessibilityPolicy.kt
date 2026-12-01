@@ -157,6 +157,24 @@ object AndroidAccessibilityPolicy {
             "[User requested an Android screen scroll action.]"
     }
 
+    /**
+     * Queued commands are invalidated whenever the owner's selected app scope changes.
+     * A command must never survive a permission-scope edit and then execute in a newly allowed app.
+     */
+    fun shouldInvalidateQueuedCommand(
+        appOptIn: Boolean,
+        previousAllowedPackages: Set<String>,
+        currentAllowedPackages: Set<String>
+    ): Boolean =
+        !appOptIn || previousAllowedPackages != currentAllowedPackages
+
+    fun shouldInvalidatePendingAction(
+        appOptIn: Boolean,
+        pendingPackageName: String?,
+        currentAllowedPackages: Set<String>
+    ): Boolean =
+        !appOptIn || (pendingPackageName != null && pendingPackageName !in currentAllowedPackages)
+
     fun mayAutoExecute(
         appOptIn: Boolean,
         osServiceEnabled: Boolean,
