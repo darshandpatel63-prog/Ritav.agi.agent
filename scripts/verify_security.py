@@ -74,8 +74,10 @@ def verify_personal_host_security() -> list[str]:
     source = host_path.read_text(encoding="utf-8", errors="ignore")
     personal_client_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/PersonalHostEngine.kt"
     device_bridge_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/DeviceControlBridge.kt"
+    browser_control_path = ROOT / "rust-core/src/browser_control.rs"
     personal_client = personal_client_path.read_text(encoding="utf-8", errors="ignore") if personal_client_path.exists() else ""
     device_bridge = device_bridge_path.read_text(encoding="utf-8", errors="ignore") if device_bridge_path.exists() else ""
+    browser_control = browser_control_path.read_text(encoding="utf-8", errors="ignore") if browser_control_path.exists() else ""
     auto_block = personal_client.partition("RemoteTransportMode.AUTO_FAILOVER -> {")[2].partition("            }\n        }\n        return list")[0]
     checks = {
         "loopback-only default": 'unwrap_or_else(|_| "127.0.0.1".to_string())' in source,
@@ -97,6 +99,12 @@ def verify_personal_host_security() -> list[str]:
         "auto failover excludes unshipped relay": bool(auto_block) and "ENCRYPTED_RELAY" not in auto_block,
         "PersonalHostEngine sends signed nonce requests": "POST|$endpointPath|$tsMs|$nonce|$payloadJson" in personal_client and '"X-Ritav-Nonce", nonce' in personal_client,
         "DeviceControlBridge sends signed nonce requests": "POST|$endpointPath|$timestamp|$nonce|$payload" in device_bridge and '"X-Ritav-Nonce", nonce' in device_bridge,
+        "browser control requires explicit owner approval": 'payload.get("approved").and_then(Value::as_bool) != Some(true)' in browser_control,
+        "browser control is pinned to exact HTTPS origins": "parse_allowed_origins" in browser_control and 'parsed.scheme() != "https"' in browser_control and "allowed_origins.contains(&origin)" in browser_control,
+        "browser DevTools access remains loopback-only": "SocketAddr::from(([127, 0, 0, 1], port))" in browser_control and "validated_websocket_url" in browser_control,
+        "browser DevTools response headers and body are bounded": "MAX_DEVTOOLS_HEADER_BYTES" in browser_control and "MAX_DEVTOOLS_HTTP_BYTES" in browser_control and "read_bounded_http_line" in browser_control,
+        "browser fill rejects native and ARIA read-only fields": "e.readOnly" in browser_control and "aria-readonly" in browser_control,
+        "browser form mutations reject cross-origin destinations": "Cross-origin links are blocked." in browser_control and "Cross-origin form submission is blocked." in browser_control,
     }
     return [f"Personal Host security check failed: {label}" for label, passed in checks.items() if not passed]
 
