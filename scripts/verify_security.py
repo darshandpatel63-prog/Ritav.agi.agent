@@ -111,7 +111,8 @@ def verify_personal_host_security() -> list[str]:
         "HTML extraction suppresses non-content script/style/template tags": "nonContentHtmlTags" in computer_use and '"script", "style", "noscript", "template"' in computer_use,
         "HTML extraction filters hidden and sensitive form fields": "isVisibleHtmlAttributes" in computer_use and '"hidden", "password", "file"' in computer_use and "csrf" in computer_use,
         "HTML extraction input and output are bounded": "MAX_BROWSER_PAGE_BYTES" in computer_use and "maxElements.coerceIn(0, 60)" in computer_use,
-        "HTML extraction excludes active link schemes": "javascript:" in computer_use and "data:" in computer_use and "vbscript:" in computer_use and "file:" in computer_use,
+        "HTML extraction sanitizes link URLs before summarizing": "safeSummaryHref" in computer_use and "parsed.rawUserInfo.isNullOrBlank()" in computer_use and "parsed.path" in computer_use,
+        "HTML extraction excludes active link schemes": "scheme == \"http\"" in computer_use and "scheme == \"https\"" in computer_use and "Only HTTP(S) and relative links are summarized." in computer_use,
         "HTML extraction decodes numeric and common entities": "htmlEntityRegex" in computer_use and "Character.toChars(codePoint)" in computer_use,
     }
     return [f"Personal Host security check failed: {label}" for label, passed in checks.items() if not passed]
