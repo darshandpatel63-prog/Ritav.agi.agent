@@ -1134,6 +1134,7 @@ object ComputerUseAndCodingEngine {
         val output = StringBuilder(html.length)
         val stack = mutableListOf<HtmlVisibilityFrame>()
         var cursor = 0
+        var malformedComment = false
 
         for (match in htmlTagTokenRegex.findAll(html)) {
             val textStart = cursor
@@ -1144,7 +1145,13 @@ object ComputerUseAndCodingEngine {
 
             val token = match.value
             cursor = match.range.last + 1
-            if (token.startsWith("<!--")) continue
+            if (token.startsWith("<!--")) {
+                if (!token.endsWith("-->")) {
+                    malformedComment = true
+                    break
+                }
+                continue
+            }
 
             val parsed = htmlTagNameRegex.find(token)
             if (parsed == null) {
@@ -1172,7 +1179,7 @@ object ComputerUseAndCodingEngine {
             if (!hidden) output.append(token)
         }
 
-        if (cursor < html.length && stack.none { it.hidden }) {
+        if (cursor < html.length && stack.none { it.hidden } && !malformedComment) {
             output.append(html, cursor, html.length)
         }
         return output.toString()
