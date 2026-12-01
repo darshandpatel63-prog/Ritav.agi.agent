@@ -60,3 +60,27 @@ A saved connector is a credential boundary, not merely a URL shortcut.
 - Workspace backups redact legacy path credentials and disable connectors that require Keystore secrets. Imported connectors remain disabled until the owner recreates/re-enters the credential; Android Keystore keys are never exported.
 - Connector request bodies are limited to 512 KiB and response bodies are bounded before allocation. MCP responses are limited to 256 KiB and A2A Agent Cards to 128 KiB. Redirects remain disabled.
 - Authenticated connector credentials (including URL-path, bearer, API-key, query-param and Basic auth) are redacted from response bodies, extracted values, response-header values and transport errors. Common credential-bearing response headers are not exposed to the UI.
+
+
+## Built-in API presets
+
+The following presets configure official HTTPS API endpoints. The owner must supply a credential they created or obtained from the provider; Ritav stores it in Android Keystore and never embeds it in a graph label or exported workspace.
+
+| Preset | Default endpoint | Authentication | Test request |
+|---|---|---|---|
+| GitLab REST API | `https://gitlab.com/api/v4` | `PRIVATE-TOKEN` header | `GET /user` |
+| Figma REST API | `https://api.figma.com/v1` | `X-Figma-Token` header | `GET /me` |
+| Slack Web API | `https://slack.com/api` | Bearer token | `POST /auth.test` |
+| Microsoft Graph | `https://graph.microsoft.com/v1.0` | Delegated Bearer token | `GET /me` |
+| Linear GraphQL API | `https://api.linear.app/graphql` | Raw API key in `Authorization` | GraphQL `viewer` query |
+
+Official API references:
+- GitLab REST authentication: https://docs.gitlab.com/api/rest/authentication/
+- Figma REST authentication: https://developers.figma.com/docs/rest-api/authentication/
+- Slack `auth.test`: https://docs.slack.dev/reference/methods/auth.test/
+- Microsoft Graph `GET /me`: https://learn.microsoft.com/en-us/graph/api/user-get?view=graph-rest-1.0
+- Linear GraphQL getting started: https://linear.app/developers/graphql?noRedirect=1
+
+These are API presets, not complete OAuth integrations. Ritav does not currently run the providers' OAuth consent/refresh flows for these presets. For Microsoft Graph, `/me` requires a delegated user token and is not an app-only token test. The Figma `/me` check requires the token to have the provider's `current_user:read` permission. The user remains responsible for granting only the scopes needed for the intended actions.
+
+An API preset does not automate a provider's native mobile app or desktop editor. Blender, Unity, Unreal Engine, IDEs and locally installed creative tools require a separately installed, paired and permission-scoped local adapter; do not treat an HTTPS API preset as that adapter. All normal connector controls still apply: project isolation, explicit user consent, origin checks, LOCAL-ONLY blocking, Keystore storage, bounded responses and revocation.

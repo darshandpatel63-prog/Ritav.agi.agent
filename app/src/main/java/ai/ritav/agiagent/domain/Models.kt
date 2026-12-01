@@ -775,6 +775,49 @@ enum class BuiltInConnectorPreset(
         defaultMethod = "POST",
         sampleBody = """{"content": "{{input}}"}"""
     ),
+    GITLAB(
+        displayName = "GitLab REST API",
+        defaultBaseUrl = "https://gitlab.com/api/v4",
+        defaultAuthType = ConnectorAuthType.API_KEY_HEADER,
+        defaultAuthHeaderName = "PRIVATE-TOKEN",
+        defaultHeaders = mapOf("Accept" to "application/json"),
+        testPath = "/user"
+    ),
+    FIGMA(
+        displayName = "Figma REST API",
+        defaultBaseUrl = "https://api.figma.com/v1",
+        defaultAuthType = ConnectorAuthType.API_KEY_HEADER,
+        defaultAuthHeaderName = "X-Figma-Token",
+        defaultHeaders = mapOf("Accept" to "application/json"),
+        testPath = "/me"
+    ),
+    SLACK_WEB_API(
+        displayName = "Slack Web API",
+        defaultBaseUrl = "https://slack.com/api",
+        defaultAuthType = ConnectorAuthType.BEARER_TOKEN,
+        defaultAuthHeaderName = "Authorization",
+        defaultHeaders = mapOf("Content-Type" to "application/json"),
+        testPath = "/auth.test",
+        defaultMethod = "POST"
+    ),
+    MICROSOFT_GRAPH(
+        displayName = "Microsoft Graph",
+        defaultBaseUrl = "https://graph.microsoft.com/v1.0",
+        defaultAuthType = ConnectorAuthType.BEARER_TOKEN,
+        defaultAuthHeaderName = "Authorization",
+        defaultHeaders = mapOf("Accept" to "application/json"),
+        testPath = "/me"
+    ),
+    LINEAR_GRAPHQL(
+        displayName = "Linear GraphQL API",
+        defaultBaseUrl = "https://api.linear.app/graphql",
+        defaultAuthType = ConnectorAuthType.API_KEY_HEADER,
+        defaultAuthHeaderName = "Authorization",
+        defaultHeaders = mapOf("Content-Type" to "application/json"),
+        testPath = "",
+        defaultMethod = "GRAPHQL",
+        sampleBody = """query RitavViewer { viewer { id name email } }"""
+    ),
     NOTION(
         displayName = "Notion API",
         defaultBaseUrl = "https://api.notion.com/v1",

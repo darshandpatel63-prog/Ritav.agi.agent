@@ -81,7 +81,7 @@ import kotlinx.coroutines.launch
 
 /**
  * Phase 3 Integrations Hub Dialog:
- * 1) Saved Connectors (GitHub, Telegram, Slack, Discord, Notion, GraphQL, Custom REST — Keystore-backed auth)
+ * 1) Saved Connectors (communication, developer and design APIs — Keystore-backed auth)
  * 2) Universal REST & GraphQL Live Test Console
  * 3) OpenAPI 3.x / Swagger 2.0 Spec Importer (SAF file picker, paste JSON, or HTTPS URL) -> 1-tap Blueprint Node spawner
  */
