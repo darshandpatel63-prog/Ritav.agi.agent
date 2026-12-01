@@ -14,7 +14,7 @@ use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
-use tungstenite::{client, Message, WebSocket};
+use tungstenite::{accept, client, Message, WebSocket};
 use url::{Host, Url};
 
 const MAX_DEVTOOLS_HTTP_BYTES: usize = 512 * 1024;
@@ -501,6 +501,107 @@ mod tests {
         )
     }
 
+    fn spawn_mock_devtools(
+        target_url: String,
+        active_url: String,
+        ready_state: &'static str,
+    ) -> (u16, std::thread::JoinHandle<Vec<String>>) {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let (mut http, _) = listener.accept().unwrap();
+            let mut http_reader = BufReader::new(http.try_clone().unwrap());
+            let mut request = Vec::new();
+            let mut byte = [0u8; 1];
+            while request.len() < 8_192 && !request.ends_with(b"\r\n\r\n") {
+                match http_reader.read(&mut byte) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => request.push(byte[0]),
+                }
+            }
+            drop(http_reader);
+
+            let target_body = json!([{
+                "type": "page",
+                "url": target_url,
+                "webSocketDebuggerUrl": format!("ws://127.0.0.1:{port}/devtools/page/mock")
+            }]).to_string();
+            write!(
+                http,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                target_body.len(),
+                target_body
+            ).unwrap();
+            drop(http);
+
+            let (websocket_stream, _) = listener.accept().unwrap();
+            let mut websocket = accept(websocket_stream).unwrap();
+            let active_origin = Url::parse(&active_url).unwrap().origin().ascii_serialization();
+            let mut methods = Vec::new();
+
+            loop {
+                let message = match websocket.read() {
+                    Ok(message) => message,
+                    Err(_) => break,
+                };
+                let text = match message {
+                    Message::Text(text) => text.to_string(),
+                    Message::Ping(payload) => {
+                        let _ = websocket.send(Message::Pong(payload));
+                        continue;
+                    }
+                    Message::Close(_) => break,
+                    _ => continue,
+                };
+                let request: Value = match serde_json::from_str(&text) {
+                    Ok(value) => value,
+                    Err(_) => break,
+                };
+                let id = request.get("id").and_then(Value::as_u64).unwrap_or(0);
+                let method = request.get("method").and_then(Value::as_str).unwrap_or("").to_string();
+                methods.push(method);
+
+                let response = match id {
+                    10 => json!({"id":10,"result":{}}),
+                    11 => json!({"id":11,"result":{"frameTree":{"frame":{"id":"frame-1"}}}}),
+                    12 => json!({"id":12,"result":{"executionContextId":7}}),
+                    1 => json!({
+                        "id":1,
+                        "result":{
+                            "result":{
+                                "type":"object",
+                                "value":{
+                                    "href":active_url,
+                                    "origin":active_origin,
+                                    "ready":ready_state
+                                }
+                            }
+                        }
+                    }),
+                    2 => json!({
+                        "id":2,
+                        "result":{
+                            "result":{
+                                "type":"string",
+                                "value":"Action dispatched; the website response is not verified."
+                            }
+                        }
+                    }),
+                    _ => break,
+                };
+                if websocket.send(Message::Text(response.to_string().into())).is_err() {
+                    break;
+                }
+                if id == 2 || (id == 1 && (active_url != target_url || ready_state == "loading")) {
+                    break;
+                }
+            }
+            let _ = websocket.close(None);
+            methods
+        });
+        (port, handle)
+    }
+
     #[test]
     fn browser_allowlist_accepts_only_exact_bare_https_origins() {
         let origins = allowed();
@@ -670,6 +771,60 @@ mod tests {
 
         let unavailable = devtools_http_response("503 Service Unavailable", "Content-Length: 0", "");
         assert!(read_targets_from_local_reply(unavailable).unwrap_err().contains("HTTP 200"));
+    }
+
+    #[test]
+    fn mock_cdp_dispatches_only_after_exact_tab_revalidation() {
+        let desired_url = "https://example.com/app".to_string();
+        let (port, server) = spawn_mock_devtools(
+            desired_url.clone(),
+            desired_url.clone(),
+            "complete",
+        );
+        assert!(port >= 1_024);
+
+        let request = payload("CLICK_SELECTOR", &desired_url, "#continue", "", true);
+        let result = execute_browser_action(&request, &allowed(), port).unwrap();
+        assert!(result.contains("CLICK_SELECTOR"));
+        assert!(result.contains("not verified"));
+
+        let methods = server.join().unwrap();
+        assert_eq!(
+            methods,
+            vec![
+                "Page.enable",
+                "Page.getFrameTree",
+                "Page.createIsolatedWorld",
+                "Runtime.evaluate",
+                "Runtime.evaluate"
+            ]
+        );
+    }
+
+    #[test]
+    fn mock_cdp_aborts_when_the_active_tab_changes_or_is_still_loading() {
+        let desired_url = "https://example.com/app".to_string();
+        let changed_url = "https://example.com/other".to_string();
+        let (port, server) = spawn_mock_devtools(
+            desired_url.clone(),
+            changed_url,
+            "complete",
+        );
+        let request = payload("CLICK_SELECTOR", &desired_url, "#continue", "", true);
+        assert!(execute_browser_action(&request, &allowed(), port).unwrap_err().contains("active browser tab changed"));
+        let methods = server.join().unwrap();
+        assert_eq!(methods.last().map(String::as_str), Some("Runtime.evaluate"));
+        assert_eq!(methods.iter().filter(|method| method.as_str() == "Runtime.evaluate").count(), 1);
+
+        let (port, server) = spawn_mock_devtools(
+            desired_url.clone(),
+            desired_url.clone(),
+            "loading",
+        );
+        let request = payload("CLICK_SELECTOR", &desired_url, "#continue", "", true);
+        assert!(execute_browser_action(&request, &allowed(), port).unwrap_err().contains("still loading"));
+        let methods = server.join().unwrap();
+        assert_eq!(methods.iter().filter(|method| method.as_str() == "Runtime.evaluate").count(), 1);
     }
 
     #[test]
