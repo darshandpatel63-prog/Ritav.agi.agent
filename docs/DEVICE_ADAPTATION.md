@@ -35,8 +35,6 @@ Protect the device and pause heavy work.
 
 Logical agents are unlimited only within resource practicality. Physical execution is bounded.
 
-AndroidX WorkManager periodic schedules have a 15-minute minimum and are not exact wall-clock alarms. Each scheduled work item is bound to one persisted SCHEDULE_TRIGGER node ID; a missing or changed trigger fails closed instead of falling back to every project root. Periodic execution requires Battery Not Low and Storage Not Low constraints.
-
 Example:
 100 agents can exist while only 4 perform heavy inference concurrently.
 
@@ -60,6 +58,18 @@ When device conditions normalize:
 ## Hysteresis
 
 Use a higher pause threshold and a lower resume threshold plus cooldown to avoid oscillation.
+
+## Scoped sleep and wake
+
+- Sleep deadlines are persisted per agent as absolute timestamps; the countdown is derived from the earliest saved deadline and restored after process restart.
+- Sleep requests affect only idle READY or PAUSED agents in the selected scope. Working agents and agents with unresolved approvals are never force-paused.
+- Automatic wake applies only to agents whose own deadline has expired and whose auto-resume flag is enabled. Manual wake applies only to the selected agent, project, or workspace scope.
+- Wake verifies saved workspace state, project ownership, current thermal/battery/RAM limits, unresolved approvals, scoped vector context, and the selected GGUF file when one is configured.
+- The final wake operation rechecks status, approval and deadline to prevent stale state changes. Workflow checkpoints remain paused for explicit resume; no workflow queue is claimed to have run automatically.
+
+## Durable periodic scheduler
+
+AndroidX WorkManager periodic schedules have a 15-minute minimum and are not exact wall-clock alarms. Each scheduled workflow is tied to its explicit SCHEDULE_TRIGGER node ID and requires Battery Not Low and Storage Not Low constraints.
 
 ## Platform limitation
 

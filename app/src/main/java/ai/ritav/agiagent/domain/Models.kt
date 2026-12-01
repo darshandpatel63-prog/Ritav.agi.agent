@@ -282,6 +282,8 @@ data class AgentNode(
     val outputPorts: List<AgentPort> = defaultOutputPorts(),
     val capabilities: List<WebsiteCapability> = listOf(WebsiteCapability.READ, WebsiteCapability.DRAFT),
     val sleepMinutesRemaining: Int? = null,
+    /** Persisted absolute wake deadline; null is an untimed/manual sleep. */
+    val sleepUntilMs: Long? = null,
     val autoResumeEnabled: Boolean = true,
     val isCeo: Boolean = false,
     val ceoScopeDomain: String = "",

@@ -4810,102 +4810,247 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun scheduleScopedSleep(scope: String, targetAgentId: String?, minutes: Int) {
-        val safeMins = minutes.coerceAtLeast(1)
-        val proj = _uiState.value.activeProject ?: return
+        val safeMins = minutes.coerceIn(1, 24 * 60)
+        val current = _uiState.value
+        val project = current.activeProject ?: return
         val now = System.currentTimeMillis()
+        val deadline = now + safeMins * 60_000L
+        val eligibleIds = DeviceAutomationPolicy.eligibleToSleep(
+            agents = current.workspace.agents,
+            scope = scope,
+            activeProjectId = project.id,
+            targetAgentId = targetAgentId
+        ).map { it.id }.toSet()
+        if (eligibleIds.isEmpty()) {
+            showBanner("No idle eligible agents in this scope. Working agents and agents awaiting approval were left untouched.")
+            return
+        }
+
         commitWorkspace { ws ->
             ws.copy(
-                agents = ws.agents.map { ag ->
-                    val shouldSleep = when (scope) {
-                        "AGENT" -> ag.id == targetAgentId
-                        "PROJECT" -> ag.projectId == proj.id
-                        else -> true // WORKSPACE
-                    }
-                    if (shouldSleep && ag.category == NodeCategory.AGENT) {
-                        ag.copy(
+                agents = ws.agents.map { agent ->
+                    if (agent.id in eligibleIds) {
+                        agent.copy(
                             status = AgentStatus.SLEEPING,
                             sleepMinutesRemaining = safeMins,
-                            currentTaskSummary = "Checkpoint saved • Sleeping ${safeMins}m (Auto-Resume armed)"
+                            sleepUntilMs = deadline,
+                            currentTaskSummary = "Scheduled sleep • wake deadline saved"
                         )
-                    } else ag
+                    } else agent
                 },
                 audits = listOf(
                     AuditEvent(
                         id = "aud_${UUID.randomUUID().toString().take(6)}",
-                        projectId = proj.id,
-                        category = "SCHEDULER_24X7",
-                        summary = "Scheduled $scope sleep for ${safeMins}m with atomic checkpoint & auto-resume (§33).",
+                        projectId = project.id,
+                        category = "SCHEDULER_24x7",
+                        summary = "Scheduled $scope sleep for ${safeMins}m for ${eligibleIds.size} idle agents; running and approval-blocked agents were not changed.",
                         provenance = "24x7 Scheduler",
                         timestampMs = now
                     )
                 ) + ws.audits
             )
         }
-        _uiState.update { it.copy(workspaceSleepSecondsRemaining = safeMins * 60) }
-        showBanner("Atomic checkpoint saved! $scope sleeping for ${safeMins}m (auto-resume armed).")
+        val remaining = DeviceAutomationPolicy.secondsUntilNextWake(_uiState.value.workspace.agents, now)
+        _uiState.update { it.copy(workspaceSleepSecondsRemaining = remaining) }
+        showBanner("Sleep scheduled for ${eligibleIds.size} idle agents in $scope for ${safeMins} minutes. Existing work was not interrupted.")
     }
 
-    fun runEightStepAutoResume(scopeLabel: String = "Active Workspace") {
-        if (_uiState.value.autoResumeState.isRunning) return
-        val steps = listOf(
-            "1. Load Atomic Checkpoint from local Room SQLite",
-            "2. Verify Project Isolation & Zero-Trust boundaries",
-            "3. Check Hysteresis Thermal Governor & battery budget",
-            "4. Revalidate Scoped Connector & Website permissions",
-            "5. Rehydrate Local Room Vector DB semantic context",
-            "6. Verify Shared Local Model SHA-256 integrity",
-            "7. Wake scoped Ritavino agents cleanly",
-            "8. Resume non-blocking durable task queues!"
+    fun runEightStepAutoResume(
+        scope: String = "WORKSPACE",
+        targetAgentId: String? = null,
+        expiredOnly: Boolean = false
+    ) {
+        val before = _uiState.value
+        if (before.autoResumeState.isRunning) return
+        val now = System.currentTimeMillis()
+        val initialTargets = DeviceAutomationPolicy.sleepingTargets(
+            agents = before.workspace.agents,
+            scope = scope,
+            activeProjectId = before.workspace.activeProjectId,
+            targetAgentId = targetAgentId,
+            nowMs = now,
+            expiredOnly = expiredOnly
         )
+        if (initialTargets.isEmpty()) {
+            showBanner("No sleeping agents match the selected scope and wake condition.")
+            return
+        }
+        val expectedDeadlines = initialTargets.associate { it.id to it.sleepUntilMs }
+        val steps = listOf(
+            "Load saved workspace state",
+            "Check project and agent scope",
+            "Refresh thermal and battery budget",
+            "Revalidate pending approvals",
+            "Rehydrate private vector context",
+            "Verify selected local model file",
+            "Wake only eligible agents",
+            "Keep workflow checkpoints paused"
+        )
+
         viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    autoResumeState = AutoResumeChecklistState(
+            suspend fun updateStep(index: Int, detail: String) {
+                _uiState.update { state ->
+                    state.copy(autoResumeState = state.autoResumeState.copy(
                         isRunning = true,
-                        activeStepIndex = 0,
-                        scopeLabel = scopeLabel,
-                        statusNote = steps[0],
+                        activeStepIndex = index,
+                        scopeLabel = scope,
+                        statusNote = "${index + 1}. ${steps[index]} — $detail",
                         completed = false
-                    )
-                )
+                    ))
+                }
             }
-            val stepDelay = if (_uiState.value.settings.reducedMotion) 80L else 260L
-            for (i in steps.indices) {
-                _uiState.update {
-                    it.copy(
-                        autoResumeState = it.autoResumeState.copy(
-                            activeStepIndex = i,
-                            statusNote = steps[i]
+            suspend fun blockAt(index: Int, reason: String) {
+                _uiState.update { state ->
+                    state.copy(autoResumeState = state.autoResumeState.copy(
+                        isRunning = false,
+                        activeStepIndex = index,
+                        scopeLabel = scope,
+                        statusNote = "Blocked at step ${index + 1}: $reason",
+                        completed = false
+                    ))
+                }
+                showBanner("Auto-resume blocked: $reason")
+            }
+
+            try {
+                updateStep(0, "reading the local Room workspace checkpoint")
+                val persisted = withContext(Dispatchers.IO) {
+                    workspaceRepo.loadOrSeed { SeedWorkspaceFactory.createInitialWorkspace() }
+                }
+                val persistedTargets = DeviceAutomationPolicy.sleepingTargets(
+                    agents = persisted.agents,
+                    scope = scope,
+                    activeProjectId = before.workspace.activeProjectId,
+                    targetAgentId = targetAgentId,
+                    nowMs = System.currentTimeMillis(),
+                    expiredOnly = expiredOnly
+                ).filter { it.id in expectedDeadlines && expectedDeadlines[it.id] == it.sleepUntilMs }
+                if (persistedTargets.isEmpty()) {
+                    blockAt(0, "the saved sleep checkpoint or target scope changed; nothing was woken.")
+                    return@launch
+                }
+
+                updateStep(1, "confirming saved project ownership")
+                val savedProjectIds = persisted.projects.map { it.id }.toSet()
+                val scopeTargets = persistedTargets.filter { it.projectId in savedProjectIds }
+                if (scopeTargets.isEmpty()) {
+                    blockAt(1, "a selected agent no longer belongs to a saved project.")
+                    return@launch
+                }
+
+                updateStep(2, "reading current Android thermal and battery sensors")
+                val profile = withContext(Dispatchers.IO) { telemetryProvider.captureProfile() }
+                _uiState.update { it.copy(deviceProfile = profile) }
+                val live = _uiState.value
+                val thermalBlocked = live.settings.governorMode == GovernorMode.EMERGENCY ||
+                    live.hysteresisState.isThrottledByHysteresis ||
+                    profile.thermalSeverity >= 3 ||
+                    profile.batteryTempC >= live.hysteresisState.highTempPauseC ||
+                    profile.batteryPct <= 15 ||
+                    profile.availRamMb < 256L
+                if (thermalBlocked) {
+                    blockAt(2, "thermal, low battery, low RAM, or emergency governor protection is active.")
+                    return@launch
+                }
+
+                updateStep(3, "checking unresolved approvals")
+                val unresolvedApprovalIds = persisted.approvals
+                    .filter { it.resolvedChoice == null }
+                    .map { it.agentId }
+                    .toSet()
+                val approvalSafeTargets = scopeTargets.filter {
+                    !it.hasPendingApproval && it.id !in unresolvedApprovalIds
+                }
+                if (approvalSafeTargets.isEmpty()) {
+                    blockAt(3, "all selected agents are awaiting an unresolved owner approval.")
+                    return@launch
+                }
+
+                updateStep(4, "refreshing scoped local vector context")
+                for (agent in approvalSafeTargets) {
+                    vectorRepo.semanticSearch(
+                        query = "",
+                        projectId = agent.projectId,
+                        agentId = agent.id,
+                        topK = 1,
+                        minScore = 0f
+                    )
+                }
+
+                updateStep(5, "checking selected local GGUF file when configured")
+                val activeModelId = LocalGgufModelRuntime.activeModelId(getApplication())
+                val localModelNeeded = approvalSafeTargets.any { it.providerType == ProviderType.ON_DEVICE_LOCAL }
+                if (localModelNeeded && !activeModelId.isNullOrBlank()) {
+                    val integrityOk = LocalGgufModelRuntime.verifyModelIntegrity(getApplication(), activeModelId)
+                    if (!integrityOk) {
+                        blockAt(5, "the selected local GGUF failed its SHA-256 or header check.")
+                        return@launch
+                    }
+                }
+
+                updateStep(6, "rechecking target status, deadlines and approvals")
+                val finalNow = System.currentTimeMillis()
+                val finalWorkspace = withContext(Dispatchers.IO) {
+                    workspaceRepo.loadOrSeed { SeedWorkspaceFactory.createInitialWorkspace() }
+                }
+                val finalApprovalIds = finalWorkspace.approvals
+                    .filter { it.resolvedChoice == null }
+                    .map { it.agentId }
+                    .toSet()
+                val allowedIds = approvalSafeTargets.map { it.id }.toSet()
+                val wakeIds = finalWorkspace.agents.filter { agent ->
+                    agent.id in allowedIds &&
+                        agent.status == AgentStatus.SLEEPING &&
+                        !agent.hasPendingApproval &&
+                        agent.id !in finalApprovalIds &&
+                        expectedDeadlines[agent.id] == agent.sleepUntilMs &&
+                        (!expiredOnly || (agent.autoResumeEnabled && agent.sleepUntilMs?.let { it <= finalNow } == true))
+                }.map { it.id }.toSet()
+                if (wakeIds.isEmpty()) {
+                    blockAt(6, "the sleep deadline, agent status, or approval state changed during verification.")
+                    return@launch
+                }
+
+                commitWorkspace(recordUndo = false) { workspace ->
+                    val approvalsPendingAtCommit = workspace.approvals
+                        .filter { it.resolvedChoice == null }
+                        .map { it.agentId }
+                        .toSet()
+                    workspace.copy(
+                        agents = workspace.agents.map { agent ->
+                            if (agent.id in wakeIds && agent.status == AgentStatus.SLEEPING &&
+                                !agent.hasPendingApproval && agent.id !in approvalsPendingAtCommit &&
+                                expectedDeadlines[agent.id] == agent.sleepUntilMs
+                            ) {
+                                agent.copy(
+                                    status = AgentStatus.READY,
+                                    sleepMinutesRemaining = null,
+                                    sleepUntilMs = null,
+                                    currentTaskSummary = "Woken after owner-controlled 8-step verification; workflow checkpoints remain paused"
+                                )
+                            } else agent
+                        }
+                    )
+                }
+
+                updateStep(7, "workflow checkpoints remain available for explicit resume")
+                val remaining = DeviceAutomationPolicy.secondsUntilNextWake(_uiState.value.workspace.agents, System.currentTimeMillis())
+                _uiState.update { state ->
+                    state.copy(
+                        workspaceSleepSecondsRemaining = remaining,
+                        autoResumeState = state.autoResumeState.copy(
+                            isRunning = false,
+                            activeStepIndex = 7,
+                            scopeLabel = scope,
+                            statusNote = "Completed: ${wakeIds.size} agents woke safely. Workflow checkpoints remain paused for explicit resume.",
+                            completed = true
                         )
                     )
                 }
-                delay(stepDelay)
+                showBanner("Safe wake completed for ${wakeIds.size} selected agents. No workflow actions were auto-executed.")
+            } catch (error: Exception) {
+                blockAt(0, error.message?.take(180) ?: "a local safety check failed.")
             }
-            commitWorkspace(recordUndo = false) { ws ->
-                ws.copy(
-                    agents = ws.agents.map { ag ->
-                        if (ag.status == AgentStatus.SLEEPING) {
-                            ag.copy(
-                                status = AgentStatus.READY,
-                                sleepMinutesRemaining = null,
-                                currentTaskSummary = "Resumed safely via 8-step checkpoint checklist (§34)"
-                            )
-                        } else ag
-                    }
-                )
-            }
-            _uiState.update {
-                it.copy(
-                    workspaceSleepSecondsRemaining = 0,
-                    autoResumeState = it.autoResumeState.copy(
-                        isRunning = false,
-                        activeStepIndex = 7,
-                        statusNote = "All 8 safe auto-resume checks passed! Sleeping agents restored cleanly.",
-                        completed = true
-                    )
-                )
-            }
-            showBanner("8-Step Safe Auto-Resume completed — sleeping agents are Ready!")
         }
     }
 

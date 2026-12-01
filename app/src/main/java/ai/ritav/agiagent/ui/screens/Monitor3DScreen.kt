@@ -133,7 +133,7 @@ fun Monitor3DScreen(
                 reducedMotion = uiState.settings.reducedMotion,
                 onTogglePause = { viewModel.toggleAgentPause(it) },
                 onSleepAgent = { agentId, mins -> viewModel.scheduleScopedSleep("AGENT", agentId, mins) },
-                onWakeWorkspace = { viewModel.runEightStepAutoResume("Selected Agent") }
+                onWakeWorkspace = { viewModel.runEightStepAutoResume(scope = "WORKSPACE", expiredOnly = false) }
             )
         }
 
@@ -172,7 +172,7 @@ fun Monitor3DScreen(
                 autoResumeState = uiState.autoResumeState,
                 reducedMotion = uiState.settings.reducedMotion,
                 onScheduleSleep = { scope, agentId, mins -> viewModel.scheduleScopedSleep(scope, agentId, mins) },
-                onRunAutoResume = { scopeLabel -> viewModel.runEightStepAutoResume(scopeLabel) }
+                onRunAutoResume = { scope, agentId -> viewModel.runEightStepAutoResume(scope = scope, targetAgentId = agentId, expiredOnly = false) }
             )
         }
 

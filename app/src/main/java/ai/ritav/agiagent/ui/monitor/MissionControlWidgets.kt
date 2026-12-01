@@ -64,6 +64,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ai.ritav.agiagent.domain.AgentNode
+import ai.ritav.agiagent.domain.AgentStatus
 import ai.ritav.agiagent.domain.AutoResumeChecklistState
 import ai.ritav.agiagent.domain.DeviceCapabilityProfile
 import ai.ritav.agiagent.domain.GovernorMode
@@ -446,7 +447,7 @@ fun Scheduler24x7Card(
     autoResumeState: AutoResumeChecklistState,
     reducedMotion: Boolean,
     onScheduleSleep: (scope: String, targetAgentId: String?, minutes: Int) -> Unit,
-    onRunAutoResume: (scopeLabel: String) -> Unit,
+    onRunAutoResume: (scope: String, targetAgentId: String?) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val realAgents = remember(agents) { agents.filter { it.category == NodeCategory.AGENT } }
@@ -455,17 +456,18 @@ fun Scheduler24x7Card(
 
     val eightSteps = remember {
         listOf(
-            "Load Checkpoint",
-            "Project Isolation",
+            "Saved State",
+            "Project Scope",
             "Thermal Budget",
-            "Revalidate Perms",
+            "Approvals",
             "Vector Context",
-            "Model SHA-256",
-            "Wake Agents",
-            "Resume Queues"
+            "Model File",
+            "Wake Targets",
+            "Keep Queues Paused"
         )
     }
 
+    val sleepingCount = remember(realAgents) { realAgents.count { it.status == AgentStatus.SLEEPING } }
     val formattedTimer = remember(sleepSecondsRemaining) {
         val mins = sleepSecondsRemaining / 60
         val secs = sleepSecondsRemaining % 60
@@ -481,8 +483,12 @@ fun Scheduler24x7Card(
             tint = glass.neonIndigo,
             trailing = {
                 LiveStatusBeacon(
-                    label = if (sleepSecondsRemaining > 0) "SLEEP $formattedTimer" else "ACTIVE 24×7",
-                    tint = if (sleepSecondsRemaining > 0) glass.neonIndigo else glass.neonMint,
+                    label = when {
+                        sleepSecondsRemaining > 0 -> "SLEEP $formattedTimer"
+                        sleepingCount > 0 -> "$sleepingCount SLEEPING"
+                        else -> "ACTIVE 24×7"
+                    },
+                    tint = if (sleepSecondsRemaining > 0 || sleepingCount > 0) glass.neonIndigo else glass.neonMint,
                     reducedMotion = reducedMotion
                 )
             }
@@ -585,13 +591,13 @@ fun Scheduler24x7Card(
             )
 
             Button(
-                onClick = { onRunAutoResume(selectedScope.lowercase().replaceFirstChar { it.uppercase() }) },
+                onClick = { onRunAutoResume(selectedScope, if (selectedScope == "AGENT") targetAgentId else null) },
                 enabled = !autoResumeState.isRunning,
                 modifier = Modifier.fillMaxWidth().testTag("run_8step_auto_resume_btn")
             ) {
                 Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(if (autoResumeState.isRunning) "Verifying 8-Step Checkpoint..." else "Wake & Run 8-Step Safe Auto-Resume")
+                Text(if (autoResumeState.isRunning) "Verifying 8-Step Checkpoint..." else "Wake Selected Agents (8-Step Safety Check)")
             }
         }
     }
