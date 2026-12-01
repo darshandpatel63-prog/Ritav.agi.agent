@@ -113,6 +113,21 @@ class BrowserDomExtractionTest {
     }
 
     @Test
+    fun incompleteHtmlCommentFailsClosedForTheRemainingSource() {
+        val html = """
+            <h1>Visible before comment</h1>
+            <!-- comment is never closed
+            <h2>Must not be extracted</h2>
+            <button>Must not be extracted either</button>
+        """.trimIndent()
+
+        val summary = ComputerUseAndCodingEngine.extractDomAccessibilityElements(html)
+
+        assertTrue(summary.elements.any { it == "[H1] Visible before comment" })
+        assertFalse(summary.elements.any { it.contains("Must not be extracted") })
+    }
+
+    @Test
     fun extractedLinksDropQueriesFragmentsAndCredentialBearingUrls() {
         val html = """
             <a href="/reset?token=secret-value#confirm">Reset link</a>
