@@ -58,20 +58,20 @@ object AndroidAccessibilityPolicy {
         Regex("""^(?:દબાવો|ટચ કરો)\s+(.+)$""")
             .matchEntire(text)?.groupValues?.getOrNull(1)?.let { rawTarget ->
                 val target = cleanTarget(rawTarget)
-                if (target.isNotBlank()) return AndroidAccessibilityCommand.Click(target)
+                if (!target.isNullOrBlank()) return AndroidAccessibilityCommand.Click(target)
             }
 
         Regex("""(?i)^(?:please\s+)?(?:tap|click|press)\s+(.+)$""")
             .matchEntire(text)?.groupValues?.getOrNull(1)?.let { rawTarget ->
                 val target = cleanTarget(rawTarget)
-                if (target.isNotBlank()) return AndroidAccessibilityCommand.Click(target)
+                if (!target.isNullOrBlank()) return AndroidAccessibilityCommand.Click(target)
             }
 
         Regex("""(?i)^(?:type|enter|fill)\s+["“](.{1,1000})["”]\s+(?:into|in)\s+["“](.{1,180})["”]$""")
             .matchEntire(text)?.let { match ->
                 val value = match.groupValues[1]
                 val target = cleanTarget(match.groupValues[2])
-                if (value.isNotBlank() && target.isNotBlank()) {
+                if (value.isNotBlank() && !target.isNullOrBlank()) {
                     return AndroidAccessibilityCommand.TypeText(value, target)
                 }
             }
@@ -86,8 +86,19 @@ object AndroidAccessibilityPolicy {
         return null
     }
 
-    private fun cleanTarget(value: String): String =
-        value.trim().removeSurrounding("\"").removeSurrounding("'").take(180)
+    private val multiActionTargetPattern = Regex(
+        """(?i)\\b(?:then|after\\s+that|followed\\s+by)\\b|\\band\\s+(?:then|next|afterwards|immediately)\\b|[;\\r\\n]"""
+    )
+
+    /**
+     * Targets must describe one visible control, not a sequence of actions. This is a final
+     * parser-side guard in addition to the exact, user-authored command grammar above.
+     */
+    private fun cleanTarget(value: String): String? {
+        val target = value.trim().removeSurrounding("\"").removeSurrounding("'")
+        if (target.isBlank() || multiActionTargetPattern.containsMatchIn(target)) return null
+        return target.take(180)
+    }
 
     /**
      * Treat sensitive names as protected even when they belong to a button or static label.
