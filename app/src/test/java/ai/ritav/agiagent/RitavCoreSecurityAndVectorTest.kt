@@ -35,6 +35,7 @@ import ai.ritav.agiagent.domain.AiBudgetAndPrivacyPolicy
 import ai.ritav.agiagent.domain.ApiKeyRecord
 import ai.ritav.agiagent.domain.BrowserActionType
 import ai.ritav.agiagent.domain.ConnectorEntry
+import ai.ritav.agiagent.domain.BuiltInConnectorPreset
 import ai.ritav.agiagent.domain.ConnectorAuthType
 import ai.ritav.agiagent.domain.SavedIntegrationConnector
 import ai.ritav.agiagent.domain.ConnectorStatus
