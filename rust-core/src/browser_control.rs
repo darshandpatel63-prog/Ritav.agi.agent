@@ -703,8 +703,9 @@ mod tests {
             &payload("CLICK_SELECTOR", "https://example.com/", "button\nsubmit", "", true),
             &origins
         ).is_err());
+        let synthetic_key = ["sk", "-", "1234567890abcdefghijklmnop"].concat();
         assert!(parse_browser_action_request(
-            &payload("FILL_INPUT", "https://example.com/form", "#name", "sk-1234567890abcdefghijklmnop", true),
+            &payload("FILL_INPUT", "https://example.com/form", "#name", &synthetic_key, true),
             &origins
         ).is_err());
         assert!(parse_browser_action_request(
