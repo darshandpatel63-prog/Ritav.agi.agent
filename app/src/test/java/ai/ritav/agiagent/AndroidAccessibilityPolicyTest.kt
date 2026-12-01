@@ -66,6 +66,13 @@ class AndroidAccessibilityPolicyTest {
         assertNull(AndroidAccessibilityPolicy.parseCommand("after inspecting the page, tap Save"))
         assertNull(AndroidAccessibilityPolicy.parseCommand("decide which button is best and click it"))
         assertNull(AndroidAccessibilityPolicy.parseCommand("tap Save followed by Continue"))
+        assertNull(AndroidAccessibilityPolicy.parseCommand("type \"hello\" into \"Search then submit\""))
+
+        // The typed value is literal user-provided content, not a sequence of actions.
+        assertEquals(
+            AndroidAccessibilityCommand.TypeText("submit then save", "Search"),
+            AndroidAccessibilityPolicy.parseCommand("type \"submit then save\" into \"Search\"")
+        )
 
         // A compound label is still valid when it names one visible control.
         assertEquals(
