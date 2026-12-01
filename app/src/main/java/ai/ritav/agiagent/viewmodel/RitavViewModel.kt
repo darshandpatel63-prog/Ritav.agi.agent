@@ -2473,7 +2473,9 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                 minScore = 0.16f
             )
 
-            // Execute direct Android App / URL / Paired Windows-macOS-Linux-iOS Device Control if requested
+            // This is the original owner-authored message from sendChatMessage. Never pass model
+            // output, an agent plan, a screen summary, or generated tool arguments into this path.
+            // Keep device actions outside the model tool loop: only direct user text can request them.
             val liveActionNote = tryExecuteDeviceControlFromPrompt(
                 prompt = text,
                 projectId = project.id,
