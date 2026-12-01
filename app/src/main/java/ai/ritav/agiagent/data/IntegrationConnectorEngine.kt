@@ -188,12 +188,42 @@ object IntegrationConnectorEngine {
     }
 
     /**
+     * A saved connector is a credential boundary. Its stored secret may only be sent
+     * to the exact configured scheme, host, and port inside its owning project.
+     */
+    fun validateConnectorTargetUrl(
+        rawUrl: String,
+        connector: SavedIntegrationConnector,
+        expectedProjectId: String? = null
+    ): Result<String> = runCatching {
+        require(connector.enabled) { "Connector is disabled." }
+        if (expectedProjectId != null) {
+            require(connector.projectId == expectedProjectId) {
+                "Connector belongs to a different project; cross-project access is denied."
+            }
+        }
+        val base = connector.baseUrl.toHttpUrlOrNull()
+            ?: throw IllegalArgumentException("Saved connector base URL is malformed.")
+        val target = resolveTargetUrl(rawUrl, connector).toHttpUrlOrNull()
+            ?: throw IllegalArgumentException("Connector request URL is malformed.")
+        require(base.username.isEmpty() && base.password.isEmpty() &&
+            target.username.isEmpty() && target.password.isEmpty()) {
+            "Connector URLs cannot contain embedded credentials."
+        }
+        require(target.scheme == base.scheme && target.host.equals(base.host, ignoreCase = true) && target.port == base.port) {
+            "Blocked: saved credentials may only be sent to the connector's exact configured origin."
+        }
+        target.toString()
+    }
+
+    /**
      * Executes a real REST or GraphQL request with Keystore-backed auth, SSRF guard,
      * LOCAL-ONLY enforcement, and optional JSON dot-path extraction.
      */
     suspend fun executeUniversalRequest(
         request: UniversalApiRequest,
-        vault: KeystoreSecretVault? = null
+        vault: KeystoreSecretVault? = null,
+        expectedProjectId: String? = null
     ): UniversalApiResponse = withContext(Dispatchers.IO) {
         if (request.isLocalOnlyProject) {
             return@withContext UniversalApiResponse(
@@ -204,7 +234,17 @@ object IntegrationConnectorEngine {
         }
 
         val connector = request.connector
-        val resolvedUrl = resolveTargetUrl(request.url, connector)
+        val resolvedUrl = if (connector != null) {
+            validateConnectorTargetUrl(request.url, connector, expectedProjectId).getOrElse { error ->
+                return@withContext UniversalApiResponse(
+                    success = false,
+                    errorMessage = error.message ?: "Connector target rejected.",
+                    locationLabel = "Connector Origin / Project Guard"
+                )
+            }
+        } else {
+            resolveTargetUrl(request.url, null)
+        }
         if (resolvedUrl.isBlank()) {
             return@withContext UniversalApiResponse(
                 success = false,
@@ -235,6 +275,13 @@ object IntegrationConnectorEngine {
             vault?.readSecret(vaultSecretKey(connector.id))?.trim().orEmpty()
         } else {
             ""
+        }
+        if (connector != null && connector.authType != ConnectorAuthType.NONE && rawSecret.isBlank()) {
+            return@withContext UniversalApiResponse(
+                success = false,
+                errorMessage = "Connector credential is unavailable in Android Keystore. Re-enter it before retrying.",
+                locationLabel = "Connector Credential Guard"
+            )
         }
 
         val mergedQuery = linkedMapOf<String, String>()

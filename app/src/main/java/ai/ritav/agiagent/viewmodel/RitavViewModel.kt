@@ -1509,7 +1509,9 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
     fun testIntegrationConnector(connectorId: String) {
         val state = _uiState.value
         val project = state.activeProject ?: return
-        val connector = state.workspace.savedIntegrations.firstOrNull { it.id == connectorId } ?: return
+        val connector = state.workspace.savedIntegrations.firstOrNull {
+            it.id == connectorId && it.projectId == project.id && it.enabled
+        } ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(testingConnectorId = connectorId) }
             val testMethod = if (connector.preset == BuiltInConnectorPreset.SLACK_WEBHOOK || connector.preset == BuiltInConnectorPreset.DISCORD_WEBHOOK) {
@@ -1530,7 +1532,8 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                     connector = connector,
                     isLocalOnlyProject = project.isLocalOnly
                 ),
-                vault = vault
+                vault = vault,
+                expectedProjectId = project.id
             )
             val statusLabel = if (resp.success) {
                 "OK HTTP ${resp.httpCode} (${resp.latencyMs}ms)"
@@ -1550,9 +1553,24 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     suspend fun executeApiConsoleRequest(request: UniversalApiRequest): UniversalApiResponse {
-        val project = _uiState.value.activeProject
-        val effectiveReq = request.copy(isLocalOnlyProject = project?.isLocalOnly ?: true)
-        return IntegrationConnectorEngine.executeUniversalRequest(effectiveReq, vault)
+        val project = _uiState.value.activeProject ?: return UniversalApiResponse(
+            success = false,
+            errorMessage = "No active project is selected.",
+            locationLabel = "Project Scope Guard"
+        )
+        if (request.connector != null && request.connector.projectId != project.id) {
+            return UniversalApiResponse(
+                success = false,
+                errorMessage = "Connector belongs to a different project.",
+                locationLabel = "Project Scope Guard"
+            )
+        }
+        val effectiveReq = request.copy(isLocalOnlyProject = project.isLocalOnly)
+        return IntegrationConnectorEngine.executeUniversalRequest(
+            effectiveReq,
+            vault,
+            expectedProjectId = project.id
+        )
     }
 
     suspend fun fetchOpenApiSpecFromUrl(specUrl: String): Result<ParsedOpenApiSpec> {

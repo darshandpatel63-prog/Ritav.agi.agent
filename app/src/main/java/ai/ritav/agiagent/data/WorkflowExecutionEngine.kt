@@ -617,7 +617,8 @@ class WorkflowExecutionEngine(
                         isLocalOnlyProject = project.isLocalOnly,
                         responseJsonPath = jsonPath
                     ),
-                    vault = vault
+                    vault = vault,
+                    expectedProjectId = project.id
                 )
                 if (resp.success) {
                     val outText = if (!resp.extractedValue.isNullOrBlank()) {

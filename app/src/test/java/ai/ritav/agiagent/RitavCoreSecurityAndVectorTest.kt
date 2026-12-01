@@ -35,6 +35,8 @@ import ai.ritav.agiagent.domain.AiBudgetAndPrivacyPolicy
 import ai.ritav.agiagent.domain.ApiKeyRecord
 import ai.ritav.agiagent.domain.BrowserActionType
 import ai.ritav.agiagent.domain.ConnectorEntry
+import ai.ritav.agiagent.domain.ConnectorAuthType
+import ai.ritav.agiagent.domain.SavedIntegrationConnector
 import ai.ritav.agiagent.domain.ConnectorStatus
 import ai.ritav.agiagent.domain.GraphWire
 import ai.ritav.agiagent.domain.HostCapabilityScope
@@ -837,7 +839,50 @@ class RitavCoreSecurityAndVectorTest {
         val qp = IntegrationConnectorEngine.parseQueryParamsBlock("page=2&limit=25")
         assertEquals("25", qp["limit"])
 
-        // 6) LOCAL-ONLY and SSRF guards block unauthorized outbound calls
+        // 6) Saved connector credentials stay bound to one exact origin and project.
+        val scopedConnector = SavedIntegrationConnector(
+            id = "conn_origin_guard",
+            projectId = "p_origin_guard",
+            name = "Private API",
+            baseUrl = "https://api.example.com/v1",
+            authType = ConnectorAuthType.BEARER_TOKEN
+        )
+        assertTrue(
+            IntegrationConnectorEngine.validateConnectorTargetUrl(
+                "/users/me", scopedConnector, expectedProjectId = "p_origin_guard"
+            ).isSuccess
+        )
+        assertTrue(
+            IntegrationConnectorEngine.validateConnectorTargetUrl(
+                "https://api.example.com/v2/issues", scopedConnector, expectedProjectId = "p_origin_guard"
+            ).isSuccess
+        )
+        assertTrue(
+            "Saved bearer credentials must never be sent to another public origin",
+            IntegrationConnectorEngine.validateConnectorTargetUrl(
+                "https://attacker.example.org/collect", scopedConnector, expectedProjectId = "p_origin_guard"
+            ).isFailure
+        )
+        assertTrue(
+            "A saved HTTPS credential must not be forwarded over HTTP",
+            IntegrationConnectorEngine.validateConnectorTargetUrl(
+                "http://api.example.com/collect", scopedConnector, expectedProjectId = "p_origin_guard"
+            ).isFailure
+        )
+        assertTrue(
+            "Cross-project connector use must be rejected",
+            IntegrationConnectorEngine.validateConnectorTargetUrl(
+                "/users/me", scopedConnector, expectedProjectId = "another-project"
+            ).isFailure
+        )
+        assertTrue(
+            "Disabled connectors must not be used",
+            IntegrationConnectorEngine.validateConnectorTargetUrl(
+                "/users/me", scopedConnector.copy(enabled = false), expectedProjectId = "p_origin_guard"
+            ).isFailure
+        )
+
+        // 7) LOCAL-ONLY and SSRF guards block unauthorized outbound calls
         val blockedLocal = IntegrationConnectorEngine.executeUniversalRequest(
             UniversalApiRequest(url = "https://api.github.com/zen", method = "GET", isLocalOnlyProject = true)
         )
