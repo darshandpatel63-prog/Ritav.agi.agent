@@ -57,7 +57,7 @@ Implemented:
 
 ### 5.4 Desktop Chrome/Chromium browser-control adapter
 
-Implemented in code; deterministic Rust security and transport-parser unit coverage has been added, while CI and disposable host-browser verification remain pending:
+Implemented in code; deterministic Rust security, bounded transport-parser, and loopback mock-CDP dispatch tests have been added, while CI and real disposable host-browser verification remain pending:
 - The Rust Personal Host has a dedicated `browser-control` capability and `/api/control/browser-action` route. It is not part of the default host allow-list.
 - Browser Control is only reported by the host when the owner has both explicitly granted `browser-control` and configured a valid non-empty `RITAV_BROWSER_ALLOWED_ORIGINS` list of bare HTTPS origins.
 - The Android controller independently requires the paired host to grant `BROWSER_CONTROL`; the website connector and optional assigned agent are independently checked before dispatch.
@@ -90,7 +90,7 @@ Implemented in code; Android CI and physical-device checks are pending:
 
 1. Pass CI for the combined Rust/Android Accessibility change set and fix any compile or test failures.
 2. Add Android instrumentation/device tests for service enable/disable, exact package scoping, opt-in revoke, foreground-app change abort, unique element matching, safe auto-action gating, high-impact second confirmation, and sensitive-field rejection.
-3. Add disposable Chrome/Chromium host integration tests for click/fill/submit, wrong tab, cross-origin links/forms, sensitive and read-only fields, invalid DevTools WebSocket endpoint, missing host grants, and missing origin allow-list. Rust unit tests now cover owner approval, exact origins, private/reserved/IP-literal hosts, payload bounds, sensitive-data firewall rejection, exact page-target matching, WebSocket endpoint validation, and bounded local DevTools HTTP parsing; they do not replace live-browser integration tests.
+3. Add real disposable Chrome/Chromium host integration tests for click/fill/submit, wrong tab, cross-origin links/forms, sensitive and read-only fields, invalid DevTools WebSocket endpoint, missing host grants, and missing origin allow-list. Rust unit tests now cover owner approval, exact origins, private/reserved/IP-literal hosts, payload bounds, sensitive-data firewall rejection, exact page-target matching, WebSocket endpoint validation, bounded local DevTools HTTP parsing, a mock CDP handshake/action sequence, and aborts when the active tab changes or is still loading; these do not replace live-browser integration tests.
 4. Validate the desktop host adapter on Windows, macOS, and Linux using disposable browser profiles; no real-user profile is allowed.
 5. Improve phone-side HTML DOM semantics and test dynamic/unsupported pages honestly; the Android fetch/parse path remains a lightweight extractor, not a full browser engine or JavaScript runtime.
 6. Add Android instrumentation tests for PackageManager visibility and actual launch intents, plus device-level capability revocation, permission expiry, UI-shift abort/re-observation, Accessibility-button behavior and connector recovery. JVM tests now cover launcher-result normalization and queued/pending action invalidation when consent or app scope changes.
