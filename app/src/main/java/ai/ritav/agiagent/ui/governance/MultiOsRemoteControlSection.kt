@@ -236,6 +236,17 @@ private fun RemoteOsDeviceCard(
                 color = if (hostCapabilities == null || effectiveCapabilities.isEmpty()) glass.neonAmber else glass.neonMint
             )
 
+            val reportedAdapters = device.hostAdapters
+            Text(
+                text = when {
+                    reportedAdapters == null -> "Desktop adapters: not reported by this host"
+                    reportedAdapters.isEmpty() -> "Desktop adapters: none detected • quick launch only"
+                    else -> "Detected adapters (metadata only): " + reportedAdapters.joinToString { "${it.displayName} v${it.version}" }
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = if (reportedAdapters.isNullOrEmpty()) MaterialTheme.colorScheme.onSurfaceVariant else glass.neonCyan
+            )
+
             OutlinedTextField(
                 value = commandInput,
                 onValueChange = { commandInput = it },

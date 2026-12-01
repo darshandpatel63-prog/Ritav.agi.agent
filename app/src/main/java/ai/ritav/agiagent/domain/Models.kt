@@ -693,6 +693,13 @@ data class RemoteTaskDispatchLog(
 )
 
 @Serializable
+data class RemoteHostAdapterInfo(
+    val id: String,
+    val displayName: String,
+    val version: String
+)
+
+@Serializable
 data class RemoteDeviceBridgeConfig(
     val id: String,
     val name: String,
@@ -712,6 +719,8 @@ data class RemoteDeviceBridgeConfig(
     ),
     /** Null until a successful /api/health probe reports the desktop host's own allowlist. */
     val hostGrantedCapabilities: List<HostCapabilityScope>? = null,
+    /** Optional, authenticated metadata about dedicated desktop application adapters. */
+    val hostAdapters: List<RemoteHostAdapterInfo>? = null,
     val hostStatus: RemoteHostStatus = RemoteHostStatus.OFFLINE,
     val revoked: Boolean = false,
     val lastSeenAtMs: Long = 0L,

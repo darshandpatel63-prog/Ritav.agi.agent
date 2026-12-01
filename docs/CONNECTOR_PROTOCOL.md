@@ -95,3 +95,25 @@ The remote-host panel offers curated launch hints for common IDEs (VS Code, Andr
 - The target app must already be installed and recognized by the companion host. Names vary by OS/package manager; users can edit the target manually.
 - iOS does not receive desktop-only presets.
 - The current bridge exposes generic app launch, not application-specific project editing or scene automation. Dedicated VS Code, Blender, Unity, Unreal, Godot and game adapters still require separately versioned host-side adapters with explicit file/project scopes and verification. A quick-launch hint is not an editor/game-engine plugin.
+
+## Optional desktop adapter discovery
+
+A paired host may include an optional `adapters` array in its authenticated `/api/health` response:
+
+```json
+{
+  "os": "Windows",
+  "hostname": "Design workstation",
+  "capabilities": ["system-info", "open-app"],
+  "adapters": [
+    {"id": "blender", "displayName": "Blender", "version": "4.5.0"},
+    {"id": "vscode", "displayName": "Visual Studio Code", "version": "1.100.0"}
+  ]
+}
+```
+
+- Adapter IDs are allowlisted, duplicates are removed, and the list is bounded to 20 entries.
+- Each entry requires a bounded display name and version; malformed or unknown IDs are ignored.
+- Missing `adapters` remains distinct from an explicit empty array so older companion hosts remain compatible.
+- Discovery is informational metadata only. It does not grant file, project, editor, scene, terminal or game-control permissions, and it does not prove that an application-specific adapter can execute operations.
+- Any future editor/engine action must use a separately versioned, paired-host protocol with explicit project/file scopes, capability checks, approval for writes, audit logs and revocation.

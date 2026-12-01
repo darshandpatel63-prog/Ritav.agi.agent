@@ -4,6 +4,7 @@ import ai.ritav.agiagent.domain.HostCapabilityScope
 import ai.ritav.agiagent.domain.LocalDeviceIdentity
 import ai.ritav.agiagent.domain.RemoteDeviceBridgeConfig
 import ai.ritav.agiagent.domain.RemoteHostStatus
+import ai.ritav.agiagent.domain.RemoteHostAdapterInfo
 import ai.ritav.agiagent.domain.RemoteOsPlatform
 import ai.ritav.agiagent.domain.RemoteTaskDispatchLog
 import ai.ritav.agiagent.domain.RemoteTransportMode
@@ -61,7 +62,8 @@ data class RemoteDispatchOutcome(
     val log: RemoteTaskDispatchLog,
     val resolvedHostStatus: RemoteHostStatus,
     val activeTransportLabel: String,
-    val hostGrantedCapabilities: List<HostCapabilityScope>? = null
+    val hostGrantedCapabilities: List<HostCapabilityScope>? = null,
+    val hostAdapters: List<RemoteHostAdapterInfo>? = null
 )
 
 @Serializable
@@ -433,7 +435,7 @@ object PersonalHostEngine {
                 httpClient.newCall(req).execute().use { resp ->
                     val body = resp.body?.string().orEmpty()
                     if (resp.isSuccessful) {
-                        val (parsed, hostCapabilities) = parseHealthBody(body, device)
+                        val (parsed, hostCapabilities, hostAdapters) = parseHealthBody(body, device)
                         val dt = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
                         return@withContext RemoteDispatchOutcome(
                             log = RemoteTaskDispatchLog(
@@ -451,7 +453,8 @@ object PersonalHostEngine {
                             ),
                             resolvedHostStatus = RemoteHostStatus.ONLINE,
                             activeTransportLabel = candidate.mode.label,
-                            hostGrantedCapabilities = hostCapabilities
+                            hostGrantedCapabilities = hostCapabilities,
+                            hostAdapters = hostAdapters
                         )
                     } else {
                         "HTTP ${resp.code}"
@@ -777,7 +780,7 @@ object PersonalHostEngine {
     private fun parseHealthBody(
         body: String,
         device: RemoteDeviceBridgeConfig
-    ): Pair<String, List<HostCapabilityScope>?> {
+    ): Triple<String, List<HostCapabilityScope>?, List<RemoteHostAdapterInfo>?> {
         return runCatching {
             val obj = jsonCodec.parseToJsonElement(body).jsonObject
             val os = (obj["os"] as? JsonPrimitive)?.contentOrNull ?: device.platform.label
@@ -793,14 +796,20 @@ object PersonalHostEngine {
                     else -> null
                 }
             }?.distinct()
+            val adapters = DesktopHostAdapterPolicy.parseManifest(obj["adapters"]?.toString())
             val grants = when {
                 capabilities == null -> "host allowlist not reported"
                 capabilities.isEmpty() -> "no host capabilities granted"
                 else -> capabilities.joinToString { it.label }
             }
-            "$os ($host) ONLINE • Host grants: $grants" to capabilities
+            val adapterSummary = when {
+                adapters == null -> "adapter manifest not reported"
+                adapters.isEmpty() -> "no dedicated app adapters"
+                else -> "adapters: " + adapters.joinToString { "${it.displayName} ${it.version}" }
+            }
+            Triple("$os ($host) ONLINE • Host grants: $grants • $adapterSummary", capabilities, adapters)
         }.getOrElse {
-            "${device.platform.label} Personal Host ONLINE • Host allowlist not reported" to null
+            Triple("${device.platform.label} Personal Host ONLINE • Host allowlist not reported", null, null)
         }
     }
 
