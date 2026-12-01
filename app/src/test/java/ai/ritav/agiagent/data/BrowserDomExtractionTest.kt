@@ -113,6 +113,31 @@ class BrowserDomExtractionTest {
     }
 
     @Test
+    fun extractedLinksDropQueriesFragmentsAndCredentialBearingUrls() {
+        val html = """
+            <a href="/reset?token=secret-value#confirm">Reset link</a>
+            <a href="https://example.org/profile?session=hidden#top">Profile</a>
+            <a href="//example.net/path?auth=hidden">External protocol-relative</a>
+            <a href="https://user:password@example.com/private">Credential link</a>
+            <a href="mailto:person@example.org">Email link</a>
+            <a href="java&#x73;cript:alert(1)">Encoded active link</a>
+        """.trimIndent()
+
+        val summary = ComputerUseAndCodingEngine.extractDomAccessibilityElements(html)
+        val links = summary.elements.filter { it.startsWith("[LINK]") }.joinToString("\n")
+
+        assertTrue(links.contains("[LINK] Reset link → /reset"))
+        assertTrue(links.contains("[LINK] Profile → https://example.org/profile"))
+        assertTrue(links.contains("[LINK] External protocol-relative → https://example.net/path"))
+        assertFalse(links.contains("secret-value"))
+        assertFalse(links.contains("session=hidden"))
+        assertFalse(links.contains("auth=hidden"))
+        assertFalse(links.contains("user:password"))
+        assertFalse(links.contains("Email link"))
+        assertFalse(links.contains("Encoded active link"))
+    }
+
+    @Test
     fun malformedUnclosedHiddenAncestorFailsClosedForRemainderOfDocument() {
         val html = """
             <h1>Visible introduction</h1>
