@@ -81,6 +81,57 @@ class BrowserDomExtractionTest {
     }
 
     @Test
+    fun nestedHiddenAncestorsDoNotLeakNestedControlsOrFollowingContent() {
+        val html = """
+            <div hidden>
+              <div>
+                <div>
+                  <button>Hidden deep action</button>
+                  <a href="/hidden">Hidden deep link</a>
+                </div>
+              </div>
+            </div>
+            <section aria-hidden="true">
+              <section>
+                <h2>Nested hidden heading</h2>
+              </section>
+            </section>
+            <div style="visibility:hidden">
+              <div><input name="hidden_contact" /></div>
+            </div>
+            <h1>Visible after hidden regions</h1>
+            <button>Visible action</button>
+        """.trimIndent()
+
+        val summary = ComputerUseAndCodingEngine.extractDomAccessibilityElements(html)
+
+        assertTrue(summary.elements.any { it == "[H1] Visible after hidden regions" })
+        assertTrue(summary.elements.any { it == "[BUTTON] Visible action" })
+        assertFalse(summary.elements.any { it.contains("Hidden deep") })
+        assertFalse(summary.elements.any { it.contains("Nested hidden") })
+        assertFalse(summary.elements.any { it.contains("hidden_contact") })
+    }
+
+    @Test
+    fun malformedUnclosedHiddenAncestorFailsClosedForRemainderOfDocument() {
+        val html = """
+            <h1>Visible introduction</h1>
+            <section aria-hidden="true">
+              <div>
+                <button>Must remain hidden</button>
+            <h2>Should not leak after malformed section</h2>
+            <button>Also hidden because ancestor never closed</button>
+        """.trimIndent()
+
+        val summary = ComputerUseAndCodingEngine.extractDomAccessibilityElements(html)
+
+        assertTrue(summary.elements.any { it == "[H1] Visible introduction" })
+        assertFalse(summary.elements.any { it.contains("Must remain hidden") })
+        assertFalse(summary.elements.any { it.contains("Should not leak") })
+        assertFalse(summary.elements.any { it.contains("Also hidden") })
+    }
+
+    @Test
     fun decodesCommonAndNumericEntitiesWithoutDoubleDecoding() {
         val html = """
             <title>Tea &amp; Coffee</title>
