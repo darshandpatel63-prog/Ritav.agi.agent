@@ -310,12 +310,13 @@ object ComputerUseAndCodingEngine {
     private val inputRegex = Regex("""<input\b([^>]*)/?>""", RegexOption.IGNORE_CASE)
     private val labelRegex = Regex("""<label\b([^>]*)>([\s\S]*?)</label>""", RegexOption.IGNORE_CASE)
     private val stripTagRegex = Regex("""<[^>]+>""")
-    private val nonContentBlockRegex = Regex(
-        """(?is)<!--[\s\S]*?-->|<(script|style|noscript|template)\b[^>]*>[\s\S]*?</\1\s*>"""
+    private val htmlTagTokenRegex = Regex("""(?s)<!--[\s\S]*?-->|<![^>]*>|<[^>]+>""")
+    private val htmlTagNameRegex = Regex("""^<\s*(/?)\s*([a-zA-Z][a-zA-Z0-9:-]*)\b""")
+    private val voidHtmlTags = setOf(
+        "area", "base", "br", "col", "embed", "hr", "img", "input", "link",
+        "meta", "param", "source", "track", "wbr"
     )
-    private val hiddenContainerRegex = Regex(
-        """(?is)<(div|section|nav|main|aside|article|form|fieldset|ul|ol|li|p|span)\b(?=[^>]*(?:\shidden(?:\s|=|>)|\baria-hidden\s*=\s*(?:"true"|'true'|true(?=\s|>))|\bstyle\s*=\s*(?:"[^"]*(?:display\s*:\s*none|visibility\s*:\s*hidden)[^"]*"|'[^']*(?:display\s*:\s*none|visibility\s*:\s*hidden)[^']*')))[^>]*>[\s\S]*?</\1\s*>"""
-    )
+    private val nonContentHtmlTags = setOf("script", "style", "noscript", "template")
     private val hiddenAttributeRegex = Regex("""(?i)(?:^|\s)hidden(?:\s|=|/?>|$)""")
     private val ariaHiddenRegex = Regex("""(?i)\baria-hidden\s*=\s*(?:"true"|'true'|true(?=\s|/?>|$))""")
     private val hiddenStyleRegex = Regex("""(?i)(?:display\s*:\s*none|visibility\s*:\s*hidden|content-visibility\s*:\s*hidden)""")
@@ -344,17 +345,13 @@ object ComputerUseAndCodingEngine {
     fun extractDomAccessibilityElements(html: String, maxElements: Int = 24): DomAccessibilitySummary {
         val boundedHtml = html.take(MAX_BROWSER_PAGE_BYTES)
         val sourceTruncated = html.length > boundedHtml.length
-        val rawTitle = titleRegex.find(boundedHtml)?.groupValues?.get(1)
+        // This intentionally remains a bounded HTML summary, not a full DOM or JS browser engine.
+        // A tag stack keeps descendants of hidden and non-content ancestors out of every extractor.
+        val visibleHtml = removeNonVisibleHtml(boundedHtml)
+        val rawTitle = titleRegex.find(visibleHtml)?.groupValues?.get(1)
             ?.let { cleanInlineText(it) }
             .orEmpty()
             .ifBlank { "Untitled Page" }
-
-        // This intentionally remains a bounded HTML summary, not a full DOM or JS browser engine.
-        // Strip non-content and common hidden containers before extracting visible semantics.
-        val visibleHtml = hiddenContainerRegex.replace(
-            nonContentBlockRegex.replace(boundedHtml, " "),
-            " "
-        )
         val labelsByFor = labelRegex.findAll(visibleHtml)
             .filter { isVisibleHtmlAttributes(it.groupValues[1]) }
             .mapNotNull { match ->
@@ -1079,10 +1076,66 @@ object ComputerUseAndCodingEngine {
         }
     }
 
+
+    private data class HtmlVisibilityFrame(val tag: String, val hidden: Boolean)
+
     private fun isVisibleHtmlAttributes(attrs: String): Boolean {
         if (hiddenAttributeRegex.containsMatchIn(attrs) || ariaHiddenRegex.containsMatchIn(attrs)) return false
         val style = extractHtmlAttr(attrs, "style")
         return !hiddenStyleRegex.containsMatchIn(style)
+    }
+
+    /**
+     * Removes comments and non-content/hidden subtrees with a small tag stack.
+     * A hidden ancestor keeps all nested descendants hidden, even with nested same-name tags.
+     * Malformed unclosed hidden tags fail closed and hide the remainder of the bounded input.
+     */
+    private fun removeNonVisibleHtml(html: String): String {
+        val output = StringBuilder(html.length)
+        val stack = mutableListOf<HtmlVisibilityFrame>()
+        var cursor = 0
+
+        for (match in htmlTagTokenRegex.findAll(html)) {
+            val textStart = cursor
+            val tagStart = match.range.first
+            if (tagStart > textStart && stack.none { it.hidden }) {
+                output.append(html, textStart, tagStart)
+            }
+
+            val token = match.value
+            cursor = match.range.last + 1
+            if (token.startsWith("<!--")) continue
+
+            val parsed = htmlTagNameRegex.find(token)
+            if (parsed == null) {
+                if (stack.none { it.hidden }) output.append(token)
+                continue
+            }
+
+            val isClosing = parsed.groupValues[1] == "/"
+            val tag = parsed.groupValues[2].lowercase(Locale.US)
+            if (isClosing) {
+                val hiddenBeforeClose = stack.any { it.hidden }
+                val matchingIndex = stack.indexOfLast { it.tag == tag }
+                if (matchingIndex >= 0) stack.subList(matchingIndex, stack.size).clear()
+                if (!hiddenBeforeClose) output.append(token)
+                continue
+            }
+
+            val parentHidden = stack.any { it.hidden }
+            val selfClosing = token.dropLast(1).trimEnd().endsWith("/")
+            val hidden = parentHidden || tag in nonContentHtmlTags ||
+                !isVisibleHtmlAttributes(token.substring(parsed.range.last + 1, token.length - 1))
+            if (tag !in voidHtmlTags && !selfClosing) {
+                stack.add(HtmlVisibilityFrame(tag = tag, hidden = hidden))
+            }
+            if (!hidden) output.append(token)
+        }
+
+        if (cursor < html.length && stack.none { it.hidden }) {
+            output.append(html, cursor, html.length)
+        }
+        return output.toString()
     }
 
     private fun extractHtmlAttr(attrs: String, name: String): String {
