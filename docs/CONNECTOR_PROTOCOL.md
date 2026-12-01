@@ -84,3 +84,14 @@ Official API references:
 These are API presets, not complete OAuth integrations. Ritav does not currently run the providers' OAuth consent/refresh flows for these presets. For Microsoft Graph, `/me` requires a delegated user token and is not an app-only token test. The Figma `/me` check requires the token to have the provider's `current_user:read` permission. The user remains responsible for granting only the scopes needed for the intended actions.
 
 An API preset does not automate a provider's native mobile app or desktop editor. Blender, Unity, Unreal Engine, IDEs and locally installed creative tools require a separately installed, paired and permission-scoped local adapter; do not treat an HTTPS API preset as that adapter. All normal connector controls still apply: project isolation, explicit user consent, origin checks, LOCAL-ONLY blocking, Keystore storage, bounded responses and revocation.
+
+## Desktop software quick-launch catalog
+
+The remote-host panel offers curated launch hints for common IDEs (VS Code, Android Studio, IntelliJ IDEA), creative applications (Blender, Krita, GIMP), game engines (Unity Hub, Unreal Editor, Godot) and the Steam launcher.
+
+- These are app/process identifiers, not shell commands or remote code-execution requests.
+- A preset only fills the target field. The user still presses Open App.
+- The controller checks revocation and its OPEN_APP grant; the paired host must separately advertise and grant open-app.
+- The target app must already be installed and recognized by the companion host. Names vary by OS/package manager; users can edit the target manually.
+- iOS does not receive desktop-only presets.
+- The current bridge exposes generic app launch, not application-specific project editing or scene automation. Dedicated VS Code, Blender, Unity, Unreal, Godot and game adapters still require separately versioned host-side adapters with explicit file/project scopes and verification. A quick-launch hint is not an editor/game-engine plugin.

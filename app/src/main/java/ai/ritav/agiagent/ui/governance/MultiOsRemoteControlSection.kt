@@ -45,6 +45,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import ai.ritav.agiagent.data.DesktopIntegrationCatalog
+import ai.ritav.agiagent.data.DesktopIntegrationCategory
 import ai.ritav.agiagent.domain.HostCapabilityScope
 import ai.ritav.agiagent.domain.RemoteDeviceBridgeConfig
 import ai.ritav.agiagent.domain.RemoteOsPlatform
@@ -155,6 +157,7 @@ private fun RemoteOsDeviceCard(
 ) {
     val glass = LocalRitavGlass.current
     var commandInput by remember(device.id) { mutableStateOf("") }
+    val desktopPresets = remember(device.platform) { DesktopIntegrationCatalog.forPlatform(device.platform) }
     val statusColor = if (device.isConnected) glass.neonMint else glass.neonAmber
     val hostCapabilities = device.hostGrantedCapabilities
     val effectiveCapabilities = hostCapabilities?.filter { it in device.allowedCapabilities }.orEmpty()
@@ -251,6 +254,40 @@ private fun RemoteOsDeviceCard(
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth()
             )
+            if (desktopPresets.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "Quick launch • requires the app installed on this host and its OPEN_APP grant",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    DesktopIntegrationCategory.entries.forEach { category ->
+                        val categoryPresets = desktopPresets.filter { it.category == category }
+                        if (categoryPresets.isNotEmpty()) {
+                            Text(
+                                category.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                categoryPresets.forEach { preset ->
+                                    val target = preset.targetFor(device.platform).orEmpty()
+                                    FilterChip(
+                                        selected = commandInput == target,
+                                        onClick = { commandInput = target },
+                                        enabled = canUse(HostCapabilityScope.OPEN_APP),
+                                        label = { Text(preset.shortLabel, style = MaterialTheme.typography.labelSmall) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
