@@ -68,6 +68,18 @@ Implemented in code; deterministic Rust security, bounded transport-parser, and 
 - Installer guidance documents a separate Chrome profile and explicit origin/capability variables. Never attach an everyday browser profile or sign into sensitive accounts.
 - Chrome 136+ requires a non-default `--user-data-dir` for remote debugging. References: [Chrome remote debugging changes](https://developer.chrome.com/blog/remote-debugging-port) and [DevTools remote debugging](https://developer.chrome.com/docs/devtools/remote-debugging/local-server/).
 
+### 5.4.1 Android bounded static HTML semantic extraction
+
+Implemented with JVM regression coverage:
+- HTML input is capped at 180,000 characters in the extractor, and the requested result count is clamped to 0–60.
+- Comments, script/style/noscript/template content and common hidden containers are excluded before extraction. Individual hidden, ARIA-hidden and CSS-hidden headings, buttons, labels, links and inputs are skipped.
+- Password, hidden, file, OTP/token/secret, payment-card and related sensitive input metadata are excluded rather than shown as actionable fields.
+- Buttons may use ARIA labels or titles when they have no visible text. Inputs can use associated labels, names, ARIA labels, placeholders and titles.
+- Common named and numeric HTML entities are decoded once, preserving literal escaped entities without a second decode pass. JavaScript, data, VBScript and file links are omitted.
+- This remains a bounded static HTML heuristic. It does not execute JavaScript, build a standards-complete DOM, guarantee ancestor visibility for every malformed document, or inspect dynamic single-page applications.
+
+Regression tests cover visible controls and labels, hidden regions, sensitive inputs, unsafe links, entities, truncation, and output-count clamping. The Python CI security audit now guards the key extraction boundaries.
+
 ### 5.5 User-consented Android Accessibility adapter
 
 Implemented in code; Android CI and physical-device checks are pending:
@@ -92,14 +104,14 @@ Implemented in code; Android CI and physical-device checks are pending:
 2. Add Android instrumentation/device tests for service enable/disable, exact package scoping, opt-in revoke, foreground-app change abort, unique element matching, safe auto-action gating, high-impact second confirmation, and sensitive-field rejection.
 3. Add real disposable Chrome/Chromium host integration tests for click/fill/submit, wrong tab, cross-origin links/forms, sensitive and read-only fields, invalid DevTools WebSocket endpoint, missing host grants, and missing origin allow-list. Rust unit tests now cover owner approval, exact origins, private/reserved/IP-literal hosts, payload bounds, sensitive-data firewall rejection, exact page-target matching, WebSocket endpoint validation, bounded local DevTools HTTP parsing, a mock CDP handshake/action sequence, and aborts when the active tab changes or is still loading; these do not replace live-browser integration tests.
 4. Validate the desktop host adapter on Windows, macOS, and Linux using disposable browser profiles; no real-user profile is allowed.
-5. Improve phone-side HTML DOM semantics and test dynamic/unsupported pages honestly; the Android fetch/parse path remains a lightweight extractor, not a full browser engine or JavaScript runtime.
+5. Improve phone-side HTML handling for malformed/nested visibility markup and test dynamic/unsupported pages honestly; the Android fetch/parse path remains a lightweight static extractor, not a standards-complete DOM, full browser engine or JavaScript runtime.
 6. Add Android instrumentation tests for PackageManager visibility and actual launch intents, plus device-level capability revocation, permission expiry, UI-shift abort/re-observation, Accessibility-button behavior and connector recovery. JVM tests now cover launcher-result normalization and queued/pending action invalidation when consent or app scope changes.
 
 ## Current platform truth
 
 - Android: user-consented AccessibilityService code now queues explicit inspect/tap/type/scroll commands from Ritav chat, then runs them only after the user presses Android's Accessibility button in an allowed foreground app. Observations return as one-use in-memory context to the next LOCAL-ONLY agent prompt. The OS service is enabled manually by the user; app-level consent, package allow-list, service enabled state, shortcut availability, sensitive-node blocks, exact target matching, foreground re-check, and two-step high-impact approval are independent gates. Android CI and physical-device tests are pending.
 - Android distribution: private/sideload testing is the intended path for this general-purpose agent implementation. Google Play policy remains a separate restriction for autonomous AI agents; user consent does not make an otherwise prohibited Play use eligible.
-- Browser on Android: static public HTTPS page inspection exists with origin-scoped grants, bounded redirects, validated DNS answers, and an HTML size cap. JavaScript-rendered single-page applications are not fully supported by the phone-side lightweight HTML parser.
+- Browser on Android: static public HTTPS page inspection exists with origin-scoped grants, bounded redirects, validated DNS answers, and an HTML size cap. The lightweight extractor now skips common hidden/sensitive regions and decodes basic HTML entities, but malformed nested markup and JavaScript-rendered single-page applications are not fully supported.
 - Desktop: the Rust Personal Host has a dedicated Chrome/Chromium CDP adapter for approved click/fill/submit actions in a local dedicated profile, behind separate host and controller grants plus exact HTTPS origin allow-lists. CI and disposable-host tests are pending; do not treat it as verified until they pass.
 - The 8-step card is a policy-flow simulation, not a live verifier. Accessibility hardware-button behavior, vendor-specific service enablement, and real-app node compatibility remain unverified until the user's final combined device-testing pass.
 
