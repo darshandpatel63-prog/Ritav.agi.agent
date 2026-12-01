@@ -72,13 +72,13 @@ Implemented in code; deterministic Rust security, bounded transport-parser, and 
 
 Implemented with JVM regression coverage:
 - HTML input is capped at 180,000 characters in the extractor, and the requested result count is clamped to 0–60.
-- Comments, script/style/noscript/template content and common hidden containers are excluded before extraction. Individual hidden, ARIA-hidden and CSS-hidden headings, buttons, labels, links and inputs are skipped.
+- A bounded tag-stack pass removes comments and script/style/noscript/template content before extraction. Hidden, ARIA-hidden and CSS-hidden subtrees suppress all nested descendants, including nested same-name containers. An unclosed hidden ancestor fails closed and suppresses the rest of the bounded document.
 - Password, hidden, file, OTP/token/secret, payment-card and related sensitive input metadata are excluded rather than shown as actionable fields.
 - Buttons may use ARIA labels or titles when they have no visible text. Inputs can use associated labels, names, ARIA labels, placeholders and titles.
 - Common named and numeric HTML entities are decoded once, preserving literal escaped entities without a second decode pass. JavaScript, data, VBScript and file links are omitted.
-- This remains a bounded static HTML heuristic. It does not execute JavaScript, build a standards-complete DOM, guarantee ancestor visibility for every malformed document, or inspect dynamic single-page applications.
+- This remains a bounded static HTML heuristic. It does not execute JavaScript, build a standards-complete DOM, resolve CSS classes/stylesheets, recover all malformed visible markup, or inspect dynamic single-page applications.
 
-Regression tests cover visible controls and labels, hidden regions, sensitive inputs, unsafe links, entities, truncation, and output-count clamping. The Python CI security audit now guards the key extraction boundaries.
+Regression tests cover visible controls and labels, deeply nested hidden subtrees, malformed unclosed hidden ancestors, sensitive inputs, unsafe links, entities, truncation, and output-count clamping. The Python CI security audit now guards the tag-stack and visibility-filter boundaries.
 
 ### 5.5 User-consented Android Accessibility adapter
 
