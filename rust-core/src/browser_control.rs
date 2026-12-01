@@ -466,7 +466,7 @@ mod tests {
             stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
             let mut request = Vec::new();
             let mut byte = [0u8; 1];
-            while request.len() < 8_192 && !request.ends_with(b"\\r\\n\\r\\n") {
+            while request.len() < 8_192 && !request.ends_with(b"\r\n\r\n") {
                 match stream.read(&mut byte) {
                     Ok(0) | Err(_) => break,
                     Ok(_) => request.push(byte[0]),
@@ -481,7 +481,7 @@ mod tests {
 
     fn devtools_http_response(status: &str, headers: &str, body: &str) -> String {
         format!(
-            "HTTP/1.1 {status}\\r\\n{headers}\\r\\n{body}"
+            "HTTP/1.1 {status}\r\n{headers}\r\n{body}"
         )
     }
 
@@ -579,11 +579,11 @@ mod tests {
     fn browser_payload_rejects_control_characters_secrets_and_payment_cards() {
         let origins = allowed();
         assert!(parse_browser_action_request(
-            &payload("CLICK_SELECTOR", "https://example.com/\\naccount", "#continue", "", true),
+            &payload("CLICK_SELECTOR", "https://example.com/\naccount", "#continue", "", true),
             &origins
         ).is_err());
         assert!(parse_browser_action_request(
-            &payload("CLICK_SELECTOR", "https://example.com/", "button\\nsubmit", "", true),
+            &payload("CLICK_SELECTOR", "https://example.com/", "button\nsubmit", "", true),
             &origins
         ).is_err());
         assert!(parse_browser_action_request(
@@ -616,15 +616,15 @@ mod tests {
         let body = r#"[{"type":"page","url":"https://example.com/"}]"#;
         let ok = devtools_http_response(
             "200 OK",
-            &format!("Content-Length: {}\\r\\nConnection: close", body.len()),
+            &format!("Content-Length: {}\r\nConnection: close", body.len()),
             body
         );
         assert_eq!(read_targets_from_local_reply(ok).unwrap().len(), 1);
 
         let chunked = devtools_http_response(
             "200 OK",
-            "Transfer-Encoding: chunked\\r\\nConnection: close",
-            "0\\r\\n\\r\\n"
+            "Transfer-Encoding: chunked\r\nConnection: close",
+            "0\r\n\r\n"
         );
         assert!(read_targets_from_local_reply(chunked).unwrap_err().contains("Chunked"));
 
@@ -633,14 +633,14 @@ mod tests {
 
         let malformed_json = devtools_http_response(
             "200 OK",
-            "Content-Length: 1\\r\\nConnection: close",
+            "Content-Length: 1\r\nConnection: close",
             "{"
         );
         assert!(read_targets_from_local_reply(malformed_json).unwrap_err().contains("malformed JSON"));
 
         let too_large = devtools_http_response(
             "200 OK",
-            &format!("Content-Length: {}\\r\\nConnection: close", MAX_DEVTOOLS_HTTP_BYTES + 1),
+            &format!("Content-Length: {}\r\nConnection: close", MAX_DEVTOOLS_HTTP_BYTES + 1),
             ""
         );
         assert!(read_targets_from_local_reply(too_large).unwrap_err().contains("exceeds 512 KiB"));
