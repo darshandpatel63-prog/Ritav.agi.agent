@@ -1104,7 +1104,6 @@ object ComputerUseAndCodingEngine {
                 ).toASCIIString()
             }
             parsed.rawAuthority != null -> {
-                require(!parsed.rawUserInfo.isNullOrBlank().not()) { "Credential-bearing links are not summarized." }
                 require(!parsed.host.isNullOrBlank()) { "Protocol-relative link has no valid host." }
                 URI(
                     "https",
