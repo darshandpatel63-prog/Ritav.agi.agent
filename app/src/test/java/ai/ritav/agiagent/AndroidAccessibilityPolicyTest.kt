@@ -59,6 +59,22 @@ class AndroidAccessibilityPolicyTest {
     }
 
     @Test
+    fun rejectsChainedActionPlansButAllowsACompoundSingleControlLabel() {
+        assertNull(AndroidAccessibilityPolicy.parseCommand("tap Save, then tap Send"))
+        assertNull(AndroidAccessibilityPolicy.parseCommand("tap Save and then submit"))
+        assertNull(AndroidAccessibilityPolicy.parseCommand("tap Save; submit the form"))
+        assertNull(AndroidAccessibilityPolicy.parseCommand("after inspecting the page, tap Save"))
+        assertNull(AndroidAccessibilityPolicy.parseCommand("decide which button is best and click it"))
+        assertNull(AndroidAccessibilityPolicy.parseCommand("tap Save followed by Continue"))
+
+        // A compound label is still valid when it names one visible control.
+        assertEquals(
+            AndroidAccessibilityCommand.Click("Save and continue"),
+            AndroidAccessibilityPolicy.parseCommand("tap Save and continue")
+        )
+    }
+
+    @Test
     fun requiresASecondConfirmationForHighImpactControls() {
         assertTrue(AndroidAccessibilityPolicy.requiresExplicitConfirmation("Send", "submit_button"))
         assertTrue(AndroidAccessibilityPolicy.requiresExplicitConfirmation("Delete account", ""))
