@@ -661,6 +661,13 @@ mod tests {
         );
         assert!(read_targets_from_local_reply(too_large).unwrap_err().contains("exceeds 512 KiB"));
 
+        let oversized_header = devtools_http_response(
+            "200 OK",
+            &format!("X-Long: {}\r\nContent-Length: 2", "x".repeat(MAX_DEVTOOLS_HEADER_BYTES + 10)),
+            "[]"
+        );
+        assert!(read_targets_from_local_reply(oversized_header).unwrap_err().contains("headers exceed the 16 KiB limit"));
+
         let unavailable = devtools_http_response("503 Service Unavailable", "Content-Length: 0", "");
         assert!(read_targets_from_local_reply(unavailable).unwrap_err().contains("HTTP 200"));
     }
