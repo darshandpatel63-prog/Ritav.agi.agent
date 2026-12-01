@@ -142,6 +142,17 @@ fn normalized_url_without_fragment(raw: &str) -> Result<String, String> {
     Ok(parsed.to_string())
 }
 
+/// Select only an exact page target; background/service-worker targets and near-match URLs
+/// must never receive a user-approved browser action.
+fn find_exact_page_target<'a>(pages: &'a [Value], desired_url: &str) -> Option<&'a Value> {
+    pages.iter().find(|page| {
+        page.get("type").and_then(Value::as_str) == Some("page")
+            && page.get("url").and_then(Value::as_str)
+                .and_then(|url| normalized_url_without_fragment(url).ok())
+                .as_deref() == Some(desired_url)
+    })
+}
+
 fn read_devtools_target_list(port: u16) -> Result<Vec<Value>, String> {
     let address = SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2))
@@ -389,12 +400,8 @@ pub fn execute_browser_action(
     let request = parse_browser_action_request(raw, allowed_origins)?;
     let desired_url = normalized_url_without_fragment(&request.url)?;
     let pages = read_devtools_target_list(port)?;
-    let target = pages.iter().find(|page| {
-        page.get("type").and_then(Value::as_str) == Some("page")
-            && page.get("url").and_then(Value::as_str)
-                .and_then(|url| normalized_url_without_fragment(url).ok())
-                .as_deref() == Some(desired_url.as_str())
-    }).ok_or_else(|| "Open the exact allow-listed HTTPS page in the dedicated Chrome/Chromium profile, then retry.".to_string())?;
+    let target = find_exact_page_target(&pages, &desired_url)
+        .ok_or_else(|| "Open the exact allow-listed HTTPS page in the dedicated Chrome/Chromium profile, then retry.".to_string())?;
 
     let websocket_raw = target.get("webSocketDebuggerUrl").and_then(Value::as_str)
         .ok_or_else(|| "The selected browser tab did not provide a DevTools page endpoint.".to_string())?;
@@ -449,6 +456,33 @@ mod tests {
             "value": value,
             "approved": approved
         }).to_string()
+    }
+
+    fn read_targets_from_local_reply(response: String) -> Result<Vec<Value>, String> {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut request = Vec::new();
+            let mut byte = [0u8; 1];
+            while request.len() < 8_192 && !request.ends_with(b"\\r\\n\\r\\n") {
+                match stream.read(&mut byte) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => request.push(byte[0]),
+                }
+            }
+            stream.write_all(response.as_bytes()).unwrap();
+        });
+        let result = read_devtools_target_list(port);
+        server.join().unwrap();
+        result
+    }
+
+    fn devtools_http_response(status: &str, headers: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\\r\\n{headers}\\r\\n{body}"
+        )
     }
 
     #[test]
@@ -519,6 +553,114 @@ mod tests {
         assert!(expression.contains("O\\'Reilly") || expression.contains("O\\u0027Reilly") || expression.contains("O'Reilly"));
         assert!(expression.contains("one-time-code"));
         assert!(expression.contains("Cross-origin form submission is blocked."));
+    }
+
+    #[test]
+    fn browser_target_urls_reject_local_reserved_and_ip_literal_hosts() {
+        for url in [
+            "https://localhost/",
+            "https://printer.local/",
+            "https://service.internal/",
+            "https://dev.test/",
+            "https://sample.invalid/",
+            "https://docs.example/",
+            "https://127.0.0.1/",
+            "https://192.168.1.10/",
+            "https://[::1]/",
+        ] {
+            assert!(public_https_url(url).is_err(), "unexpectedly accepted {url}");
+        }
+        assert!(public_https_url("http://example.com/").is_err());
+        assert!(public_https_url("https://user@example.com/").is_err());
+        assert!(public_https_url("https://example.com/").is_ok());
+    }
+
+    #[test]
+    fn browser_payload_rejects_control_characters_secrets_and_payment_cards() {
+        let origins = allowed();
+        assert!(parse_browser_action_request(
+            &payload("CLICK_SELECTOR", "https://example.com/\\naccount", "#continue", "", true),
+            &origins
+        ).is_err());
+        assert!(parse_browser_action_request(
+            &payload("CLICK_SELECTOR", "https://example.com/", "button\\nsubmit", "", true),
+            &origins
+        ).is_err());
+        assert!(parse_browser_action_request(
+            &payload("FILL_INPUT", "https://example.com/form", "#name", "sk-1234567890abcdefghijklmnop", true),
+            &origins
+        ).is_err());
+        assert!(parse_browser_action_request(
+            &payload("FILL_INPUT", "https://example.com/form", "#name", "4111111111111111", true),
+            &origins
+        ).is_err());
+        let oversized = payload("FILL_INPUT", "https://example.com/form", "#name", &"x".repeat(6_100), true);
+        assert!(parse_browser_action_request(&oversized, &origins).is_err());
+    }
+
+    #[test]
+    fn browser_page_selection_requires_an_exact_page_url_and_ignores_fragments_only() {
+        let pages = vec![
+            json!({"type":"service_worker","url":"https://example.com/account"}),
+            json!({"type":"page","url":"https://example.com/account#section","id":"exact"}),
+            json!({"type":"page","url":"https://example.com/account?admin=1","id":"query"}),
+            json!({"type":"page","url":"https://attacker.example/account","id":"other-origin"}),
+        ];
+        let selected = find_exact_page_target(&pages, "https://example.com/account").unwrap();
+        assert_eq!(selected.get("id").and_then(Value::as_str), Some("exact"));
+        assert!(find_exact_page_target(&pages, "https://example.com/account/").is_none());
+    }
+
+    #[test]
+    fn local_devtools_http_parser_requires_bounded_complete_json_response() {
+        let body = r#"[{"type":"page","url":"https://example.com/"}]"#;
+        let ok = devtools_http_response(
+            "200 OK",
+            &format!("Content-Length: {}\\r\\nConnection: close", body.len()),
+            body
+        );
+        assert_eq!(read_targets_from_local_reply(ok).unwrap().len(), 1);
+
+        let chunked = devtools_http_response(
+            "200 OK",
+            "Transfer-Encoding: chunked\\r\\nConnection: close",
+            "0\\r\\n\\r\\n"
+        );
+        assert!(read_targets_from_local_reply(chunked).unwrap_err().contains("Chunked"));
+
+        let missing_length = devtools_http_response("200 OK", "Connection: close", "[]");
+        assert!(read_targets_from_local_reply(missing_length).unwrap_err().contains("Content-Length"));
+
+        let malformed_json = devtools_http_response(
+            "200 OK",
+            "Content-Length: 1\\r\\nConnection: close",
+            "{"
+        );
+        assert!(read_targets_from_local_reply(malformed_json).unwrap_err().contains("malformed JSON"));
+
+        let too_large = devtools_http_response(
+            "200 OK",
+            &format!("Content-Length: {}\\r\\nConnection: close", MAX_DEVTOOLS_HTTP_BYTES + 1),
+            ""
+        );
+        assert!(read_targets_from_local_reply(too_large).unwrap_err().contains("exceeds 512 KiB"));
+
+        let unavailable = devtools_http_response("503 Service Unavailable", "Content-Length: 0", "");
+        assert!(read_targets_from_local_reply(unavailable).unwrap_err().contains("HTTP 200"));
+    }
+
+    #[test]
+    fn browser_fill_expression_blocks_readonly_fields_and_never_uses_the_page_main_world() {
+        let request = parse_browser_action_request(
+            &payload("FILL_INPUT", "https://example.com/form", "#display", "safe value", true),
+            &allowed()
+        ).unwrap();
+        let expression = action_expression(&request).unwrap();
+        assert!(expression.contains("e.readOnly"));
+        assert!(expression.contains("aria-readonly"));
+        assert!(expression.contains("Object.getOwnPropertyDescriptor"));
+        assert!(expression.contains("input"));
+        assert!(expression.contains("change"));
     }
 
     #[test]
