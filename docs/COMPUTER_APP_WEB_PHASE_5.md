@@ -73,12 +73,13 @@ Implemented in code; deterministic Rust security, bounded transport-parser, and 
 Implemented with JVM regression coverage:
 - HTML input is capped at 180,000 characters in the extractor, and the requested result count is clamped to 0–60.
 - A bounded tag-stack pass removes comments and script/style/noscript/template content before extraction. Hidden, ARIA-hidden and CSS-hidden subtrees suppress all nested descendants, including nested same-name containers. An unclosed hidden ancestor or incomplete HTML comment fails closed and suppresses the rest of the bounded document.
-- Password, hidden, file, OTP/token/secret, payment-card and related sensitive input metadata are excluded rather than shown as actionable fields.
+- Password, hidden, file, OTP/token/secret, payment-card, PIN, bank-account and related sensitive input metadata are excluded rather than shown as actionable fields. Sensitivity checks include associated labels, placeholders, titles and ARIA metadata.
+- Textarea and select controls are summarized from labels and non-sensitive metadata only. Textarea contents, selected values and option labels are never extracted; an unclosed textarea/select suppresses the remaining source to avoid misreading user data as page markup.
 - Buttons may use ARIA labels or titles when they have no visible text. Inputs can use associated labels, names, ARIA labels, placeholders and titles.
 - Common named and numeric HTML entities are decoded once, preserving literal escaped entities without a second decode pass. Only HTTP(S) and relative links are summarized; query strings, fragments, and credential-bearing URLs are omitted, and JavaScript/data/VBScript/file schemes are rejected after entity decoding.
 - This remains a bounded static HTML heuristic. It does not execute JavaScript, build a standards-complete DOM, resolve CSS classes/stylesheets, recover all malformed visible markup, or inspect dynamic single-page applications.
 
-Regression tests cover visible controls and labels, deeply nested hidden subtrees, malformed unclosed hidden ancestors/comments, sensitive inputs, unsafe links (including entity-encoded active schemes), URL query/fragment/credential redaction, entities, truncation, and output-count clamping. The Python CI security audit now guards the tag-stack, visibility-filter, and link-redaction boundaries.
+Regression tests cover visible controls and labels, textarea/select metadata without user values or option text, unclosed form-control fail-closed behavior, deeply nested hidden subtrees, malformed unclosed hidden ancestors/comments, sensitive inputs (including associated labels), unsafe links (including entity-encoded active schemes), URL query/fragment/credential redaction, entities, truncation, and output-count clamping. The Python CI security audit now guards the tag-stack, visibility-filter, and link-redaction boundaries.
 
 ### 5.5 User-consented Android Accessibility adapter
 

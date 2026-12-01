@@ -308,6 +308,9 @@ object ComputerUseAndCodingEngine {
     private val linkRegex = Regex("""<a\b([^>]*)>([\s\S]*?)</a>""", RegexOption.IGNORE_CASE)
     private val buttonRegex = Regex("""<button\b([^>]*)>([\s\S]*?)</button>""", RegexOption.IGNORE_CASE)
     private val inputRegex = Regex("""<input\b([^>]*)/?>""", RegexOption.IGNORE_CASE)
+    private val textareaRegex = Regex("""<textarea\b([^>]*)>([\s\S]*?)</textarea>""", RegexOption.IGNORE_CASE)
+    private val selectRegex = Regex("""<select\b([^>]*)>([\s\S]*?)</select>""", RegexOption.IGNORE_CASE)
+    private val formControlValueTagRegex = Regex("""(?is)</?(textarea|select)\b[^>]*>""")
     private val labelRegex = Regex("""<label\b([^>]*)>([\s\S]*?)</label>""", RegexOption.IGNORE_CASE)
     private val stripTagRegex = Regex("""<[^>]+>""")
     private val htmlTagTokenRegex = Regex("""(?s)<!--[\s\S]*?-->|<![^>]*>|<[^>]+>""")
@@ -321,7 +324,7 @@ object ComputerUseAndCodingEngine {
     private val ariaHiddenRegex = Regex("""(?i)\baria-hidden\s*=\s*(?:"true"|'true'|true(?=\s|/?>|$))""")
     private val hiddenStyleRegex = Regex("""(?i)(?:display\s*:\s*none|visibility\s*:\s*hidden|content-visibility\s*:\s*hidden)""")
     private val sensitiveFieldRegex = Regex(
-        """(?i)(password|passcode|one.?time|otp|cvv|cvc|credit.?card|payment|secret|token|api.?key|auth.?token|csrf|social.?security)"""
+        """(?i)(password|passcode|pin|one.?time|verification.?code|recovery.?code|otp|cvv|cvc|credit.?card|payment|bank.?account|account.?number|routing.?number|iban|upi|wallet|secret|token|api.?key|auth.?token|csrf|social.?security|attachment|upload)"""
     )
     private val htmlEntityRegex = Regex("""&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);""", RegexOption.IGNORE_CASE)
 
@@ -347,7 +350,10 @@ object ComputerUseAndCodingEngine {
         val sourceTruncated = html.length > boundedHtml.length
         // This intentionally remains a bounded HTML summary, not a full DOM or JS browser engine.
         // A tag stack keeps descendants of hidden and non-content ancestors out of every extractor.
-        val visibleHtml = removeNonVisibleHtml(boundedHtml)
+        // Form values and option text are user data, not page-control metadata. Remove them
+        // before any semantic scan so nested markup inside textarea/select cannot be misread.
+        val metadataOnlyHtml = stripFormControlValues(boundedHtml)
+        val visibleHtml = removeNonVisibleHtml(metadataOnlyHtml)
         val rawTitle = titleRegex.find(visibleHtml)?.groupValues?.get(1)
             ?.let { cleanInlineText(it) }
             .orEmpty()
@@ -386,8 +392,7 @@ object ComputerUseAndCodingEngine {
             val name = extractHtmlAttr(attrs, "name")
             val id = extractHtmlAttr(attrs, "id")
             val autocomplete = extractHtmlAttr(attrs, "autocomplete")
-            val hints = listOf(name, id, autocomplete, extractHtmlAttr(attrs, "aria-label")).joinToString(" ")
-            if (type in setOf("hidden", "password", "file") || sensitiveFieldRegex.containsMatchIn(hints)) {
+            if (type in setOf("hidden", "password", "file") || isSensitiveFieldMetadata(attrs, labelsByFor)) {
                 return@forEach
             }
             val label = listOf(
@@ -399,6 +404,38 @@ object ComputerUseAndCodingEngine {
                 extractHtmlAttr(attrs, "title").takeIf { it.isNotBlank() }
             ).filterNotNull().distinct().joinToString(" • ").ifBlank { "unnamed" }.take(100)
             elements.add("[INPUT:$type] $label")
+        }
+
+        textareaRegex.findAll(visibleHtml).take(8).forEach { match ->
+            val attrs = match.groupValues[1]
+            if (!isVisibleHtmlAttributes(attrs) || isSensitiveFieldMetadata(attrs, labelsByFor)) return@forEach
+            val name = extractHtmlAttr(attrs, "name")
+            val id = extractHtmlAttr(attrs, "id")
+            val label = listOf(
+                name.takeIf { it.isNotBlank() }?.let { "#$it" },
+                labelsByFor[id]?.let { "Label: $it" },
+                labelsByFor[name]?.let { "Label: $it" },
+                extractHtmlAttr(attrs, "aria-label").takeIf { it.isNotBlank() },
+                extractHtmlAttr(attrs, "placeholder").takeIf { it.isNotBlank() },
+                extractHtmlAttr(attrs, "title").takeIf { it.isNotBlank() }
+            ).filterNotNull().distinct().joinToString(" • ").ifBlank { "unnamed" }.take(100)
+            elements.add("[TEXTAREA] $label")
+        }
+
+        selectRegex.findAll(visibleHtml).take(8).forEach { match ->
+            val attrs = match.groupValues[1]
+            if (!isVisibleHtmlAttributes(attrs) || isSensitiveFieldMetadata(attrs, labelsByFor)) return@forEach
+            val name = extractHtmlAttr(attrs, "name")
+            val id = extractHtmlAttr(attrs, "id")
+            val label = listOf(
+                name.takeIf { it.isNotBlank() }?.let { "#$it" },
+                labelsByFor[id]?.let { "Label: $it" },
+                labelsByFor[name]?.let { "Label: $it" },
+                extractHtmlAttr(attrs, "aria-label").takeIf { it.isNotBlank() },
+                extractHtmlAttr(attrs, "title").takeIf { it.isNotBlank() }
+            ).filterNotNull().distinct().joinToString(" • ").ifBlank { "unnamed" }.take(100)
+            // Option labels and selected values are intentionally never extracted.
+            elements.add("[SELECT] $label")
         }
 
         linkRegex.findAll(visibleHtml).take(16).forEach { match ->
@@ -1123,6 +1160,52 @@ object ComputerUseAndCodingEngine {
         if (hiddenAttributeRegex.containsMatchIn(attrs) || ariaHiddenRegex.containsMatchIn(attrs)) return false
         val style = extractHtmlAttr(attrs, "style")
         return !hiddenStyleRegex.containsMatchIn(style)
+    }
+
+    /**
+     * Keeps textarea/select metadata while discarding their contents before semantic parsing.
+     * An unclosed control suppresses the remaining source rather than exposing possible user data.
+     */
+    private fun stripFormControlValues(source: String): String {
+        val out = StringBuilder(source.length)
+        var cursor = 0
+        var activeControl: String? = null
+        formControlValueTagRegex.findAll(source).forEach { match ->
+            if (activeControl == null) {
+                out.append(source, cursor, match.range.first)
+                val closing = match.value.startsWith("</")
+                val name = match.groupValues[1].lowercase(Locale.US)
+                out.append(match.value)
+                if (!closing) activeControl = name
+            } else if (
+                match.value.startsWith("</") &&
+                match.groupValues[1].equals(activeControl, ignoreCase = true)
+            ) {
+                out.append("</$activeControl>")
+                activeControl = null
+            }
+            cursor = match.range.last + 1
+        }
+        if (activeControl == null && cursor < source.length) {
+            out.append(source, cursor, source.length)
+        }
+        return out.toString()
+    }
+
+    private fun isSensitiveFieldMetadata(attrs: String, labelsByFor: Map<String, String>): Boolean {
+        val name = extractHtmlAttr(attrs, "name")
+        val id = extractHtmlAttr(attrs, "id")
+        val hints = listOf(
+            name,
+            id,
+            extractHtmlAttr(attrs, "autocomplete"),
+            extractHtmlAttr(attrs, "aria-label"),
+            extractHtmlAttr(attrs, "placeholder"),
+            extractHtmlAttr(attrs, "title"),
+            labelsByFor[id].orEmpty(),
+            labelsByFor[name].orEmpty()
+        ).joinToString(" ")
+        return sensitiveFieldRegex.containsMatchIn(hints)
     }
 
     /**

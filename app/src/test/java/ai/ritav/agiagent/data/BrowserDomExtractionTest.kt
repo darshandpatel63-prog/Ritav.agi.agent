@@ -57,6 +57,44 @@ class BrowserDomExtractionTest {
     }
 
     @Test
+    fun extractsTextareaAndSelectMetadataWithoutUserValuesOrOptionText() {
+        val html = """
+            <label for="message">Message</label>
+            <textarea id="message" name="message" placeholder="Write a reply">private draft text <h1>Fake textarea heading</h1></textarea>
+            <label for="country">Country</label>
+            <select id="country" name="country"><option>India</option><option>Japan</option></select>
+            <label for="bank">Bank account number</label>
+            <select id="bank" name="bank"><option>123456789</option></select>
+            <textarea name="otp_code">987654</textarea>
+        """.trimIndent()
+
+        val summary = ComputerUseAndCodingEngine.extractDomAccessibilityElements(html)
+
+        assertTrue(summary.elements.any { it.startsWith("[TEXTAREA]") && it.contains("Label: Message") })
+        assertTrue(summary.elements.any { it.startsWith("[SELECT]") && it.contains("Label: Country") })
+        assertFalse(summary.elements.any { it.contains("private draft text") })
+        assertFalse(summary.elements.any { it.contains("Fake textarea heading") })
+        assertFalse(summary.elements.any { it.contains("India") || it.contains("Japan") })
+        assertFalse(summary.elements.any { it.contains("Bank account") || it.contains("123456789") })
+        assertFalse(summary.elements.any { it.contains("987654") || it.contains("otp_code") })
+    }
+
+    @Test
+    fun unclosedTextareaFailsClosedAndDoesNotExposeRemainder() {
+        val html = """
+            <h1>Visible introduction</h1>
+            <textarea name="message">private text
+            <h2>Must not be extracted</h2>
+            <button>Must not be extracted either</button>
+        """.trimIndent()
+
+        val summary = ComputerUseAndCodingEngine.extractDomAccessibilityElements(html)
+
+        assertTrue(summary.elements.any { it == "[H1] Visible introduction" })
+        assertFalse(summary.elements.any { it.contains("Must not be extracted") })
+    }
+
+    @Test
     fun clampsRequestedElementCountAndHandlesNegativeLimits() {
         val html = """
             <h1>One</h1><h2>Two</h2><h3>Three</h3>
