@@ -380,7 +380,7 @@ object ComputerUseAndCodingEngine {
             val attrs = match.groupValues[1]
             if (!isVisibleHtmlAttributes(attrs)) return@forEach
             val text = cleanInlineText(match.groupValues[2]).ifBlank {
-                extractHtmlAttr(attrs, "aria-label").ifBlank { extractHtmlAttr(attrs, "title") }
+                extractDecodedHtmlAttr(attrs, "aria-label").ifBlank { extractDecodedHtmlAttr(attrs, "title") }
             }.take(60)
             if (text.isNotBlank()) elements.add("[BUTTON] $text")
         }
@@ -399,9 +399,9 @@ object ComputerUseAndCodingEngine {
                 name.takeIf { it.isNotBlank() }?.let { "#$it" },
                 labelsByFor[id]?.let { "Label: $it" },
                 labelsByFor[name]?.let { "Label: $it" },
-                extractHtmlAttr(attrs, "aria-label").takeIf { it.isNotBlank() },
-                extractHtmlAttr(attrs, "placeholder").takeIf { it.isNotBlank() },
-                extractHtmlAttr(attrs, "title").takeIf { it.isNotBlank() }
+                extractDecodedHtmlAttr(attrs, "aria-label").takeIf { it.isNotBlank() },
+                extractDecodedHtmlAttr(attrs, "placeholder").takeIf { it.isNotBlank() },
+                extractDecodedHtmlAttr(attrs, "title").takeIf { it.isNotBlank() }
             ).filterNotNull().distinct().joinToString(" • ").ifBlank { "unnamed" }.take(100)
             elements.add("[INPUT:$type] $label")
         }
@@ -415,9 +415,9 @@ object ComputerUseAndCodingEngine {
                 name.takeIf { it.isNotBlank() }?.let { "#$it" },
                 labelsByFor[id]?.let { "Label: $it" },
                 labelsByFor[name]?.let { "Label: $it" },
-                extractHtmlAttr(attrs, "aria-label").takeIf { it.isNotBlank() },
-                extractHtmlAttr(attrs, "placeholder").takeIf { it.isNotBlank() },
-                extractHtmlAttr(attrs, "title").takeIf { it.isNotBlank() }
+                extractDecodedHtmlAttr(attrs, "aria-label").takeIf { it.isNotBlank() },
+                extractDecodedHtmlAttr(attrs, "placeholder").takeIf { it.isNotBlank() },
+                extractDecodedHtmlAttr(attrs, "title").takeIf { it.isNotBlank() }
             ).filterNotNull().distinct().joinToString(" • ").ifBlank { "unnamed" }.take(100)
             elements.add("[TEXTAREA] $label")
         }
@@ -431,8 +431,8 @@ object ComputerUseAndCodingEngine {
                 name.takeIf { it.isNotBlank() }?.let { "#$it" },
                 labelsByFor[id]?.let { "Label: $it" },
                 labelsByFor[name]?.let { "Label: $it" },
-                extractHtmlAttr(attrs, "aria-label").takeIf { it.isNotBlank() },
-                extractHtmlAttr(attrs, "title").takeIf { it.isNotBlank() }
+                extractDecodedHtmlAttr(attrs, "aria-label").takeIf { it.isNotBlank() },
+                extractDecodedHtmlAttr(attrs, "title").takeIf { it.isNotBlank() }
             ).filterNotNull().distinct().joinToString(" • ").ifBlank { "unnamed" }.take(100)
             // Option labels and selected values are intentionally never extracted.
             elements.add("[SELECT] $label")
@@ -444,7 +444,7 @@ object ComputerUseAndCodingEngine {
             val rawHref = extractHtmlAttr(attrs, "href")
             val href = safeSummaryHref(rawHref)?.take(60).orEmpty()
             val text = cleanInlineText(match.groupValues[2]).take(50).ifBlank {
-                extractHtmlAttr(attrs, "aria-label").ifBlank { href }
+                extractDecodedHtmlAttr(attrs, "aria-label").ifBlank { href }
             }
             if (href.isNotBlank() && text.isNotBlank()) {
                 elements.add("[LINK] $text → $href")
@@ -1083,6 +1083,9 @@ object ComputerUseAndCodingEngine {
             .trim()
     }
 
+    private fun extractDecodedHtmlAttr(attrs: String, name: String): String =
+        decodeHtmlEntities(extractHtmlAttr(attrs, name))
+
     private fun decodeHtmlEntities(raw: String): String = htmlEntityRegex.replace(raw) { match ->
         val entity = match.groupValues[1]
         when (entity.lowercase(Locale.US)) {
@@ -1199,9 +1202,9 @@ object ComputerUseAndCodingEngine {
             name,
             id,
             extractHtmlAttr(attrs, "autocomplete"),
-            extractHtmlAttr(attrs, "aria-label"),
-            extractHtmlAttr(attrs, "placeholder"),
-            extractHtmlAttr(attrs, "title"),
+            extractDecodedHtmlAttr(attrs, "aria-label"),
+            extractDecodedHtmlAttr(attrs, "placeholder"),
+            extractDecodedHtmlAttr(attrs, "title"),
             labelsByFor[id].orEmpty(),
             labelsByFor[name].orEmpty()
         ).joinToString(" ")
