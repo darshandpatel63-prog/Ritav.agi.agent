@@ -423,7 +423,7 @@ object ComputerUseAndCodingEngine {
 
         val capped = elements.distinct().take(maxElements.coerceIn(0, 60))
         val summary = buildString {
-            append("Title: $rawTitle • \${capped.size} interactive/semantic DOM node(s) extracted.")
+            append("Title: $rawTitle • ${capped.size} interactive/semantic DOM node(s) extracted.")
             if (sourceTruncated) append(" HTML input truncated at $MAX_BROWSER_PAGE_BYTES characters.")
         }
         return DomAccessibilitySummary(title = rawTitle, elements = capped, summaryText = summary)
