@@ -1,0 +1,97 @@
+package ai.ritav.agiagent.data
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class BrowserDomExtractionTest {
+
+    @Test
+    fun extractsVisibleControlsLabelsAndDecodedTextOnly() {
+        val html = """
+            <!doctype html>
+            <html>
+              <head>
+                <title>Docs &amp; Guide</title>
+                <script><h1>Script-injected fake heading</h1><button>Fake action</button></script>
+                <style>.hidden { display: none; }</style>
+              </head>
+              <body>
+                <!-- <h1>Commented heading</h1> -->
+                <h1>Welcome &amp; Learn &#128512;</h1>
+                <h2 hidden>Hidden heading</h2>
+                <div aria-hidden="true"><h2>Hidden section heading</h2></div>
+                <button aria-label="Close panel"></button>
+                <button style='display:none'>Hidden button</button>
+                <label for="email">Email &amp; contact</label>
+                <input id="email" name="email" type="email" />
+                <input type="password" name="password" />
+                <input type="hidden" name="csrf_token" />
+                <input type="file" id="upload" />
+                <input type="text" name="payment_card_number" />
+                <input type="text" name="display_name" aria-hidden="true" />
+                <a href="/guide"><span>Open &lt;docs&gt;</span></a>
+                <a href="javascript:alert(1)">Unsafe link</a>
+                <a href="data:text/html,hello">Data link</a>
+              </body>
+            </html>
+        """.trimIndent()
+
+        val summary = ComputerUseAndCodingEngine.extractDomAccessibilityElements(html)
+
+        assertEquals("Docs & Guide", summary.title)
+        assertTrue(summary.elements.any { it == "[H1] Welcome & Learn 😀" })
+        assertTrue(summary.elements.any { it == "[BUTTON] Close panel" })
+        assertTrue(summary.elements.any { it.contains("[INPUT:email] #email") && it.contains("Label: Email & contact") })
+        assertTrue(summary.elements.any { it == "[LINK] Open <docs> → /guide" })
+        assertFalse(summary.elements.any { it.contains("Script-injected") })
+        assertFalse(summary.elements.any { it.contains("Hidden heading") })
+        assertFalse(summary.elements.any { it.contains("Hidden section heading") })
+        assertFalse(summary.elements.any { it.contains("Hidden button") })
+        assertFalse(summary.elements.any { it.contains("password") })
+        assertFalse(summary.elements.any { it.contains("csrf") })
+        assertFalse(summary.elements.any { it.contains("upload") })
+        assertFalse(summary.elements.any { it.contains("payment_card") })
+        assertFalse(summary.elements.any { it.contains("Unsafe link") || it.contains("Data link") })
+    }
+
+    @Test
+    fun clampsRequestedElementCountAndHandlesNegativeLimits() {
+        val html = """
+            <h1>One</h1><h2>Two</h2><h3>Three</h3>
+            <button>Four</button><button>Five</button>
+            <a href="/six">Six</a><input name="seven" />
+        """.trimIndent()
+
+        assertEquals(0, ComputerUseAndCodingEngine.extractDomAccessibilityElements(html, 0).elements.size)
+        assertEquals(0, ComputerUseAndCodingEngine.extractDomAccessibilityElements(html, -10).elements.size)
+        assertEquals(2, ComputerUseAndCodingEngine.extractDomAccessibilityElements(html, 2).elements.size)
+        assertTrue(ComputerUseAndCodingEngine.extractDomAccessibilityElements(html, Int.MAX_VALUE).elements.size <= 60)
+    }
+
+    @Test
+    fun boundsDirectHtmlInputAndReportsTruncation() {
+        val oversized = "x".repeat(180_001)
+        val summary = ComputerUseAndCodingEngine.extractDomAccessibilityElements(oversized)
+
+        assertEquals("Untitled Page", summary.title)
+        assertTrue(summary.summaryText.contains("HTML input truncated at 180000 characters"))
+        assertTrue(summary.elements.isEmpty())
+    }
+
+    @Test
+    fun decodesCommonAndNumericEntitiesWithoutDoubleDecoding() {
+        val html = """
+            <title>Tea &amp; Coffee</title>
+            <h1>Symbols: &quot;quote&quot; &#39;apostrophe&#39; &#x1F680; &amp;lt;</h1>
+            <button aria-label="Go &amp; continue"></button>
+        """.trimIndent()
+
+        val summary = ComputerUseAndCodingEngine.extractDomAccessibilityElements(html)
+
+        assertEquals("Tea & Coffee", summary.title)
+        assertTrue(summary.elements.any { it == "[H1] Symbols: \"quote\" 'apostrophe' 🚀 &lt;" })
+        assertTrue(summary.elements.any { it == "[BUTTON] Go & continue" })
+    }
+}
