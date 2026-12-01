@@ -6,7 +6,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * Parses the optional adapter catalog from an authenticated desktop-host health response.
@@ -29,11 +28,14 @@ object DesktopHostAdapterPolicy {
             values.asSequence()
                 .mapNotNull { element ->
                     val obj = element as? JsonObject ?: return@mapNotNull null
-                    val id = obj["id"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()
+                    val id = (obj["id"] as? kotlinx.serialization.json.JsonPrimitive)
+                        ?.takeIf { it.isString }?.contentOrNull?.trim()?.lowercase()
                         ?: return@mapNotNull null
-                    val name = obj["displayName"]?.jsonPrimitive?.contentOrNull?.trim()
+                    val name = (obj["displayName"] as? kotlinx.serialization.json.JsonPrimitive)
+                        ?.takeIf { it.isString }?.contentOrNull?.trim()
                         ?: return@mapNotNull null
-                    val version = obj["version"]?.jsonPrimitive?.contentOrNull?.trim()
+                    val version = (obj["version"] as? kotlinx.serialization.json.JsonPrimitive)
+                        ?.takeIf { it.isString }?.contentOrNull?.trim()
                         ?: return@mapNotNull null
                     if (id !in allowedIds || name.isEmpty() || name.length > MAX_DISPLAY_NAME ||
                         version.isEmpty() || version.length > MAX_VERSION ||
