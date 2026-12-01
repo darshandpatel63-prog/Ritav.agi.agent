@@ -62,6 +62,8 @@ class AndroidAccessibilityPolicyTest {
     fun rejectsChainedActionPlansButAllowsACompoundSingleControlLabel() {
         assertNull(AndroidAccessibilityPolicy.parseCommand("tap Save, then tap Send"))
         assertNull(AndroidAccessibilityPolicy.parseCommand("tap Save and then submit"))
+        assertNull(AndroidAccessibilityPolicy.parseCommand("tap Save and click Send"))
+        assertNull(AndroidAccessibilityPolicy.parseCommand("tap Save, send the form"))
         assertNull(AndroidAccessibilityPolicy.parseCommand("tap Save; submit the form"))
         assertNull(AndroidAccessibilityPolicy.parseCommand("after inspecting the page, tap Save"))
         assertNull(AndroidAccessibilityPolicy.parseCommand("decide which button is best and click it"))
@@ -78,6 +80,10 @@ class AndroidAccessibilityPolicyTest {
         assertEquals(
             AndroidAccessibilityCommand.Click("Save and continue"),
             AndroidAccessibilityPolicy.parseCommand("tap Save and continue")
+        )
+        assertEquals(
+            AndroidAccessibilityCommand.Click("Save and Send"),
+            AndroidAccessibilityPolicy.parseCommand("tap Save and Send")
         )
     }
 
