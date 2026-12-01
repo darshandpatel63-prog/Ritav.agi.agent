@@ -68,7 +68,9 @@ class WorkflowExecutionEngine(
         allWorkspaceWires: List<GraphWire> = emptyList(),
         subWorkflowDepth: Int = 0,
         vault: KeystoreSecretVault? = null,
-        savedIntegrations: List<SavedIntegrationConnector> = emptyList()
+        savedIntegrations: List<SavedIntegrationConnector> = emptyList(),
+        /** Optional single scheduled root. When set, only SCHEDULE_TRIGGER nodes are accepted. */
+        startNodeIds: Set<String>? = null
     ): WorkflowRunResult {
         val runId = resumeFromCheckpoint?.runId ?: "run_${UUID.randomUUID().toString().take(8)}"
         val startedAt = System.currentTimeMillis()
@@ -120,6 +122,15 @@ class WorkflowExecutionEngine(
                 val p = resumeFromCheckpoint.nextPayloadsByNodeId[nid] ?: resumeFromCheckpoint.triggerInput
                 queue.add(QueueEntry(nid, p, null))
             }
+        } else if (startNodeIds != null) {
+            require(startNodeIds.isNotEmpty()) { "A scheduled run must name one explicit trigger node." }
+            val scheduledRoots = startNodeIds.map { nodeId ->
+                nodeById[nodeId] ?: throw IllegalArgumentException("Scheduled trigger '$nodeId' is not present in this project.")
+            }
+            require(scheduledRoots.all { it.category == NodeCategory.SCHEDULE_TRIGGER }) {
+                "Scheduled execution may start only from an explicit SCHEDULE_TRIGGER node."
+            }
+            scheduledRoots.forEach { queue.add(QueueEntry(it.id, initialInput, null)) }
         } else {
             val roots = buildList {
                 executableNodes.filter {

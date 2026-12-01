@@ -35,6 +35,8 @@ Protect the device and pause heavy work.
 
 Logical agents are unlimited only within resource practicality. Physical execution is bounded.
 
+AndroidX WorkManager periodic schedules have a 15-minute minimum and are not exact wall-clock alarms. Each scheduled work item is bound to one persisted SCHEDULE_TRIGGER node ID; a missing or changed trigger fails closed instead of falling back to every project root. Periodic execution requires Battery Not Low and Storage Not Low constraints.
+
 Example:
 100 agents can exist while only 4 perform heavy inference concurrently.
 

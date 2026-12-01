@@ -1,6 +1,7 @@
 package ai.ritav.agiagent.data
 
 import android.content.Context
+import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.Data
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -9,6 +10,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import ai.ritav.agiagent.data.vector.LocalVectorMemoryRepository
 import ai.ritav.agiagent.domain.AuditEvent
+import ai.ritav.agiagent.domain.NodeCategory
 import ai.ritav.agiagent.domain.WorkflowRunStatus
 import ai.ritav.agiagent.notifications.RitavNotificationCategory
 import ai.ritav.agiagent.notifications.RitavNotificationManager
@@ -44,7 +46,12 @@ object WorkflowScheduleManager {
             .putString(KEY_TRIGGER_PAYLOAD, triggerPayload.ifBlank { "Scheduled durable trigger run" })
             .build()
 
+        val constraints = Constraints.Builder()
+            .setRequiresBatteryNotLow(true)
+            .setRequiresStorageNotLow(true)
+            .build()
         val request = PeriodicWorkRequestBuilder<WorkflowScheduleWorker>(safeMinutes, TimeUnit.MINUTES)
+            .setConstraints(constraints)
             .setInputData(input)
             .addTag("ritav_workflow_schedule")
             .addTag("project_$projectId")
@@ -71,6 +78,8 @@ class WorkflowScheduleWorker(
 
     override suspend fun doWork(): Result {
         val projectId = inputData.getString(WorkflowScheduleManager.KEY_PROJECT_ID) ?: return Result.failure()
+        val nodeId = inputData.getString(WorkflowScheduleManager.KEY_NODE_ID)
+            ?.takeIf { it.isNotBlank() } ?: return Result.failure()
         val triggerPayload = inputData.getString(WorkflowScheduleManager.KEY_TRIGGER_PAYLOAD)
             ?: "Scheduled durable trigger run"
 
@@ -85,7 +94,10 @@ class WorkflowScheduleWorker(
         val project = snapshot.projects.firstOrNull { it.id == projectId } ?: return Result.success()
         val nodes = snapshot.agents.filter { it.projectId == project.id }
         val wires = snapshot.wires.filter { it.projectId == project.id }
-        if (nodes.isEmpty()) return Result.success()
+        if (nodes.none { it.id == nodeId && it.category == NodeCategory.SCHEDULE_TRIGGER }) {
+            // The persisted schedule may outlive its graph node. Never fall back to all roots.
+            return Result.failure()
+        }
 
         val outcome = engine.executeGraph(
             project = project,
@@ -103,7 +115,8 @@ class WorkflowScheduleWorker(
             allWorkspaceNodes = snapshot.agents,
             allWorkspaceWires = snapshot.wires,
             vault = vault,
-            savedIntegrations = snapshot.savedIntegrations
+            savedIntegrations = snapshot.savedIntegrations,
+            startNodeIds = setOf(nodeId)
         )
 
         val updatedSnapshot = snapshot.copy(

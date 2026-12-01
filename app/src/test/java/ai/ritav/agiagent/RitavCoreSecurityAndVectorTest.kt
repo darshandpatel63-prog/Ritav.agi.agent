@@ -2439,6 +2439,85 @@ class RitavCoreSecurityAndVectorTest {
     }
 
     @Test
+    fun scheduledWorkflowExecutesOnlyItsSelectedScheduleTriggerBranch() = runBlocking {
+        val project = Project(
+            id = "p_scheduled_root",
+            name = "Scheduled Root Isolation",
+            description = "Each durable schedule must execute only its own trigger branch",
+            instructions = "",
+            isLocalOnly = true,
+            createdAtMs = 1L
+        )
+        val scheduleA = AgentNode(
+            id = "schedule_a", projectId = project.id, name = "Schedule A",
+            role = "Trigger", species = AgentSpecies.AEGIS_CUB,
+            category = NodeCategory.SCHEDULE_TRIGGER, personalInstructions = "",
+            x = 0f, y = 0f, nodeConfig = mapOf("payload" to "A")
+        )
+        val scheduleB = AgentNode(
+            id = "schedule_b", projectId = project.id, name = "Schedule B",
+            role = "Trigger", species = AgentSpecies.AEGIS_CUB,
+            category = NodeCategory.SCHEDULE_TRIGGER, personalInstructions = "",
+            x = 0f, y = 0f, nodeConfig = mapOf("payload" to "B")
+        )
+        val outputA = AgentNode(
+            id = "output_a", projectId = project.id, name = "Output A",
+            role = "Sink", species = AgentSpecies.AEGIS_CUB,
+            category = NodeCategory.OUTPUT, personalInstructions = "",
+            x = 100f, y = 0f
+        )
+        val outputB = AgentNode(
+            id = "output_b", projectId = project.id, name = "Output B",
+            role = "Sink", species = AgentSpecies.AEGIS_CUB,
+            category = NodeCategory.OUTPUT, personalInstructions = "",
+            x = 100f, y = 100f
+        )
+        val ai = object : AiIntelligenceRepository {
+            override suspend fun respondAsAgent(
+                project: Project, agent: AgentNode, userMessage: String,
+                recentHistory: List<Pair<String, String>>, availableKeys: List<ApiKeyRecord>,
+                autoSwitchOnLimit: Boolean, preferredKeyId: String?,
+                retrievedMemories: List<VectorSearchHit>,
+                userPreferences: List<UserPreferenceContextEntity>, vectorLatencyMs: Float
+            ) = AgentReplyResult(replyText = "unused", provenance = "test")
+
+            override suspend fun testByokKey(record: ApiKeyRecord) =
+                KeyTestOutcome(true, 1L, KeyState.ACTIVE, "OK")
+
+            override suspend fun testRawConnectionAndModel(
+                providerType: ProviderType, baseUrl: String, rawSecret: String,
+                modelId: String, isLocalServer: Boolean
+            ) = KeyTestOutcome(true, 1L, KeyState.ACTIVE, "OK")
+        }
+        val engine = WorkflowExecutionEngine(
+            context = null,
+            aiRepo = ai,
+            vectorRepo = LocalVectorMemoryRepository(InMemoryVectorMemoryDao())
+        )
+        val result = engine.executeGraph(
+            project = project,
+            nodes = listOf(scheduleA, scheduleB, outputA, outputB),
+            wires = listOf(
+                GraphWire("wa", project.id, scheduleA.id, "out_data", outputA.id, "in_data", PortType.DATA, "A"),
+                GraphWire("wb", project.id, scheduleB.id, "out_data", outputB.id, "in_data", PortType.DATA, "B")
+            ),
+            initialInput = "scheduled payload",
+            availableKeys = emptyList(),
+            autoSwitchOnLimit = false,
+            reducedMotion = true,
+            isCancelled = { false },
+            onNodeActive = { _, _, _ -> },
+            onNodeDone = { _, _, _ -> },
+            onWirePacket = {},
+            startNodeIds = setOf("schedule_b")
+        )
+
+        assertEquals(WorkflowRunStatus.COMPLETED, result.run.status)
+        assertEquals(setOf("schedule_b", "output_b"), result.run.steps.map { it.nodeId }.toSet())
+        assertFalse(result.run.steps.any { it.nodeId == "schedule_a" || it.nodeId == "output_a" })
+    }
+
+    @Test
     fun repeatedMemoryStorageAndRecallDoNotCreateFalseEvidenceOrTrust() = runBlocking {
         val dao = InMemoryVectorMemoryDao()
         val repository = LocalVectorMemoryRepository(dao)
