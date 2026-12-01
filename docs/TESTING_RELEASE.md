@@ -68,3 +68,10 @@ Random manual artifact upload is not official.
 ## Completion
 
 Feature is verified only when required tests and evidence pass.
+
+
+## Official release gates
+
+- An official Android release requires all four production keystore secrets and cannot be published from a Debug Android build. The local debug keystore is for development builds only.
+- The release job runs only when every selected platform build and the enabled security gate succeed. Unselected platform builds may be skipped.
+- Cross-job build artifacts use one-day retention; verified GitHub Release assets are the durable published copy.

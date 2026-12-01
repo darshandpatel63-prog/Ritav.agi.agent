@@ -22,6 +22,7 @@ import ai.ritav.agiagent.data.IntegrationConnectorEngine
 import ai.ritav.agiagent.data.KeyTestOutcome
 import ai.ritav.agiagent.data.KnowledgeRagEngine
 import ai.ritav.agiagent.data.LocalAndByokIntelligenceRepository
+import ai.ritav.agiagent.data.LocalGgufModelRuntime
 import ai.ritav.agiagent.data.LocalWorkspaceRepository
 import ai.ritav.agiagent.data.MultiAgentTeamEngine
 import ai.ritav.agiagent.data.ParsedOpenApiSpec
@@ -401,11 +402,22 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch(Dispatchers.IO) {
             val loadedRaw = workspaceRepo.loadOrSeed { SeedWorkspaceFactory.createInitialWorkspace() }
-            val loaded = if (loadedRaw.localDeviceIdentity == null) {
-                loadedRaw.copy(localDeviceIdentity = PersonalHostEngine.createLocalDeviceIdentity()).also {
-                    workspaceRepo.saveWorkspace(it)
-                }
-            } else loadedRaw
+            val normalizedModels = loadedRaw.localModels.map { model ->
+                if (model.localFileId.isNullOrBlank()) {
+                    model.copy(
+                        sha256Short = "",
+                        isLatest = false,
+                        isInstalledLocally = false,
+                        verifiedIntegrity = false,
+                        sharedWithRitavEcosystem = false
+                    )
+                } else model
+            }
+            val loaded = loadedRaw.copy(
+                localDeviceIdentity = loadedRaw.localDeviceIdentity ?: PersonalHostEngine.createLocalDeviceIdentity(),
+                localModels = normalizedModels
+            )
+            if (loaded != loadedRaw) workspaceRepo.saveWorkspace(loaded)
             aiRepo.updateRuntimePolicy(loaded.aiBudgetPolicy, loaded.modelRegistry)
             if (loaded.artifacts.isNotEmpty() && loaded.activeProjectId.isNotBlank()) {
                 ProjectWorkspaceManager.syncArtifactsToDisk(application, loaded.activeProjectId, loaded.artifacts)
@@ -4908,8 +4920,6 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
         val cleanName = name.trim()
         val cleanVer = version.trim().ifBlank { "1.0.0" }
         if (cleanName.isBlank()) return
-        val digest = SecurityEngine.sha256Short("$cleanName:$cleanVer:$runtime:$sizeMb")
-        val prevLatest = _uiState.value.workspace.localModels.firstOrNull { it.isLatest }
         val manifest = LocalModelManifest(
             id = "mdl_${UUID.randomUUID().toString().take(8)}",
             name = cleanName,
@@ -4917,47 +4927,66 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             runtime = runtime.trim().ifBlank { "llama.cpp / GGUF" },
             accelerator = accelerator.trim().ifBlank { "CPU + Vulkan GPU + NPU" },
             sizeMb = sizeMb.coerceIn(32, 16384),
-            sha256Short = digest,
-            isLatest = true,
-            isInstalledLocally = true,
+            sha256Short = "",
+            isLatest = false,
+            isInstalledLocally = false,
             channelTag = channelTag,
-            rollbackVersion = prevLatest?.let { "${it.name} v${it.version}" },
-            verifiedIntegrity = true,
-            sharedWithRitavEcosystem = true
+            rollbackVersion = null,
+            verifiedIntegrity = false,
+            sharedWithRitavEcosystem = false,
+            localFileId = null
         )
         commitWorkspace { ws ->
             ws.copy(
-                localModels = listOf(manifest) + ws.localModels.map { it.copy(isLatest = false) },
+                localModels = listOf(manifest) + ws.localModels,
                 audits = listOf(
                     AuditEvent(
                         id = "aud_${UUID.randomUUID().toString().take(6)}",
                         projectId = ws.activeProjectId,
                         category = "MODEL_REGISTRY",
-                        summary = "Registered shared local model '${manifest.name}' v${manifest.version} (SHA-256: $digest, channel: $channelTag).",
+                        summary = "Registered catalogue metadata for '${manifest.name}' v${manifest.version}; no local file was installed or verified.",
                         provenance = "Local Model Registry (§52/§66)",
                         timestampMs = System.currentTimeMillis()
                     )
                 ) + ws.audits
             )
         }
-        showBanner("Registered '${manifest.name}' v${manifest.version} (SHA-256 verified, 0 duplicate copies).")
+        showBanner("Added '${manifest.name}' v${manifest.version} catalogue metadata only. Import a real GGUF file before activating or verifying it.")
     }
 
     fun verifyModelIntegrity(modelId: String) {
         val model = _uiState.value.workspace.localModels.firstOrNull { it.id == modelId } ?: return
-        val recomputed = SecurityEngine.sha256Short("${model.name}:${model.version}:${model.runtime}:${model.sizeMb}")
-        commitWorkspace(recordUndo = false) { ws ->
-            ws.copy(
-                localModels = ws.localModels.map { m ->
-                    if (m.id == modelId) m.copy(verifiedIntegrity = true) else m
-                }
+        val linkedFileId = model.localFileId
+        if (linkedFileId.isNullOrBlank() || !model.isInstalledLocally) {
+            showBanner("Cannot verify '${model.name}': this is catalogue metadata only. Import and link a real GGUF file first.")
+            return
+        }
+        viewModelScope.launch {
+            val verified = LocalGgufModelRuntime.verifyModelIntegrity(getApplication(), linkedFileId)
+            commitWorkspace(recordUndo = false) { ws ->
+                ws.copy(
+                    localModels = ws.localModels.map { m ->
+                        if (m.id == modelId) m.copy(
+                            verifiedIntegrity = verified,
+                            sha256Short = if (verified) linkedFileId.take(12) else "",
+                            isInstalledLocally = verified
+                        ) else m
+                    }
+                )
+            }
+            showBanner(
+                if (verified) "SHA-256 file integrity PASS for '${model.name}'."
+                else "Integrity verification FAILED for '${model.name}'. The model remains unavailable."
             )
         }
-        showBanner("SHA-256 Integrity PASS for '${model.name}' (${model.sha256Short} / check $recomputed).")
     }
 
     fun promoteModelAsActive(modelId: String) {
         val target = _uiState.value.workspace.localModels.firstOrNull { it.id == modelId } ?: return
+        if (target.localFileId.isNullOrBlank() || !target.isInstalledLocally || !target.verifiedIntegrity) {
+            showBanner("Cannot activate '${target.name}': an installed GGUF with verified file integrity is required.")
+            return
+        }
         commitWorkspace { ws ->
             ws.copy(
                 localModels = ws.localModels.map { m ->
@@ -4965,7 +4994,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                 }
             )
         }
-        showBanner("Switched active shared local model to '${target.name}' v${target.version} (zero re-download).")
+        showBanner("Switched active verified local model to '${target.name}' v${target.version}'.")
     }
 
     // --- Phase 8: BYOK Multi-Provider Gateway Pro & Passphrase-Encrypted Workspace Backup ---

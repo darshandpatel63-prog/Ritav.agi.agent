@@ -2,9 +2,31 @@ package ai.ritav.agiagent.data
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Test
+import ai.ritav.agiagent.domain.LocalModelManifest
 
 class LocalGgufModelRuntimeTest {
+    @Test
+    fun catalogueEntryDefaultsToUninstalledUnverifiedAndUnshared() {
+        val entry = LocalModelManifest(
+            id = "catalogue-1",
+            name = "Example Model",
+            version = "1",
+            runtime = "GGUF",
+            accelerator = "CPU",
+            sizeMb = 1024,
+            sha256Short = "",
+            isLatest = false,
+            isInstalledLocally = false
+        )
+
+        assertFalse(entry.isInstalledLocally)
+        assertFalse(entry.verifiedIntegrity)
+        assertFalse(entry.sharedWithRitavEcosystem)
+        assertEquals(null, entry.localFileId)
+    }
+
     @Test
     fun localPromptIncludesSystemContextHistoryAndCurrentUserTurn() {
         val messages = LocalGgufModelRuntime.buildLocalChatMessages(

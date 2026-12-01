@@ -9,6 +9,7 @@ import com.tensai.llamakt.LlamaEngine
 import com.tensai.llamakt.SamplingParams
 import com.tensai.llamakt.chat
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
@@ -82,6 +83,30 @@ object LocalGgufModelRuntime {
         preferences(context).getString(KEY_ACTIVE_MODEL, null)
 
     fun currentLoadedModelId(): String? = loadedModelId
+
+    /**
+     * Re-hash the full private model file and compare it with its content-addressed ID.
+     * Header parsing is an additional format check, not a substitute for hashing.
+     */
+    suspend fun verifyModelIntegrity(context: Context, modelId: String): Boolean = withContext(Dispatchers.IO) {
+        val appContext = context.applicationContext
+        val file = runCatching { modelFile(appContext, modelId) }.getOrNull()
+            ?: return@withContext false
+        if (!file.isFile || file.length() < 1024L) return@withContext false
+        val digest = MessageDigest.getInstance("SHA-256")
+        runCatching {
+            FileInputStream(file).buffered(1024 * 1024).use { input ->
+                val buffer = ByteArray(1024 * 1024)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    digest.update(buffer, 0, count)
+                }
+            }
+            val actual = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+            actual == modelId && LlamaEngine.readMetadata(file.absolutePath) != null
+        }.getOrDefault(false)
+    }
 
     /**
      * List valid GGUF files in the private model directory. Metadata is read from each GGUF

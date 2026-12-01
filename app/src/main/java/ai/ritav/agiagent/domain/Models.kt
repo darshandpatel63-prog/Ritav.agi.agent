@@ -559,8 +559,10 @@ data class LocalModelManifest(
     val isInstalledLocally: Boolean,
     val channelTag: String = "stable",
     val rollbackVersion: String? = null,
-    val verifiedIntegrity: Boolean = true,
-    val sharedWithRitavEcosystem: Boolean = true
+    val verifiedIntegrity: Boolean = false,
+    val sharedWithRitavEcosystem: Boolean = false,
+    /** SHA-256 file ID returned by the private GGUF importer; null means catalogue-only metadata. */
+    val localFileId: String? = null
 )
 
 @Serializable

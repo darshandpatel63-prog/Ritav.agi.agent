@@ -148,6 +148,25 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
+      - name: Require production signing credentials for official Android release
+        if: ${{ inputs.create_github_release == true && inputs.build_android == true }}
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          BUILD_MODE: ${{ inputs.build_mode }}
+        run: |
+          set -euo pipefail
+          if [ "$BUILD_MODE" = "debug" ]; then
+            echo "Official releases cannot be published from a Debug Android build."
+            exit 1
+          fi
+          test -n "$KEYSTORE_BASE64" || { echo "ANDROID_KEYSTORE_BASE64 is required for official releases."; exit 1; }
+          test -n "$KEYSTORE_PASSWORD" || { echo "ANDROID_KEYSTORE_PASSWORD is required for official releases."; exit 1; }
+          test -n "$KEY_ALIAS" || { echo "ANDROID_KEY_ALIAS is required for official releases."; exit 1; }
+          test -n "$KEY_PASSWORD" || { echo "ANDROID_KEY_PASSWORD is required for official releases."; exit 1; }
+
       - name: Prepare Keystore (Release secret or local debug keystore)
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -195,6 +214,7 @@ jobs:
       - name: Upload Android Artifacts
         uses: actions/upload-artifact@v4
         with:
+          retention-days: 1
           name: ritav-android-${{ inputs.build_mode }}-${{ inputs.android_format }}
           path: dist/android/*
 
@@ -243,6 +263,7 @@ jobs:
           EOF
       - uses: actions/upload-artifact@v4
         with:
+          retention-days: 1
           name: ritav-windows-app-${{ inputs.build_mode }}
           path: dist/windows/Ritav-Agi-Agent-Windows/**
 
@@ -289,6 +310,7 @@ jobs:
           (cd ../dist/macos && zip -r "Ritav-Agi-Agent-macOS.zip" "Ritav Agi-Agent.app")
       - uses: actions/upload-artifact@v4
         with:
+          retention-days: 1
           name: ritav-macos-app-${{ inputs.build_mode }}
           path: dist/macos/Ritav-Agi-Agent-macOS.zip
 
@@ -335,6 +357,7 @@ jobs:
           tar -czf ../dist/linux/Ritav-Agi-Agent-Linux-x64.tar.gz -C ../dist/linux Ritav-Agi-Agent-Linux
       - uses: actions/upload-artifact@v4
         with:
+          retention-days: 1
           name: ritav-linux-app-${{ inputs.build_mode }}
           path: dist/linux/Ritav-Agi-Agent-Linux-x64.tar.gz
 
@@ -365,6 +388,7 @@ jobs:
           zip -r ../dist/ios/Ritav-Agi-Agent-iOS-XcodeProject.zip RitavAgiAgentIOS.xcodeproj RitavAgiAgentApp.swift project.yml
       - uses: actions/upload-artifact@v4
         with:
+          retention-days: 1
           name: ritav-ios-companion
           path: dist/ios/*
 
@@ -394,13 +418,25 @@ jobs:
           EOF
       - uses: actions/upload-artifact@v4
         with:
+          retention-days: 1
           name: ritav-web-pwa
           path: dist/web/*
 
   publish_release:
     name: Publish Official Verified GitHub Release
-    needs: [build_android, build_windows, build_macos, build_linux, build_ios, build_web_pwa]
-    if: ${{ always() && inputs.create_github_release == true }}
+    needs: [security_gate, build_android, build_windows, build_macos, build_linux, build_ios, build_web_pwa]
+    if: >-
+      ${{
+        always() &&
+        inputs.create_github_release == true &&
+        (needs.security_gate.result == 'success' || (inputs.run_security_audit != true && needs.security_gate.result == 'skipped')) &&
+        (inputs.build_android != true || needs.build_android.result == 'success') &&
+        (inputs.build_windows != true || needs.build_windows.result == 'success') &&
+        (inputs.build_macos != true || needs.build_macos.result == 'success') &&
+        (inputs.build_linux != true || needs.build_linux.result == 'success') &&
+        (inputs.build_ios != true || needs.build_ios.result == 'success') &&
+        (inputs.build_web_pwa != true || needs.build_web_pwa.result == 'success')
+      }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

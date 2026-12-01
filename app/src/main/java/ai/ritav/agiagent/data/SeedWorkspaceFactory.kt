@@ -412,9 +412,11 @@ object SeedWorkspaceFactory {
                 runtime = "On-Device NNAPI / Vulkan",
                 accelerator = "CPU + GPU + NPU",
                 sizeMb = 1850,
-                sha256Short = "9f4b2c1a8e3d",
-                isLatest = true,
-                isInstalledLocally = true
+                sha256Short = "",
+                isLatest = false,
+                isInstalledLocally = false,
+                verifiedIntegrity = false,
+                sharedWithRitavEcosystem = false
             ),
             LocalModelManifest(
                 id = "ritav-vision-edge-2b",
@@ -423,9 +425,11 @@ object SeedWorkspaceFactory {
                 runtime = "Local Edge Runtime",
                 accelerator = "GPU / CPU",
                 sizeMb = 1280,
-                sha256Short = "4a7e1c9d0b2f",
+                sha256Short = "",
                 isLatest = false,
-                isInstalledLocally = false
+                isInstalledLocally = false,
+                verifiedIntegrity = false,
+                sharedWithRitavEcosystem = false
             )
         )
 

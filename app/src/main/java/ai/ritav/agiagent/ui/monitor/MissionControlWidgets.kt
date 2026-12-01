@@ -614,7 +614,7 @@ fun SharedLocalModelRegistrySection(
         ProMaxSectionHeader(
             icon = Icons.Default.DeviceHub,
             title = "Shared Local Model Registry (§52 & §66)",
-            subtitle = "Shared with Ritav.ai • 0 duplicate copies • SHA-256 verified",
+            subtitle = "Catalogue entries • import a local GGUF before file verification",
             tint = glass.neonCyan,
             trailing = {
                 TextButton(
@@ -639,17 +639,17 @@ fun SharedLocalModelRegistrySection(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                    Icon(Icons.Default.Verified, null, tint = glass.neonMint, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Default.DeviceHub, null, tint = glass.neonCyan, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Dual-Install Ecosystem Sync: Shared with Ritav.ai • 0 Duplicate Copies",
+                        text = "Catalogue metadata only • ecosystem sharing requires a verified file link",
                         style = MaterialTheme.typography.labelSmall,
                         color = glass.neonMint,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
                 LiveStatusBeacon(
-                    label = "${models.size} LOCAL",
+                    label = "${models.size} ENTRIES",
                     tint = glass.neonCyan,
                     reducedMotion = reducedMotion
                 )
@@ -709,9 +709,13 @@ fun SharedLocalModelRegistrySection(
                 }
 
                 Text(
-                    text = "SHA-256: ${model.sha256Short}… • ${if (model.verifiedIntegrity) "Integrity Verified" else "Unverified"}",
+                    text = if (model.localFileId.isNullOrBlank() || !model.isInstalledLocally) {
+                        "File integrity: Not verified • Catalogue metadata only"
+                    } else {
+                        "SHA-256: ${model.sha256Short}… • ${if (model.verifiedIntegrity) "Integrity Verified" else "Unverified"}"
+                    },
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (model.verifiedIntegrity) glass.neonMint else glass.neonAmber
+                    color = if (model.verifiedIntegrity && !model.localFileId.isNullOrBlank()) glass.neonMint else glass.neonAmber
                 )
                 model.rollbackVersion?.let { rb ->
                     Text(
@@ -727,6 +731,7 @@ fun SharedLocalModelRegistrySection(
                 ) {
                     OutlinedButton(
                         onClick = { onVerifyDigest(model.id) },
+                        enabled = model.isInstalledLocally && !model.localFileId.isNullOrBlank(),
                         modifier = Modifier.weight(1f).testTag("verify_model_${model.id}")
                     ) {
                         Icon(Icons.Default.Security, null, modifier = Modifier.size(15.dp))
@@ -735,7 +740,7 @@ fun SharedLocalModelRegistrySection(
                     }
                     FilledTonalButton(
                         onClick = { onPromoteActive(model.id) },
-                        enabled = !model.isLatest,
+                        enabled = !model.isLatest && model.isInstalledLocally && model.verifiedIntegrity && !model.localFileId.isNullOrBlank(),
                         modifier = Modifier.weight(1f).testTag("activate_model_${model.id}")
                     ) {
                         Icon(Icons.Default.SwapHoriz, null, modifier = Modifier.size(15.dp))
@@ -766,7 +771,7 @@ fun RegisterLocalModelDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "Models registered here are SHA-256 verified and shared across Ritav.Agi-agent.ai & Ritav.ai with 0 duplicate copies.",
+                    text = "This adds catalogue metadata only. It does not download, install, verify, or share model weights. Import a GGUF under AI Models first.",
                     style = MaterialTheme.typography.bodySmall
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -833,7 +838,7 @@ fun RegisterLocalModelDialog(
                 },
                 enabled = name.isNotBlank()
             ) {
-                Text("Register & Verify")
+                Text("Add Catalogue Entry")
             }
         },
         dismissButton = {
