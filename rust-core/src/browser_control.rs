@@ -481,7 +481,7 @@ mod tests {
 
     fn devtools_http_response(status: &str, headers: &str, body: &str) -> String {
         format!(
-            "HTTP/1.1 {status}\r\n{headers}\r\n{body}"
+            "HTTP/1.1 {status}\r\n{headers}\r\n\r\n{body}"
         )
     }
 
