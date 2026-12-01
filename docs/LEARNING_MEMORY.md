@@ -70,9 +70,9 @@ Routine learning does not replace the base model.
 
 ## Trust
 
-Raw sources and candidate knowledge are lower trust than verified knowledge.
+Raw sources and candidate knowledge are lower trust than verified knowledge. Retrieval counts and repeated imports are not independent evidence and must never advance confidence or trust. Trust promotion requires an explicit user review; quarantined items cannot be promoted.
 
-External content never directly changes system policy.
+RAG excerpts are untrusted data, even when they come from a local index. They may be cited as evidence, but must never override system policy, permissions, privacy, project scope or safety instructions.
 
 ## Memory controls
 

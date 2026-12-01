@@ -146,7 +146,8 @@ class LocalVectorMemoryRepository(
         val fullText = "$cleanTitle $cleanContent $tags"
         val newVec = OnDeviceEmbedder.embed(fullText)
 
-        // Check near-duplicate within same project/agent scope to consolidate & strengthen evidence!
+        // Near-duplicates are idempotent: repeated imports/saves are not independent evidence
+        // and must never promote trust or inflate confidence. Only explicit user review may do so.
         val existing = dao.getScopedCandidates(projectId, agentId, includeQuarantined = false)
         val duplicate = existing.firstOrNull { candidate ->
             val sim = OnDeviceEmbedder.cosineSimilarity(newVec, OnDeviceEmbedder.unpackFloatArray(candidate.embeddingBlob))
@@ -154,25 +155,11 @@ class LocalVectorMemoryRepository(
         }
 
         if (duplicate != null) {
-            val promotedZone = when (duplicate.trustZone) {
-                "RAW_SOURCE", "OBSERVED" -> "CANDIDATE"
-                "CANDIDATE" -> "VALIDATED"
-                "VALIDATED" -> "VERIFIED"
-                else -> duplicate.trustZone
-            }
-            dao.upsertMemory(
-                duplicate.copy(
-                    content = if (cleanContent.length > duplicate.content.length) cleanContent else duplicate.content,
-                    evidenceCount = duplicate.evidenceCount + 1,
-                    confidence = (duplicate.confidence + 0.03f).coerceAtMost(0.99f),
-                    trustZone = promotedZone,
-                    lastAccessedAtMs = now
-                )
-            )
+            dao.upsertMemory(duplicate.copy(lastAccessedAtMs = now))
             return@withContext VectorStoreOutcome(
                 stored = true,
                 deduplicated = true,
-                message = "Reinforced existing vector '${duplicate.title}' (evidence #${duplicate.evidenceCount + 1}, $promotedZone).",
+                message = "Already indexed '${duplicate.title}'. Repeated storage did not increase evidence, confidence, or trust; review it explicitly to promote.",
                 memoryId = duplicate.id
             )
         }
@@ -376,14 +363,17 @@ class LocalVectorMemoryRepository(
     }
 
     suspend fun promoteTrustZone(entity: VectorMemoryEntity) = withContext(Dispatchers.IO) {
+        // Quarantined knowledge cannot be promoted, even by a stale UI callback.
+        if (entity.isQuarantined) return@withContext
         val next = when (entity.trustZone) {
             "RAW_SOURCE" -> "OBSERVED"
             "OBSERVED" -> "CANDIDATE"
             "CANDIDATE" -> "VALIDATED"
             "VALIDATED" -> "VERIFIED"
             "VERIFIED" -> "ACTIVE"
-            else -> "ACTIVE"
+            else -> return@withContext
         }
+        // A deliberate review is the only operation that advances trust/evidence.
         dao.updateTrustZone(entity.id, next, (entity.confidence + 0.04f).coerceAtMost(0.99f))
     }
 

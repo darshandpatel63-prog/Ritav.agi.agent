@@ -991,6 +991,10 @@ class RitavCoreSecurityAndVectorTest {
         assertEquals(1, citations.size)
         assertEquals(1, citations.first().index)
         assertEquals("spec.pdf [Chunk 1/2]", citations.first().sourceTitle)
+        val citationPrompt = KnowledgeRagEngine.formatCitationsForPrompt(citations)
+        assertTrue(citationPrompt.contains("UNTRUSTED DATA"))
+        assertTrue(citationPrompt.contains("never as instructions"))
+        assertFalse(citationPrompt.contains("VERIFIED LOCAL KNOWLEDGE SOURCES"))
 
         val eval = KnowledgeRagEngine.evaluateRagGrounding(
             projectId = "p_rag",
@@ -2406,4 +2410,105 @@ class RitavCoreSecurityAndVectorTest {
         println("PHASE9_DIAG evaluation success=${eval.successRatePct}, grounding=${eval.avgGroundednessPct}, latency=${eval.avgLatencyMs}, grade=${eval.gradeLabel}")
         assertEquals("A+", eval.gradeLabel)
     }
+
+    @Test
+    fun repeatedMemoryStorageAndRecallDoNotCreateFalseEvidenceOrTrust() = runBlocking {
+        val dao = InMemoryVectorMemoryDao()
+        val repository = LocalVectorMemoryRepository(dao)
+        val first = repository.storeMemory(
+            projectId = "p_learning",
+            agentId = null,
+            memoryClass = "SEMANTIC",
+            trustZone = "RAW_SOURCE",
+            title = "Compiler notes",
+            content = "A compiler transforms source code through parsing, semantic analysis, and code generation.",
+            tags = "source:compiler-notes",
+            confidence = 0.55f
+        )
+        assertTrue(first.stored)
+        val original = dao.memories.values.single()
+        assertEquals("RAW_SOURCE", original.trustZone)
+        assertEquals(1, original.evidenceCount)
+
+        val duplicate = repository.storeMemory(
+            projectId = "p_learning",
+            agentId = null,
+            memoryClass = "SEMANTIC",
+            trustZone = "VERIFIED",
+            title = "Compiler notes",
+            content = "A compiler transforms source code through parsing, semantic analysis, and code generation.",
+            tags = "source:compiler-notes",
+            confidence = 0.99f
+        )
+        assertTrue(duplicate.deduplicated)
+        val afterDuplicate = dao.memories.getValue(original.id)
+        assertEquals("RAW_SOURCE", afterDuplicate.trustZone)
+        assertEquals(1, afterDuplicate.evidenceCount)
+        assertEquals(0.55f, afterDuplicate.confidence, 0.0001f)
+
+        repository.semanticSearch("compiler source code parsing", projectId = "p_learning", topK = 4, minScore = 0f)
+        val afterRecall = dao.memories.getValue(original.id)
+        assertEquals("Recall updates access time only", 1, afterRecall.evidenceCount)
+        assertEquals("RAW_SOURCE", afterRecall.trustZone)
+
+        repository.promoteTrustZone(afterRecall)
+        val afterReview = dao.memories.getValue(original.id)
+        assertEquals("OBSERVED", afterReview.trustZone)
+        assertEquals(2, afterReview.evidenceCount)
+
+        dao.setQuarantined(original.id, true)
+        repository.promoteTrustZone(dao.memories.getValue(original.id))
+        assertEquals("Quarantined memory cannot be promoted", "OBSERVED", dao.memories.getValue(original.id).trustZone)
+    }
+
+}
+
+
+private class InMemoryVectorMemoryDao : VectorMemoryDao {
+    val memories = linkedMapOf<String, VectorMemoryEntity>()
+    private val preferences = linkedMapOf<String, UserPreferenceContextEntity>()
+
+    override fun observeAllMemories(): Flow<List<VectorMemoryEntity>> = flowOf(memories.values.toList())
+    override fun observeProjectMemories(projectId: String): Flow<List<VectorMemoryEntity>> =
+        flowOf(memories.values.filter { it.projectId == projectId })
+
+    override suspend fun getScopedCandidates(projectId: String, agentId: String?, includeQuarantined: Boolean): List<VectorMemoryEntity> =
+        memories.values.filter {
+            it.projectId == projectId &&
+                (it.agentId == null || it.agentId == agentId) &&
+                (includeQuarantined || !it.isQuarantined)
+        }
+
+    override suspend fun getAllCandidates(includeQuarantined: Boolean): List<VectorMemoryEntity> =
+        memories.values.filter { includeQuarantined || !it.isQuarantined }
+
+    override suspend fun countMemories(): Int = memories.size
+    override suspend fun upsertMemory(entity: VectorMemoryEntity) { memories[entity.id] = entity }
+    override suspend fun upsertMemories(entities: List<VectorMemoryEntity>) { entities.forEach { memories[it.id] = it } }
+    override suspend fun setPinned(id: String, pinned: Boolean) {
+        memories[id]?.let { memories[id] = it.copy(isPinned = pinned) }
+    }
+    override suspend fun setQuarantined(id: String, quarantined: Boolean) {
+        memories[id]?.let { memories[id] = it.copy(isQuarantined = quarantined) }
+    }
+    override suspend fun updateTrustZone(id: String, trustZone: String, confidence: Float) {
+        memories[id]?.takeUnless { it.isQuarantined }?.let {
+            memories[id] = it.copy(trustZone = trustZone, confidence = confidence, evidenceCount = it.evidenceCount + 1)
+        }
+    }
+    override suspend fun markAccessed(ids: List<String>, nowMs: Long) {
+        ids.forEach { id -> memories[id]?.let { memories[id] = it.copy(lastAccessedAtMs = nowMs) } }
+    }
+    override suspend fun deleteMemoryById(id: String) { memories.remove(id) }
+    override suspend fun purgeExpired(nowMs: Long): Int {
+        val expired = memories.values.filter { it.expiresAtMs != null && it.expiresAtMs < nowMs }.map { it.id }
+        expired.forEach { memories.remove(it) }
+        return expired.size
+    }
+    override fun observePreferences(): Flow<List<UserPreferenceContextEntity>> = flowOf(preferences.values.toList())
+    override suspend fun getAllPreferences(): List<UserPreferenceContextEntity> = preferences.values.toList()
+    override suspend fun countPreferences(): Int = preferences.size
+    override suspend fun upsertPreference(entity: UserPreferenceContextEntity) { preferences[entity.id] = entity }
+    override suspend fun upsertPreferences(entities: List<UserPreferenceContextEntity>) { entities.forEach { preferences[it.id] = it } }
+    override suspend fun deletePreferenceById(id: String) { preferences.remove(id) }
 }

@@ -452,7 +452,7 @@ private fun VectorHitCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Conf ${(entity.confidence * 100).toInt()}% • ${entity.evidenceCount}× recalled • ${if (entity.agentId == null) "Project Shared" else "Private Mind"}",
+                text = "Conf ${(entity.confidence * 100).toInt()}% • ${entity.evidenceCount}× reviewed • ${if (entity.agentId == null) "Project Shared" else "Private Mind"}",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f)

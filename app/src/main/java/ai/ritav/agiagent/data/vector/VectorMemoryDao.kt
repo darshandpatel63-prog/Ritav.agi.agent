@@ -46,10 +46,10 @@ interface VectorMemoryDao {
     @Query("UPDATE vector_memories SET isQuarantined = :quarantined WHERE id = :id")
     suspend fun setQuarantined(id: String, quarantined: Boolean)
 
-    @Query("UPDATE vector_memories SET trustZone = :trustZone, confidence = :confidence WHERE id = :id")
+    @Query("UPDATE vector_memories SET trustZone = :trustZone, confidence = :confidence, evidenceCount = evidenceCount + 1 WHERE id = :id AND isQuarantined = 0")
     suspend fun updateTrustZone(id: String, trustZone: String, confidence: Float)
 
-    @Query("UPDATE vector_memories SET lastAccessedAtMs = :nowMs, evidenceCount = evidenceCount + 1 WHERE id IN (:ids)")
+    @Query("UPDATE vector_memories SET lastAccessedAtMs = :nowMs WHERE id IN (:ids)")
     suspend fun markAccessed(ids: List<String>, nowMs: Long)
 
     @Query("DELETE FROM vector_memories WHERE id = :id")
