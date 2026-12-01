@@ -91,22 +91,25 @@ class DeviceTelemetryProvider(private val context: Context) {
     /**
      * Honest Android OS-permitted app discovery using PackageManager launcher query.
      */
-    fun discoverPermittedApps(limit: Int = 60): List<DiscoveredAndroidApp> {
+    fun discoverPermittedApps(limit: Int = AndroidAppDiscoveryPolicy.MAX_DISCOVERED_APPS): List<DiscoveredAndroidApp> {
         val pm = context.packageManager
         val intent = Intent(Intent.ACTION_MAIN, null).addCategory(Intent.CATEGORY_LAUNCHER)
         val resolved = runCatching { pm.queryIntentActivities(intent, 0) }.getOrDefault(emptyList())
-        return resolved
-            .filter { it.activityInfo.packageName != context.packageName }
-            .distinctBy { it.activityInfo.packageName }
-            .take(limit)
-            .map { info ->
-                val label = runCatching { info.loadLabel(pm).toString() }.getOrDefault(info.activityInfo.packageName)
-                DiscoveredAndroidApp(
-                    appName = label,
-                    packageName = info.activityInfo.packageName,
-                    controlMode = "OS Intent / Scoped Bridge"
+        val candidates = resolved.mapNotNull { info ->
+            val packageName = info.activityInfo?.packageName?.trim().orEmpty()
+            if (packageName.isBlank()) {
+                null
+            } else {
+                LauncherAppCandidate(
+                    appName = runCatching { info.loadLabel(pm).toString() }.getOrDefault(packageName),
+                    packageName = packageName
                 )
             }
-            .sortedBy { it.appName.lowercase() }
+        }
+        return AndroidAppDiscoveryPolicy.normalize(
+            candidates = candidates,
+            ownPackageName = context.packageName,
+            limit = limit
+        )
     }
 }
