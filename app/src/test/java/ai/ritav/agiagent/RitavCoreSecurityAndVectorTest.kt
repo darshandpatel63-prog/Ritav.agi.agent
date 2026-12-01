@@ -1691,6 +1691,23 @@ class RitavCoreSecurityAndVectorTest {
         assertFalse("Disabled controller diagnostics capability must be denied", deniedTerminal.allowed)
         assertEquals("DENIED_PERMISSION", deniedTerminal.statusCode)
 
+        val workspaceAction = PersonalHostEngine.checkHostDispatchPolicy(
+            host.copy(
+                allowedCapabilities = host.allowedCapabilities + HostCapabilityScope.FILE_WORKSPACE,
+                hostGrantedCapabilities = host.hostGrantedCapabilities.orEmpty() + HostCapabilityScope.FILE_WORKSPACE
+            ),
+            "open-project",
+            """{"adapterId":"vscode","path":"/work/sample"}"""
+        )
+        assertTrue("Project opening requires and accepts both Workspace Files grants", workspaceAction.allowed)
+        val hostDeniedWorkspace = PersonalHostEngine.checkHostDispatchPolicy(
+            host.copy(allowedCapabilities = host.allowedCapabilities + HostCapabilityScope.FILE_WORKSPACE),
+            "open-project",
+            """{"adapterId":"vscode","path":"/work/sample"}"""
+        )
+        assertFalse("Project opening must fail without the desktop owner's file-workspace grant", hostDeniedWorkspace.allowed)
+        assertEquals("DENIED_HOST_POLICY", hostDeniedWorkspace.statusCode)
+
         val hostDeniedLaunch = PersonalHostEngine.checkHostDispatchPolicy(
             host.copy(hostGrantedCapabilities = listOf(HostCapabilityScope.SYSTEM_TELEMETRY)),
             "open-app",

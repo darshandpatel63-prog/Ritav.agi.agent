@@ -54,6 +54,7 @@ import ai.ritav.agiagent.ui.components.LiveStatusBeacon
 import ai.ritav.agiagent.ui.components.ProMaxSectionHeader
 import ai.ritav.agiagent.ui.components.SpatialGlassCard
 import ai.ritav.agiagent.ui.theme.LocalRitavGlass
+import org.json.JSONObject
 
 /**
  * Full Multi-OS Control Hub (Windows, macOS, Linux, iOS) secured by Zero-Trust Pairing Token.
@@ -157,7 +158,16 @@ private fun RemoteOsDeviceCard(
 ) {
     val glass = LocalRitavGlass.current
     var commandInput by remember(device.id) { mutableStateOf("") }
-    val desktopPresets = remember(device.platform) { DesktopIntegrationCatalog.forPlatform(device.platform) }
+    var projectPathInput by remember(device.id) { mutableStateOf("") }
+    var projectAdapterId by remember(device.id) { mutableStateOf("") }
+    val detectedAdapterIds = device.hostAdapters?.map { it.id }?.toSet()
+    val desktopPresets = remember(device.platform, detectedAdapterIds) {
+        val catalog = DesktopIntegrationCatalog.forPlatform(device.platform)
+        if (detectedAdapterIds == null) catalog else catalog.filter { it.id in detectedAdapterIds }
+    }
+    val projectPresets = desktopPresets.filter {
+        it.id in setOf("vscode", "android-studio", "intellij-idea", "blender", "krita", "gimp", "unreal", "godot")
+    }
     val statusColor = if (device.isConnected) glass.neonMint else glass.neonAmber
     val hostCapabilities = device.hostGrantedCapabilities
     val effectiveCapabilities = hostCapabilities?.filter { it in device.allowedCapabilities }.orEmpty()
@@ -297,6 +307,56 @@ private fun RemoteOsDeviceCard(
                             }
                         }
                     }
+                }
+            }
+
+            if (device.hostAdapters != null && projectPresets.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "Open project • requires Workspace Files permission and owner-approved desktop folders",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        projectPresets.forEach { preset ->
+                            FilterChip(
+                                selected = projectAdapterId == preset.id,
+                                onClick = { projectAdapterId = preset.id },
+                                enabled = canUse(HostCapabilityScope.FILE_WORKSPACE),
+                                label = { Text(preset.shortLabel, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = projectPathInput,
+                        onValueChange = { projectPathInput = it },
+                        label = { Text("Desktop project path") },
+                        placeholder = { Text("Absolute path inside an approved host folder") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        onClick = {
+                            val payload = JSONObject()
+                                .put("adapterId", projectAdapterId)
+                                .put("path", projectPathInput.trim())
+                                .toString()
+                            onExecute("open-project", payload)
+                        },
+                        enabled = projectAdapterId.isNotBlank() && projectPathInput.isNotBlank() && canUse(HostCapabilityScope.FILE_WORKSPACE),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text("Open Approved Project", style = MaterialTheme.typography.labelSmall)
+                    }
+                    Text(
+                        "The paired host must set RITAV_ALLOWED_PROJECT_ROOTS. Opening an editor does not sandbox its later file access.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
 

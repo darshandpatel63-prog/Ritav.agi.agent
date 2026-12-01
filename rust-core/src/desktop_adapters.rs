@@ -1,12 +1,13 @@
-//! Curated desktop launcher adapters for the paired Personal Host.
+//! Curated desktop launcher and project adapters for the paired Personal Host.
 //!
-//! Only known application identifiers are accepted. Caller-provided paths, shell syntax,
-//! executable arguments, and arbitrary program names are never forwarded to the OS.
+//! App identifiers are allowlisted. Project paths must resolve inside a desktop-owner
+//! configured root; canonicalization prevents lexical traversal and symlink escape at dispatch.
+//! The launched editor retains the desktop user's OS permissions (this is not a sandbox).
 
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HostPlatform {
@@ -15,12 +16,22 @@ pub enum HostPlatform {
     Linux,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectKind {
+    Directory,
+    File(&'static [&'static str]),
+    UnrealProject,
+    GodotProject,
+    Unsupported,
+}
+
 pub struct DesktopAdapterDefinition {
     pub id: &'static str,
     pub display_name: &'static str,
     pub windows_target: &'static str,
     pub macos_bundle: &'static str,
     pub linux_target: &'static str,
+    pub project_kind: ProjectKind,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,18 +43,21 @@ pub struct DesktopAdapterInfo {
 }
 
 const ADAPTER_VERSION: &str = "1.0.0";
+const BLENDER_EXTENSIONS: &[&str] = &["blend"];
+const KRITA_EXTENSIONS: &[&str] = &["kra", "ora"];
+const GIMP_EXTENSIONS: &[&str] = &["xcf"];
 
 const CATALOG: [DesktopAdapterDefinition; 10] = [
-    DesktopAdapterDefinition { id: "vscode", display_name: "Visual Studio Code", windows_target: "Code.exe", macos_bundle: "Visual Studio Code", linux_target: "code" },
-    DesktopAdapterDefinition { id: "android-studio", display_name: "Android Studio", windows_target: "studio64.exe", macos_bundle: "Android Studio", linux_target: "android-studio" },
-    DesktopAdapterDefinition { id: "intellij-idea", display_name: "IntelliJ IDEA", windows_target: "idea64.exe", macos_bundle: "IntelliJ IDEA", linux_target: "idea" },
-    DesktopAdapterDefinition { id: "blender", display_name: "Blender", windows_target: "blender.exe", macos_bundle: "Blender", linux_target: "blender" },
-    DesktopAdapterDefinition { id: "krita", display_name: "Krita", windows_target: "krita.exe", macos_bundle: "Krita", linux_target: "krita" },
-    DesktopAdapterDefinition { id: "gimp", display_name: "GIMP", windows_target: "gimp.exe", macos_bundle: "GIMP", linux_target: "gimp" },
-    DesktopAdapterDefinition { id: "unity", display_name: "Unity Hub", windows_target: "Unity Hub.exe", macos_bundle: "Unity Hub", linux_target: "unityhub" },
-    DesktopAdapterDefinition { id: "unreal", display_name: "Unreal Editor", windows_target: "UnrealEditor.exe", macos_bundle: "Unreal Editor", linux_target: "UnrealEditor" },
-    DesktopAdapterDefinition { id: "godot", display_name: "Godot", windows_target: "Godot.exe", macos_bundle: "Godot", linux_target: "godot" },
-    DesktopAdapterDefinition { id: "steam", display_name: "Steam", windows_target: "steam.exe", macos_bundle: "Steam", linux_target: "steam" },
+    DesktopAdapterDefinition { id: "vscode", display_name: "Visual Studio Code", windows_target: "Code.exe", macos_bundle: "Visual Studio Code", linux_target: "code", project_kind: ProjectKind::Directory },
+    DesktopAdapterDefinition { id: "android-studio", display_name: "Android Studio", windows_target: "studio64.exe", macos_bundle: "Android Studio", linux_target: "android-studio", project_kind: ProjectKind::Directory },
+    DesktopAdapterDefinition { id: "intellij-idea", display_name: "IntelliJ IDEA", windows_target: "idea64.exe", macos_bundle: "IntelliJ IDEA", linux_target: "idea", project_kind: ProjectKind::Directory },
+    DesktopAdapterDefinition { id: "blender", display_name: "Blender", windows_target: "blender.exe", macos_bundle: "Blender", linux_target: "blender", project_kind: ProjectKind::File(BLENDER_EXTENSIONS) },
+    DesktopAdapterDefinition { id: "krita", display_name: "Krita", windows_target: "krita.exe", macos_bundle: "Krita", linux_target: "krita", project_kind: ProjectKind::File(KRITA_EXTENSIONS) },
+    DesktopAdapterDefinition { id: "gimp", display_name: "GIMP", windows_target: "gimp.exe", macos_bundle: "GIMP", linux_target: "gimp", project_kind: ProjectKind::File(GIMP_EXTENSIONS) },
+    DesktopAdapterDefinition { id: "unity", display_name: "Unity Hub", windows_target: "Unity Hub.exe", macos_bundle: "Unity Hub", linux_target: "unityhub", project_kind: ProjectKind::Unsupported },
+    DesktopAdapterDefinition { id: "unreal", display_name: "Unreal Editor", windows_target: "UnrealEditor.exe", macos_bundle: "Unreal Editor", linux_target: "UnrealEditor", project_kind: ProjectKind::UnrealProject },
+    DesktopAdapterDefinition { id: "godot", display_name: "Godot", windows_target: "Godot.exe", macos_bundle: "Godot", linux_target: "godot", project_kind: ProjectKind::GodotProject },
+    DesktopAdapterDefinition { id: "steam", display_name: "Steam", windows_target: "steam.exe", macos_bundle: "Steam", linux_target: "steam", project_kind: ProjectKind::Unsupported },
 ];
 
 pub fn current_platform() -> HostPlatform {
@@ -76,6 +90,10 @@ pub fn find_by_target(platform: HostPlatform, target: &str) -> Option<&'static D
         return None;
     }
     CATALOG.iter().find(|adapter| target_for(adapter, platform).eq_ignore_ascii_case(clean))
+}
+
+fn find_by_id(id: &str) -> Option<&'static DesktopAdapterDefinition> {
+    CATALOG.iter().find(|adapter| adapter.id == id)
 }
 
 fn executable_exists_on_path(name: &str) -> bool {
@@ -125,6 +143,127 @@ pub fn detect_installed_adapters() -> Vec<DesktopAdapterInfo> {
         .collect()
 }
 
+/// Validates a project against canonicalized owner-approved roots and adapter-specific project types.
+pub fn validate_project_path(
+    adapter_id: &str,
+    requested_path: &str,
+    allowed_roots: &[PathBuf],
+) -> Result<PathBuf, String> {
+    let adapter = find_by_id(adapter_id)
+        .ok_or_else(|| "Unknown desktop adapter.".to_string())?;
+    if adapter.project_kind == ProjectKind::Unsupported {
+        return Err("This desktop app does not support project-folder opening through Ritav.".to_string());
+    }
+    if requested_path.trim().is_empty()
+        || requested_path.len() > 2_048
+        || requested_path.chars().any(|character| character.is_control())
+    {
+        return Err("Project path is empty, too long, or contains control characters.".to_string());
+    }
+
+    let requested = Path::new(requested_path.trim());
+    if !requested.is_absolute() {
+        return Err("Project path must be an absolute path on the paired desktop.".to_string());
+    }
+    let canonical = fs::canonicalize(requested)
+        .map_err(|_| "Project path does not exist or cannot be resolved.".to_string())?;
+
+    let inside_allowed_root = allowed_roots.iter().filter_map(|root| fs::canonicalize(root).ok())
+        .any(|root| root.is_dir() && canonical.starts_with(root));
+    if !inside_allowed_root {
+        return Err("Project path is outside RITAV_ALLOWED_PROJECT_ROOTS.".to_string());
+    }
+
+    let metadata = fs::metadata(&canonical)
+        .map_err(|_| "Project path cannot be inspected.".to_string())?;
+    let valid_type = match adapter.project_kind {
+        ProjectKind::Directory => metadata.is_dir(),
+        ProjectKind::File(extensions) => {
+            metadata.is_file()
+                && canonical.extension()
+                    .and_then(|extension| extension.to_str())
+                    .map(|extension| extensions.iter().any(|allowed| extension.eq_ignore_ascii_case(allowed)))
+                    .unwrap_or(false)
+        }
+        ProjectKind::UnrealProject => {
+            metadata.is_file()
+                && canonical.extension().and_then(|extension| extension.to_str())
+                    .map(|extension| extension.eq_ignore_ascii_case("uproject"))
+                    .unwrap_or(false)
+        }
+        ProjectKind::GodotProject => metadata.is_dir() && canonical.join("project.godot").is_file(),
+        ProjectKind::Unsupported => false,
+    };
+    if !valid_type {
+        return Err("Project path does not match the selected application's supported project type.".to_string());
+    }
+    Ok(canonical)
+}
+
+fn launch_project_process(adapter: &DesktopAdapterDefinition, project: &Path) -> Result<Child, std::io::Error> {
+    #[cfg(target_os = "windows")]
+    {
+        let mut command = Command::new(adapter.windows_target);
+        if adapter.id == "godot" {
+            command.arg("--path");
+        }
+        return command.arg(project.as_os_str()).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut command = Command::new("open");
+        command.args(["-a", adapter.macos_bundle, "--args"]);
+        if adapter.id == "godot" {
+            command.arg("--path");
+        }
+        return command.arg(project.as_os_str()).spawn();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut command = Command::new(adapter.linux_target);
+        if adapter.id == "godot" {
+            command.arg("--path");
+        }
+        return command.arg(project.as_os_str()).spawn();
+    }
+    #[allow(unreachable_code)]
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "Unsupported desktop OS"))
+}
+
+/// Opens a structured {adapterId,path} request. Only owner-approved paths and fixed app arguments are used.
+pub fn open_project(raw_payload: &str) -> Result<String, String> {
+    if raw_payload.len() > 4_096 {
+        return Err("Project request exceeds the size limit.".to_string());
+    }
+    let payload: serde_json::Value = serde_json::from_str(raw_payload)
+        .map_err(|_| "Project request must be valid JSON.".to_string())?;
+    let object = payload.as_object()
+        .ok_or_else(|| "Project request must be a JSON object.".to_string())?;
+    if object.len() != 2 || object.keys().any(|key| key != "adapterId" && key != "path") {
+        return Err("Project request must contain only adapterId and path.".to_string());
+    }
+    let adapter_id = object.get("adapterId").and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "Project adapter ID is missing.".to_string())?;
+    let requested_path = object.get("path").and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "Project path is missing.".to_string())?;
+    let adapter = find_by_id(adapter_id)
+        .ok_or_else(|| "Unknown desktop adapter.".to_string())?;
+
+    let roots = env::var_os("RITAV_ALLOWED_PROJECT_ROOTS")
+        .map(|value| env::split_paths(&value).collect::<Vec<_>>())
+        .unwrap_or_default();
+    if roots.is_empty() {
+        return Err("Desktop owner has not configured RITAV_ALLOWED_PROJECT_ROOTS.".to_string());
+    }
+    let project = validate_project_path(adapter_id, requested_path, &roots)?;
+    if !is_installed(adapter, current_platform()) {
+        return Err(format!("{} was not detected as installed on this host.", adapter.display_name));
+    }
+    launch_project_process(adapter, &project)
+        .map(|_| format!("Opened approved project with {}.", adapter.display_name))
+        .map_err(|error| format!("Could not open project with {}: {error}", adapter.display_name))
+}
+
 /// Launches a catalog app with no caller-controlled arguments or executable path.
 pub fn launch(target: &str) -> Result<String, String> {
     let platform = current_platform();
@@ -138,7 +277,7 @@ pub fn launch(target: &str) -> Result<String, String> {
     #[cfg(target_os = "linux")]
     let result = Command::new(adapter.linux_target).spawn();
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-    let result: Result<std::process::Child, std::io::Error> = Err(std::io::Error::new(
+    let result: Result<Child, std::io::Error> = Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         "Unsupported OS",
     ));
@@ -151,6 +290,14 @@ pub fn launch(target: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_root(label: &str) -> PathBuf {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = env::temp_dir().join(format!("ritav-project-{label}-{}-{nonce}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
 
     #[test]
     fn catalog_resolves_supported_targets_per_platform() {
@@ -162,7 +309,7 @@ mod tests {
     }
 
     #[test]
-    fn arbitrary_paths_and_shell_payloads_are_rejected() {
+    fn arbitrary_app_paths_and_shell_payloads_are_rejected() {
         assert!(find_by_target(HostPlatform::Windows, r"C:\Temp\payload.exe").is_none());
         assert!(find_by_target(HostPlatform::Linux, "/tmp/payload").is_none());
         assert!(find_by_target(HostPlatform::Linux, "code; touch /tmp/pwned").is_none());
@@ -174,5 +321,65 @@ mod tests {
         assert!(find_by_target(HostPlatform::Windows, "powershell.exe").is_none());
         assert!(find_by_target(HostPlatform::MacOs, "Terminal").is_none());
         assert!(find_by_target(HostPlatform::Linux, "bash").is_none());
+    }
+
+    #[test]
+    fn project_path_must_be_inside_an_approved_canonical_root() {
+        let root = temp_root("allowed");
+        let project = root.join("sample");
+        fs::create_dir_all(&project).unwrap();
+        let outside = temp_root("outside").join("other");
+        fs::create_dir_all(&outside).unwrap();
+
+        assert_eq!(
+            validate_project_path("vscode", project.to_str().unwrap(), &[root.clone()]).unwrap(),
+            fs::canonicalize(&project).unwrap()
+        );
+        assert!(validate_project_path("vscode", outside.to_str().unwrap(), &[root.clone()]).is_err());
+        assert!(validate_project_path("vscode", project.to_str().unwrap(), &[]).is_err());
+
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(outside.parent().unwrap());
+    }
+
+    #[test]
+    fn project_adapter_rejects_wrong_extensions_and_unknown_adapters() {
+        let root = temp_root("types");
+        let valid = root.join("design.blend");
+        let invalid = root.join("design.txt");
+        fs::write(&valid, b"blend").unwrap();
+        fs::write(&invalid, b"text").unwrap();
+
+        assert!(validate_project_path("blender", valid.to_str().unwrap(), &[root.clone()]).is_ok());
+        assert!(validate_project_path("blender", invalid.to_str().unwrap(), &[root.clone()]).is_err());
+        assert!(validate_project_path("steam", valid.to_str().unwrap(), &[root.clone()]).is_err());
+        assert!(validate_project_path("missing", valid.to_str().unwrap(), &[root.clone()]).is_err());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn godot_project_requires_its_project_manifest() {
+        let root = temp_root("godot");
+        let project = root.join("game");
+        fs::create_dir_all(&project).unwrap();
+        assert!(validate_project_path("godot", project.to_str().unwrap(), &[root.clone()]).is_err());
+        fs::write(project.join("project.godot"), b"config_version=5").unwrap();
+        assert!(validate_project_path("godot", project.to_str().unwrap(), &[root.clone()]).is_ok());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_cannot_escape_an_approved_root() {
+        use std::os::unix::fs::symlink;
+        let root = temp_root("symlink-root");
+        let outside = temp_root("symlink-outside");
+        let outside_project = outside.join("project");
+        fs::create_dir_all(&outside_project).unwrap();
+        symlink(&outside_project, root.join("escape")).unwrap();
+
+        assert!(validate_project_path("vscode", root.join("escape").to_str().unwrap(), &[root.clone()]).is_err());
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(outside);
     }
 }

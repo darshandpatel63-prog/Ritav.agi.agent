@@ -280,7 +280,7 @@ object PersonalHostEngine {
             "open-url" -> HostCapabilityScope.OPEN_URL
             "run-command" -> HostCapabilityScope.RUN_TERMINAL
             "system-info" -> HostCapabilityScope.SYSTEM_TELEMETRY
-            "file-workspace" -> HostCapabilityScope.FILE_WORKSPACE
+            "file-workspace", "open-project" -> HostCapabilityScope.FILE_WORKSPACE
             "browser-action" -> HostCapabilityScope.BROWSER_CONTROL
             else -> HostCapabilityScope.RUN_TERMINAL
         }
@@ -572,33 +572,42 @@ object PersonalHostEngine {
             } else {
                 val path = when (action.lowercase(Locale.US)) {
                     "open-app" -> "/api/control/open-app"
+                    "open-project" -> "/api/control/open-project"
                     "open-url" -> "/api/control/open-url"
                     "run-command" -> "/api/control/run-command"
                     "browser-action" -> "/api/control/browser-action"
                     else -> "/api/control/system-info"
                 }
-                val directBody = if (action.equals("browser-action", ignoreCase = true)) {
-                    // Browser payloads already contain a structured JSON command. Do not
-                    // duplicate user-entered text four times inside the 8 KiB host request cap.
-                    JsonObject(
-                        mapOf(
-                            // Embed the browser action as JSON instead of a JSON-encoded string.
-                            // This avoids a second escaping expansion against the host's 8 KiB body cap.
-                            "target" to jsonCodec.parseToJsonElement(target),
-                            "controllerId" to JsonPrimitive(controllerIdentity.deviceId)
-                        )
-                    ).toString()
-                } else {
-                    JsonObject(
-                        mapOf(
-                            "action" to JsonPrimitive(action),
-                            "target" to JsonPrimitive(target),
-                            "command" to JsonPrimitive(target),
-                            "url" to JsonPrimitive(target),
-                            "app" to JsonPrimitive(target),
-                            "controllerId" to JsonPrimitive(controllerIdentity.deviceId)
-                        )
-                    ).toString()
+                val directBody = when {
+                    action.equals("browser-action", ignoreCase = true) -> {
+                        JsonObject(
+                            mapOf(
+                                "target" to jsonCodec.parseToJsonElement(target),
+                                "controllerId" to JsonPrimitive(controllerIdentity.deviceId)
+                            )
+                        ).toString()
+                    }
+                    action.equals("open-project", ignoreCase = true) -> {
+                        // The structured project path is sent once to stay within the bounded host request.
+                        JsonObject(
+                            mapOf(
+                                "target" to JsonPrimitive(target),
+                                "controllerId" to JsonPrimitive(controllerIdentity.deviceId)
+                            )
+                        ).toString()
+                    }
+                    else -> {
+                        JsonObject(
+                            mapOf(
+                                "action" to JsonPrimitive(action),
+                                "target" to JsonPrimitive(target),
+                                "command" to JsonPrimitive(target),
+                                "url" to JsonPrimitive(target),
+                                "app" to JsonPrimitive(target),
+                                "controllerId" to JsonPrimitive(controllerIdentity.deviceId)
+                            )
+                        ).toString()
+                    }
                 }
                 path to directBody
             }
@@ -732,6 +741,9 @@ object PersonalHostEngine {
                 ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info"
                 # Optional: explicitly grant app launching and URL opening:
                 # ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info,open-app,open-url"
+                # Optional approved project folders (Windows paths separated by semicolons):
+                # ${'$'}env:RITAV_ALLOWED_PROJECT_ROOTS = "C:\Users\Owner\Projects;D:\Work"
+                # ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info,open-app,open-url,file-workspace"
                 # Optional dedicated Chrome browser control (owner opt-in):
                 # ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info,open-app,open-url,browser-control"
                 # ${'$'}env:RITAV_BROWSER_ALLOWED_ORIGINS = "https://example.com"
@@ -746,6 +758,9 @@ object PersonalHostEngine {
                 RITAV_PORT=$safePort RITAV_BIND_ADDRESS=127.0.0.1 \
                   /Applications/RitavAgiAgent.app/Contents/MacOS/ritav-agi-agent
                 # For Tailscale: bind the Tailscale IP and set RITAV_ALLOW_INSECURE_LAN=true.
+                # Optional approved project folders (native path separator: colon):
+                # export RITAV_ALLOWED_PROJECT_ROOTS="${'$'}HOME/Projects:${'$'}HOME/Work"
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-app,file-workspace
                 # Optional dedicated Chrome browser control (owner opt-in):
                 # export RITAV_ALLOWED_CAPABILITIES=system-info,open-url,browser-control
                 # export RITAV_BROWSER_ALLOWED_ORIGINS=https://example.com
@@ -760,6 +775,9 @@ object PersonalHostEngine {
                 RITAV_PORT=$safePort RITAV_BIND_ADDRESS=127.0.0.1 \
                   ./ritav-agi-agent
                 # For Tailscale: bind the Tailscale IP and set RITAV_ALLOW_INSECURE_LAN=true.
+                # Optional approved project folders (native path separator: colon):
+                # export RITAV_ALLOWED_PROJECT_ROOTS="${'$'}HOME/Projects:${'$'}HOME/Work"
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-app,file-workspace
                 # Optional dedicated Chrome browser control (owner opt-in):
                 # export RITAV_ALLOWED_CAPABILITIES=system-info,open-url,browser-control
                 # export RITAV_BROWSER_ALLOWED_ORIGINS=https://example.com

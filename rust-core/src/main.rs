@@ -35,7 +35,7 @@ const MAX_ACTIVE_CONNECTIONS: usize = 32;
 const SIGNATURE_WINDOW_MS: u64 = 120_000;
 const MAX_NONCE_CACHE: usize = 8_192;
 const MAX_AUDIT_LOG_BYTES: u64 = 2 * 1024 * 1024;
-const SUPPORTED_HOST_CAPABILITIES: [&str; 5] = ["system-info", "open-app", "open-url", "run-command", "browser-control"];
+const SUPPORTED_HOST_CAPABILITIES: [&str; 6] = ["system-info", "open-app", "open-url", "run-command", "file-workspace", "browser-control"];
 
 struct HttpRequest {
     method: String,
@@ -145,6 +145,7 @@ fn required_host_capability(path: &str) -> Option<&'static str> {
         "/api/control/open-app" => Some("open-app"),
         "/api/control/open-url" => Some("open-url"),
         "/api/control/run-command" => Some("run-command"),
+        "/api/control/open-project" => Some("file-workspace"),
         "/api/control/browser-action" => Some("browser-control"),
         _ => None,
     }
@@ -734,6 +735,7 @@ fn handle_client(
 
     let result = match request.path.as_str() {
         "/api/control/open-app" => open_native_app(target),
+        "/api/control/open-project" => desktop_adapters::open_project(target),
         "/api/control/open-url" => open_url_in_os_browser(target),
         "/api/control/run-command" => run_safe_command(target),
         "/api/control/browser-action" => {
@@ -919,6 +921,7 @@ mod tests {
         assert!(parsed.contains("open-app"));
         assert!(parsed.contains("run-command"));
         assert!(parse_host_capabilities("browser-control").contains("browser-control"));
+        assert!(parse_host_capabilities("file-workspace").contains("file-workspace"));
         assert!(!parsed.contains("unknown"));
         assert!(!parsed.contains("open-url"));
     }
@@ -930,6 +933,7 @@ mod tests {
         assert_eq!(required_host_capability("/api/control/open-url"), Some("open-url"));
         assert_eq!(required_host_capability("/api/control/open-app"), Some("open-app"));
         assert_eq!(required_host_capability("/api/control/run-command"), Some("run-command"));
+        assert_eq!(required_host_capability("/api/control/open-project"), Some("file-workspace"));
         assert_eq!(required_host_capability("/api/control/browser-action"), Some("browser-control"));
         assert!(allowed.contains(required_host_capability("/api/control/system-info").unwrap()));
         assert!(!allowed.contains(required_host_capability("/api/control/open-app").unwrap()));
@@ -945,6 +949,7 @@ mod tests {
         assert!(!defaults.contains("open-app"));
         assert!(!defaults.contains("open-url"));
         assert!(!defaults.contains("run-command"));
+        assert!(!defaults.contains("file-workspace"));
         assert!(!defaults.contains("browser-control"));
     }
 

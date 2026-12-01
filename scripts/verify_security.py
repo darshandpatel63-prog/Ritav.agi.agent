@@ -76,6 +76,7 @@ def verify_personal_host_security() -> list[str]:
     personal_client_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/PersonalHostEngine.kt"
     device_bridge_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/DeviceControlBridge.kt"
     browser_control_path = ROOT / "rust-core/src/browser_control.rs"
+    desktop_adapters_path = ROOT / "rust-core/src/desktop_adapters.rs"
     computer_use_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/ComputerUseAndCodingEngine.kt"
     connector_engine_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/IntegrationConnectorEngine.kt"
     protocol_runtime_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/AgentProtocolRuntime.kt"
@@ -85,6 +86,7 @@ def verify_personal_host_security() -> list[str]:
     personal_client = personal_client_path.read_text(encoding="utf-8", errors="ignore") if personal_client_path.exists() else ""
     device_bridge = device_bridge_path.read_text(encoding="utf-8", errors="ignore") if device_bridge_path.exists() else ""
     browser_control = browser_control_path.read_text(encoding="utf-8", errors="ignore") if browser_control_path.exists() else ""
+    desktop_adapters = desktop_adapters_path.read_text(encoding="utf-8", errors="ignore") if desktop_adapters_path.exists() else ""
     computer_use = computer_use_path.read_text(encoding="utf-8", errors="ignore") if computer_use_path.exists() else ""
     connector_engine = connector_engine_path.read_text(encoding="utf-8", errors="ignore") if connector_engine_path.exists() else ""
     protocol_runtime = protocol_runtime_path.read_text(encoding="utf-8", errors="ignore") if protocol_runtime_path.exists() else ""
@@ -109,6 +111,14 @@ def verify_personal_host_security() -> list[str]:
         "desktop host defaults to system-info only": 'RITAV_ALLOWED_CAPABILITIES' in source and '"system-info".to_string()' in source,
         "desktop host records metadata-only audit": "append_host_audit" in source and "target_sha256" in source and "audit.jsonl" in source,
         "health reports host capabilities and no bundled relay": '"capabilities": configured_host_capabilities()' in source and '"relay_supported": false' in source,
+        "desktop adapter discovery is host-reported": '"adapters": desktop_adapters::detect_installed_adapters()' in source and "detect_installed_adapters" in desktop_adapters,
+        "desktop app launch uses the curated identifier catalog": "desktop_adapters::launch(app_name)" in source and "find_by_target" in desktop_adapters,
+        "file-workspace route has an independent host capability gate": '"/api/control/open-project" => Some("file-workspace")' in source,
+        "project opening requires configured owner roots": '"RITAV_ALLOWED_PROJECT_ROOTS"' in desktop_adapters and "validate_project_path" in desktop_adapters,
+        "project opening canonicalizes paths before containment": "fs::canonicalize(requested)" in desktop_adapters and "canonical.starts_with(root)" in desktop_adapters,
+        "project opening rejects unknown adapters and extra payload fields": "object.len() != 2" in desktop_adapters and "find_by_id(adapter_id)" in desktop_adapters,
+        "project opening uses fixed app arguments and no shell": "launch_project_process" in desktop_adapters and 'Command::new("sh")' not in desktop_adapters and 'Command::new("powershell")' not in desktop_adapters,
+        "project opening enforces app-specific project formats": "ProjectKind::UnrealProject" in desktop_adapters and "ProjectKind::GodotProject" in desktop_adapters and "BLENDER_EXTENSIONS" in desktop_adapters,
         "auto failover excludes unshipped relay": bool(auto_block) and "ENCRYPTED_RELAY" not in auto_block,
         "PersonalHostEngine sends signed nonce requests": "POST|$endpointPath|$tsMs|$nonce|$payloadJson" in personal_client and '"X-Ritav-Nonce", nonce' in personal_client,
         "DeviceControlBridge sends signed nonce requests": "POST|$endpointPath|$timestamp|$nonce|$payload" in device_bridge and '"X-Ritav-Nonce", nonce' in device_bridge,

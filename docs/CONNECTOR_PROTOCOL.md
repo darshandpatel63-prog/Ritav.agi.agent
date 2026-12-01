@@ -122,3 +122,15 @@ A paired host may include an optional `adapters` array in its authenticated `/ap
 - Any future editor/engine action must use a separately versioned, paired-host protocol with explicit project/file scopes, capability checks, approval for writes, audit logs and revocation.
 
 The host-side launcher allowlist is implemented in `rust-core/src/desktop_adapters.rs`. It starts no shell and supplies no caller-controlled arguments. App-launch permission still requires both controller and host-owner grants; discovery metadata alone is not authorization. App-specific project editing, file access, scene automation and game control remain unimplemented and require separate audited adapters.
+
+## Approved desktop project opening
+
+The paired desktop host supports the `open-project` action for VS Code, Android Studio, IntelliJ IDEA, Blender, Krita, GIMP, Unreal Editor and Godot. Unity Hub and Steam remain quick-launch-only. This is a project-open action, not a full editor plugin or autonomous project-editing API.
+
+- The Android controller must grant `Workspace Files`; the desktop owner must separately set `file-workspace` in `RITAV_ALLOWED_CAPABILITIES`.
+- The desktop owner must set `RITAV_ALLOWED_PROJECT_ROOTS` to existing trusted directories, separated by the platform's native path-list separator (Windows `;`, macOS/Linux `:`). The host canonicalizes both roots and the selected project path, then rejects paths outside every approved root. Symlink escapes are rejected after canonicalization.
+- Paths must be absolute and already exist. VS Code/Android Studio/IntelliJ accept directories; Blender accepts `.blend`; Krita accepts `.kra` or `.ora`; GIMP accepts `.xcf`; Unreal accepts `.uproject`; Godot requires a directory containing `project.godot`.
+- The request is HMAC-signed, timestamp-checked and nonce-protected like other host controls. The host validates the exact adapter ID and uses fixed app arguments; it never invokes a shell or accepts an arbitrary executable or argument list.
+- The chosen path is included in the local metadata audit only as a SHA-256 digest, not in plaintext.
+- Important boundary: this gate decides which project path Ritav may open. Once started, the editor runs with the desktop account's ordinary OS permissions. It is not an OS sandbox and may access other files permitted to that account. Use a separate OS account/container/VM for stronger isolation.
+- The host does not recursively inspect a project's contents or grant arbitrary file read/write operations. Project editing, scene manipulation, game controls and write approvals still require dedicated adapters.
