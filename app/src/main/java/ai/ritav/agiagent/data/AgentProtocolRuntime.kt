@@ -1,6 +1,7 @@
 package ai.ritav.agiagent.data
 
 import ai.ritav.agiagent.domain.ProtocolInteropEndpoint
+import ai.ritav.agiagent.security.BoundedHttpResponseReader
 import ai.ritav.agiagent.security.SecurityEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -35,6 +36,7 @@ data class ProtocolTaskResult(
  */
 object AgentProtocolRuntime {
     private val jsonType = "application/json; charset=utf-8".toMediaType()
+    private const val MAX_PROTOCOL_RESPONSE_BYTES = 256 * 1024
     private val ids = AtomicLong(1L)
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
@@ -241,8 +243,7 @@ object AgentProtocolRuntime {
         sessionId?.let { builder.header("Mcp-Session-Id", it) }
         client.newCall(builder.build()).execute().use { response ->
             val session = response.header("Mcp-Session-Id")
-            val raw = response.body?.string().orEmpty()
-            require(raw.length <= 256_000) { "Protocol response exceeds the 256 KB limit." }
+            val raw = BoundedHttpResponseReader.readUtf8(response.body, MAX_PROTOCOL_RESPONSE_BYTES)
             if (!response.isSuccessful && response.code != 202) {
                 error("Protocol HTTP ${response.code}: ${raw.take(500)}")
             }

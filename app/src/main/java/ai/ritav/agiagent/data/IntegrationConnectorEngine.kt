@@ -2,6 +2,7 @@ package ai.ritav.agiagent.data
 
 import ai.ritav.agiagent.domain.ConnectorAuthType
 import ai.ritav.agiagent.domain.SavedIntegrationConnector
+import ai.ritav.agiagent.security.BoundedHttpResponseReader
 import ai.ritav.agiagent.security.KeystoreSecretVault
 import ai.ritav.agiagent.security.SecurityEngine
 import kotlinx.coroutines.Dispatchers
@@ -69,6 +70,11 @@ data class ParsedOpenApiSpec(
     val endpoints: List<OpenApiEndpointAction>
 )
 
+data class LegacyConnectorPathCredential(
+    val normalizedConnector: SavedIntegrationConnector,
+    val secret: String
+)
+
 /**
  * Phase 3 Universal REST / GraphQL Connector Engine, OpenAPI 3.x & Swagger 2.0 Importer,
  * JSON Dot-Path Extractor, and Constant-Time HMAC-SHA256 Webhook Verifier.
@@ -82,6 +88,9 @@ data class ParsedOpenApiSpec(
 object IntegrationConnectorEngine {
 
     private const val MAX_OPENAPI_BYTES = 2_000_000
+    private const val MAX_HTTP_REQUEST_BYTES = 512 * 1024
+    private const val MAX_HTTP_RESPONSE_BYTES = 512 * 1024
+    private const val PATH_TOKEN_PLACEHOLDER = "__RITAV_SECRET_PATH__"
     private val jsonParser = Json { ignoreUnknownKeys = true; isLenient = true }
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val textMediaType = "text/plain; charset=utf-8".toMediaType()
@@ -94,7 +103,142 @@ object IntegrationConnectorEngine {
         .followSslRedirects(false)
         .build()
 
+
     fun vaultSecretKey(connectorId: String): String = "conn_secret_$connectorId"
+
+    fun isValidPathTokenSecret(preset: BuiltInConnectorPreset, rawSecret: String): Boolean {
+        val secret = rawSecret.trim()
+        if (secret.length !in 8..256 || secret.any { it.isWhitespace() || it.isISOControl() || it == '?' || it == '#' }) {
+            return false
+        }
+        return when (preset) {
+            BuiltInConnectorPreset.TELEGRAM_BOT ->
+                secret.matches(Regex("^[0-9]{5,16}:[A-Za-z0-9_-]{20,80}$"))
+            BuiltInConnectorPreset.SLACK_WEBHOOK -> {
+                val parts = secret.split('/')
+                parts.size == 3 &&
+                    parts[0].matches(Regex("^T[A-Z0-9]{5,31}$")) &&
+                    parts[1].matches(Regex("^B[A-Z0-9]{5,31}$")) &&
+                    parts[2].matches(Regex("^[A-Za-z0-9_-]{16,128}$"))
+            }
+            BuiltInConnectorPreset.DISCORD_WEBHOOK -> {
+                val parts = secret.split('/')
+                parts.size == 2 &&
+                    parts[0].matches(Regex("^[0-9]{15,24}$")) &&
+                    parts[1].matches(Regex("^[A-Za-z0-9_-]{20,128}$"))
+            }
+            else -> false
+        }
+    }
+
+    fun isValidPathTokenTemplate(baseUrl: String, preset: BuiltInConnectorPreset): Boolean {
+        val parsed = baseUrl.toHttpUrlOrNull() ?: return false
+        if (parsed.scheme != "https" || parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return false
+        val segments = parsed.pathSegments
+        return when (preset) {
+            BuiltInConnectorPreset.TELEGRAM_BOT ->
+                parsed.host == "api.telegram.org" &&
+                    segments.size == 1 && segments[0] == "bot$PATH_TOKEN_PLACEHOLDER"
+            BuiltInConnectorPreset.SLACK_WEBHOOK ->
+                parsed.host == "hooks.slack.com" &&
+                    segments == listOf("services", PATH_TOKEN_PLACEHOLDER)
+            BuiltInConnectorPreset.DISCORD_WEBHOOK ->
+                parsed.host == "discord.com" &&
+                    segments == listOf("api", "webhooks", PATH_TOKEN_PLACEHOLDER)
+            else -> false
+        }
+    }
+
+    fun buildPathTokenRequestUrl(
+        resolvedUrl: String,
+        connector: SavedIntegrationConnector,
+        rawSecret: String
+    ): String? {
+        if (connector.authType != ConnectorAuthType.URL_PATH_TOKEN) return null
+        if (!isValidPathTokenTemplate(connector.baseUrl, connector.preset)) return null
+        if (!isValidPathTokenSecret(connector.preset, rawSecret)) return null
+        val parsed = resolvedUrl.toHttpUrlOrNull() ?: return null
+        if (parsed.scheme != "https" || parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return null
+        val pathOccurrences = parsed.encodedPath().windowed(PATH_TOKEN_PLACEHOLDER.length)
+            .count { it == PATH_TOKEN_PLACEHOLDER }
+        if (pathOccurrences != 1) return null
+        val expanded = resolvedUrl.replace(PATH_TOKEN_PLACEHOLDER, rawSecret.trim())
+        return expanded.toHttpUrlOrNull()?.takeIf {
+            it.scheme == "https" && it.host == parsed.host && it.port == parsed.port &&
+                it.username.isEmpty() && it.password.isEmpty()
+        }?.toString()
+    }
+
+    fun migrateLegacyPathCredential(connector: SavedIntegrationConnector): LegacyConnectorPathCredential? {
+        if (connector.authType != ConnectorAuthType.NONE) return null
+        val descriptor = legacyPathDescriptor(connector) ?: return null
+        if (!isValidPathTokenSecret(connector.preset, descriptor.secret)) return null
+        val normalized = connector.copy(
+            baseUrl = descriptor.templateUrl,
+            authType = ConnectorAuthType.URL_PATH_TOKEN
+        )
+        return LegacyConnectorPathCredential(normalized, descriptor.secret)
+    }
+
+    /**
+     * Backups never retain bot/webhook credentials embedded in older endpoint paths.
+     * Imported connectors that require a Keystore secret remain disabled until recreated.
+     */
+    fun sanitizeConnectorForBackup(connector: SavedIntegrationConnector): SavedIntegrationConnector {
+        val descriptor = legacyPathDescriptor(connector)
+        if (descriptor != null) {
+            return connector.copy(
+                baseUrl = descriptor.templateUrl,
+                authType = ConnectorAuthType.URL_PATH_TOKEN,
+                maskedSecretTail = "",
+                enabled = false
+            )
+        }
+        return if (connector.authType != ConnectorAuthType.NONE) connector.copy(enabled = false) else connector
+    }
+
+    fun displayConnectorBaseUrl(connector: SavedIntegrationConnector): String =
+        connector.baseUrl.replace(PATH_TOKEN_PLACEHOLDER, "••••")
+
+    private data class LegacyPathDescriptor(val templateUrl: String, val secret: String)
+
+    private fun redactPathTokenEcho(value: String, connector: SavedIntegrationConnector?, rawSecret: String): String {
+        if (connector?.authType != ConnectorAuthType.URL_PATH_TOKEN || rawSecret.isBlank()) return value
+        val safe = "[REDACTED_PATH_TOKEN]"
+        return value
+            .replace(rawSecret, safe)
+            .replace(rawSecret.replace("/", "%2F", ignoreCase = true), safe, ignoreCase = true)
+            .replace("bot$rawSecret", "bot$safe", ignoreCase = true)
+    }
+
+    private fun legacyPathDescriptor(connector: SavedIntegrationConnector): LegacyPathDescriptor? {
+        val url = connector.baseUrl.toHttpUrlOrNull() ?: return null
+        if (url.scheme != "https" || url.username.isNotEmpty() || url.password.isNotEmpty() ||
+            url.encodedQuery != null || url.encodedFragment != null
+        ) return null
+        val segments = url.pathSegments
+        val (secret, templatePath) = when (connector.preset) {
+            BuiltInConnectorPreset.TELEGRAM_BOT -> {
+                if (url.host != "api.telegram.org" || segments.size != 1 ||
+                    !segments[0].startsWith("bot") || segments[0] == "bot$PATH_TOKEN_PLACEHOLDER"
+                ) return null
+                segments[0].removePrefix("bot") to "/bot$PATH_TOKEN_PLACEHOLDER"
+            }
+            BuiltInConnectorPreset.SLACK_WEBHOOK -> {
+                if (url.host != "hooks.slack.com" || segments.size != 4 || segments[0] != "services") return null
+                segments.drop(1).joinToString("/") to "/services/$PATH_TOKEN_PLACEHOLDER"
+            }
+            BuiltInConnectorPreset.DISCORD_WEBHOOK -> {
+                if (url.host != "discord.com" || segments.size != 4 ||
+                    segments[0] != "api" || segments[1] != "webhooks"
+                ) return null
+                segments.drop(2).joinToString("/") to "/api/webhooks/$PATH_TOKEN_PLACEHOLDER"
+            }
+            else -> return null
+        }
+        val template = url.newBuilder().encodedPath(templatePath).build().toString()
+        return LegacyPathDescriptor(template, secret)
+    }
 
     /**
      * Parses header lines of form `Header-Name: Value` while rejecting CR/LF header injection.
@@ -263,14 +407,8 @@ object IntegrationConnectorEngine {
             )
         }
 
-        val parsedHttpUrl = resolvedUrl.toHttpUrlOrNull()
-            ?: return@withContext UniversalApiResponse(
-                success = false,
-                errorMessage = "Malformed HTTP(S) URL: $resolvedUrl",
-                locationLabel = "URL Validator"
-            )
-
-        // Read secret strictly at dispatch time from KeystoreSecretVault (never persisted in snapshot)
+        // Read secret strictly at dispatch time from Android Keystore. URL-path credentials
+        // are expanded only for this in-memory dispatch and never copied into the workspace.
         val rawSecret = if (connector != null && connector.authType != ConnectorAuthType.NONE) {
             vault?.readSecret(vaultSecretKey(connector.id))?.trim().orEmpty()
         } else {
@@ -281,6 +419,46 @@ object IntegrationConnectorEngine {
                 success = false,
                 errorMessage = "Connector credential is unavailable in Android Keystore. Re-enter it before retrying.",
                 locationLabel = "Connector Credential Guard"
+            )
+        }
+        if (connector?.authType == ConnectorAuthType.URL_PATH_TOKEN &&
+            !isValidPathTokenSecret(connector.preset, rawSecret)
+        ) {
+            return@withContext UniversalApiResponse(
+                success = false,
+                errorMessage = "Stored URL-path credential is invalid for this connector. Recreate it with the current token.",
+                locationLabel = "Connector Credential Guard"
+            )
+        }
+        val dispatchUrl = if (connector?.authType == ConnectorAuthType.URL_PATH_TOKEN) {
+            buildPathTokenRequestUrl(resolvedUrl, connector, rawSecret)
+                ?: return@withContext UniversalApiResponse(
+                    success = false,
+                    errorMessage = "URL-path credential placeholder or origin is invalid.",
+                    locationLabel = "Connector Credential Guard"
+                )
+        } else resolvedUrl
+        val dispatchUrlCheck = SecurityEngine.validateEndpointUrl(dispatchUrl, markedAsLocalServer = allowLocal)
+        if (!dispatchUrlCheck.allowed) {
+            return@withContext UniversalApiResponse(
+                success = false,
+                errorMessage = dispatchUrlCheck.reason,
+                locationLabel = "SSRF / TLS Guard"
+            )
+        }
+        val parsedHttpUrl = dispatchUrl.toHttpUrlOrNull()
+            ?: return@withContext UniversalApiResponse(
+                success = false,
+                errorMessage = "Malformed HTTP(S) URL.",
+                locationLabel = "URL Validator"
+            )
+        if (request.body.toByteArray(StandardCharsets.UTF_8).size > MAX_HTTP_REQUEST_BYTES ||
+            request.graphqlVariables.toByteArray(StandardCharsets.UTF_8).size > MAX_HTTP_REQUEST_BYTES
+        ) {
+            return@withContext UniversalApiResponse(
+                success = false,
+                errorMessage = "Request body exceeds the 512 KB connector limit.",
+                locationLabel = "HTTP Request Size Guard"
             )
         }
 
@@ -321,7 +499,7 @@ object IntegrationConnectorEngine {
                     val encoded = Base64.getEncoder().encodeToString(rawSecret.toByteArray(StandardCharsets.UTF_8))
                     mergedHeaders["Authorization"] = "Basic $encoded"
                 }
-                ConnectorAuthType.NONE, ConnectorAuthType.QUERY_PARAM_KEY -> Unit
+                ConnectorAuthType.NONE, ConnectorAuthType.QUERY_PARAM_KEY, ConnectorAuthType.URL_PATH_TOKEN -> Unit
             }
         }
 
@@ -373,11 +551,13 @@ object IntegrationConnectorEngine {
         runCatching {
             httpClient.newCall(reqBuilder.build()).execute().use { resp ->
                 val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
-                val rawRespBody = resp.body?.string().orEmpty()
+                val rawRespBody = redactPathTokenEcho(
+                    BoundedHttpResponseReader.readUtf8(resp.body, MAX_HTTP_RESPONSE_BYTES), connector, rawSecret
+                )
                 val safeHeaders = linkedMapOf<String, String>()
                 resp.headers.names().take(12).forEach { name ->
                     if (!name.equals("Set-Cookie", ignoreCase = true) && !name.equals("Authorization", ignoreCase = true)) {
-                        safeHeaders[name] = resp.headers[name].orEmpty()
+                        safeHeaders[name] = redactPathTokenEcho(resp.headers[name].orEmpty(), connector, rawSecret)
                     }
                 }
                 val extracted = if (request.responseJsonPath.isNotBlank() && rawRespBody.isNotBlank()) {
@@ -414,7 +594,9 @@ object IntegrationConnectorEngine {
             UniversalApiResponse(
                 success = false,
                 latencyMs = elapsed,
-                errorMessage = err.message ?: err.javaClass.simpleName,
+                errorMessage = if (connector?.authType == ConnectorAuthType.URL_PATH_TOKEN) {
+                    "Connector request failed; transport details were redacted to protect its URL-path credential."
+                } else err.message ?: err.javaClass.simpleName,
                 locationLabel = "HTTP (${finalUrl.host})"
             )
         }

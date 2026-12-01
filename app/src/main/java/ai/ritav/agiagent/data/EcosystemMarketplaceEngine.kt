@@ -16,6 +16,7 @@ import ai.ritav.agiagent.domain.RagEvaluationResult
 import ai.ritav.agiagent.domain.SignedPluginManifest
 import ai.ritav.agiagent.domain.WorkflowExecutionRun
 import ai.ritav.agiagent.domain.WorkflowRunStatus
+import ai.ritav.agiagent.security.BoundedHttpResponseReader
 import ai.ritav.agiagent.security.SecurityEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -84,6 +85,7 @@ object EcosystemMarketplaceEngine {
     private val catalogVerificationContext = listOf("ritav", "marketplace", "declarative", "v1").joinToString(":")
 
     private val prettyJson = Json { prettyPrint = true }
+    private const val MAX_AGENT_CARD_RESPONSE_BYTES = 128 * 1024
 
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)
@@ -522,7 +524,7 @@ object EcosystemMarketplaceEngine {
                 .header("Accept", "application/json")
                 .build()
             httpClient.newCall(req).execute().use { resp ->
-                val body = resp.body?.string().orEmpty().take(12_000)
+                val body = BoundedHttpResponseReader.readUtf8(resp.body, MAX_AGENT_CARD_RESPONSE_BYTES).take(12_000)
                 if (resp.isSuccessful) {
                     val caps = mutableListOf<String>()
                     if (body.contains("streaming", ignoreCase = true)) caps.add("streaming")

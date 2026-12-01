@@ -166,7 +166,8 @@ class LocalWorkspaceRepository(
         val sanitized = snapshot.copy(
             remoteDevices = snapshot.remoteDevices.map { d ->
                 d.copy(pairingToken = if (d.pairingToken.isNotBlank() || d.hasVaultSecret) "[VAULT_REDACTED]" else "")
-            }
+            },
+            savedIntegrations = snapshot.savedIntegrations.map { IntegrationConnectorEngine.sanitizeConnectorForBackup(it) }
         )
         val exportJson = Json { prettyPrint = true; encodeDefaults = true }
         return exportJson.encodeToString(sanitized)
@@ -175,6 +176,8 @@ class LocalWorkspaceRepository(
     fun parseImportedJson(rawJson: String): Result<WorkspaceSnapshot> = runCatching {
         val parsed = json.decodeFromString<WorkspaceSnapshot>(rawJson)
         require(parsed.projects.isNotEmpty()) { "Backup contains no projects." }
-        parsed
+        parsed.copy(
+            savedIntegrations = parsed.savedIntegrations.map { IntegrationConnectorEngine.sanitizeConnectorForBackup(it) }
+        )
     }
 }

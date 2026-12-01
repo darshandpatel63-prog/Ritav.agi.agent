@@ -55,3 +55,7 @@ A saved connector is a credential boundary, not merely a URL shortcut.
 - Authenticated connectors fail closed when their Keystore secret is missing; credentials are never silently downgraded to an unauthenticated request.
 - Redirects remain disabled. A cross-origin redirect is not followed.
 - Request payload, connector permissions, LOCAL-ONLY policy, and endpoint SSRF policy are independently enforced.
+- Telegram bot, Slack webhook, and Discord webhook path tokens use a dedicated Keystore-backed credential type. Workspace metadata stores only a fixed path placeholder; the token is inserted into the HTTPS URL only in memory for dispatch.
+- Older saved Telegram/Slack/Discord endpoint paths are normalized on startup and moved into Android Keystore. A migration is retained only after a read-back verifies the stored secret; a failed verification leaves the connector disabled.
+- Workspace backups redact legacy path credentials and disable connectors that require Keystore secrets. Imported connectors remain disabled until the owner recreates/re-enters the credential; Android Keystore keys are never exported.
+- Connector request bodies are limited to 512 KiB and response bodies are bounded before allocation. MCP responses are limited to 256 KiB and A2A Agent Cards to 128 KiB. Redirects remain disabled.

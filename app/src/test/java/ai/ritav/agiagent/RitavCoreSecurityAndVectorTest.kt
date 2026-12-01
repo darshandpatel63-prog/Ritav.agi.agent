@@ -897,6 +897,83 @@ class RitavCoreSecurityAndVectorTest {
     }
 
     @Test
+    fun connectorPathCredentialsAreKeystoreScopedAndLegacyUrlsAreRedacted() {
+        val telegramToken = "123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi1234"
+        val legacyTelegram = SavedIntegrationConnector(
+            id = "legacy_telegram",
+            projectId = "p1",
+            name = "Telegram",
+            preset = BuiltInConnectorPreset.TELEGRAM_BOT,
+            baseUrl = "https://api.telegram.org/bot$telegramToken",
+            authType = ConnectorAuthType.NONE
+        )
+        val telegramMigration = IntegrationConnectorEngine.migrateLegacyPathCredential(legacyTelegram)
+        assertNotNull(telegramMigration)
+        assertEquals(ConnectorAuthType.URL_PATH_TOKEN, telegramMigration!!.normalizedConnector.authType)
+        assertFalse(telegramMigration.normalizedConnector.baseUrl.contains(telegramToken))
+        assertEquals(telegramToken, telegramMigration.secret)
+        assertTrue(IntegrationConnectorEngine.isValidPathTokenTemplate(
+            telegramMigration.normalizedConnector.baseUrl, BuiltInConnectorPreset.TELEGRAM_BOT
+        ))
+        val telegramRequest = IntegrationConnectorEngine.buildPathTokenRequestUrl(
+            IntegrationConnectorEngine.resolveTargetUrl("getMe", telegramMigration.normalizedConnector),
+            telegramMigration.normalizedConnector,
+            telegramToken
+        )
+        assertNotNull(telegramRequest)
+        assertTrue(telegramRequest!!.contains("/bot$telegramToken/getMe"))
+
+        val slackSecret = "T12345678/B12345678/abcdefghijklmnopqrstuvwxyz123456"
+        val legacySlack = SavedIntegrationConnector(
+            id = "legacy_slack", projectId = "p1", name = "Slack",
+            preset = BuiltInConnectorPreset.SLACK_WEBHOOK,
+            baseUrl = "https://hooks.slack.com/services/$slackSecret",
+            authType = ConnectorAuthType.NONE
+        )
+        val slackMigration = IntegrationConnectorEngine.migrateLegacyPathCredential(legacySlack)
+        assertNotNull(slackMigration)
+        assertFalse(slackMigration!!.normalizedConnector.baseUrl.contains(slackSecret))
+        assertEquals(slackSecret, slackMigration.secret)
+        assertEquals(
+            "https://hooks.slack.com/services/$slackSecret",
+            IntegrationConnectorEngine.buildPathTokenRequestUrl(
+                slackMigration.normalizedConnector.baseUrl, slackMigration.normalizedConnector, slackSecret
+            )
+        )
+
+        val discordSecret = "123456789012345678/abcdefghijklmnopqrstuvwxyz0123456789"
+        val legacyDiscord = SavedIntegrationConnector(
+            id = "legacy_discord", projectId = "p1", name = "Discord",
+            preset = BuiltInConnectorPreset.DISCORD_WEBHOOK,
+            baseUrl = "https://discord.com/api/webhooks/$discordSecret",
+            authType = ConnectorAuthType.NONE
+        )
+        val discordMigration = IntegrationConnectorEngine.migrateLegacyPathCredential(legacyDiscord)
+        assertNotNull(discordMigration)
+        assertFalse(discordMigration!!.normalizedConnector.baseUrl.contains(discordSecret))
+        assertEquals(discordSecret, discordMigration.secret)
+
+        val exportedLegacy = IntegrationConnectorEngine.sanitizeConnectorForBackup(legacySlack)
+        assertFalse(exportedLegacy.baseUrl.contains(slackSecret))
+        assertEquals(ConnectorAuthType.URL_PATH_TOKEN, exportedLegacy.authType)
+        assertFalse(exportedLegacy.enabled)
+        assertTrue(exportedLegacy.maskedSecretTail.isBlank())
+
+        assertFalse(IntegrationConnectorEngine.isValidPathTokenSecret(
+            BuiltInConnectorPreset.TELEGRAM_BOT, "$telegramToken/extra"
+        ))
+        assertFalse(IntegrationConnectorEngine.isValidPathTokenSecret(
+            BuiltInConnectorPreset.SLACK_WEBHOOK, "../attacker/token"
+        ))
+        assertFalse(IntegrationConnectorEngine.isValidPathTokenSecret(
+            BuiltInConnectorPreset.DISCORD_WEBHOOK, "123456789012345678/../../metadata"
+        ))
+        assertNull(IntegrationConnectorEngine.migrateLegacyPathCredential(
+            legacyDiscord.copy(baseUrl = "https://discord.com/api/webhooks/123456789012345678/../../metadata")
+        ))
+    }
+
+    @Test
     fun phase4ModelRegistryOllamaBudgetsDataMinimizationAndToolLoopWork() = runBlocking {
         // 1) Data Minimization PII Redactor
         val rawPrompt = "Email priya.patel@example.com, phone +91 98765 43210, server 192.168.1.50, ID 1234 5678 9012."

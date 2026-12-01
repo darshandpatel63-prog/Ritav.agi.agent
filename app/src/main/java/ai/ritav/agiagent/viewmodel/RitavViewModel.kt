@@ -406,6 +406,28 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch(Dispatchers.IO) {
             val loadedRaw = workspaceRepo.loadOrSeed { SeedWorkspaceFactory.createInitialWorkspace() }
+            val normalizedIntegrations = loadedRaw.savedIntegrations.map { connector ->
+                if (connector.authType != ConnectorAuthType.NONE) {
+                    connector
+                } else {
+                    val migration = IntegrationConnectorEngine.migrateLegacyPathCredential(connector)
+                    if (migration == null) {
+                        IntegrationConnectorEngine.sanitizeConnectorForBackup(connector)
+                    } else {
+                        val secretKey = IntegrationConnectorEngine.vaultSecretKey(connector.id)
+                        val existingSecret = vault.readSecret(secretKey)
+                        if (existingSecret == null) vault.storeSecret(secretKey, migration.secret)
+                        val verifiedSecret = vault.readSecret(secretKey)
+                        if (verifiedSecret == migration.secret) {
+                            migration.normalizedConnector.copy(
+                                maskedSecretTail = "••••${migration.secret.takeLast(4)}"
+                            )
+                        } else {
+                            migration.normalizedConnector.copy(maskedSecretTail = "", enabled = false)
+                        }
+                    }
+                }
+            }
             val normalizedModels = loadedRaw.localModels.map { model ->
                 if (model.localFileId.isNullOrBlank()) {
                     model.copy(
@@ -419,7 +441,8 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             }
             val loaded = loadedRaw.copy(
                 localDeviceIdentity = loadedRaw.localDeviceIdentity ?: PersonalHostEngine.createLocalDeviceIdentity(),
-                localModels = normalizedModels
+                localModels = normalizedModels,
+                savedIntegrations = normalizedIntegrations
             )
             if (loaded != loadedRaw) workspaceRepo.saveWorkspace(loaded)
             aiRepo.updateRuntimePolicy(loaded.aiBudgetPolicy, loaded.modelRegistry)
@@ -1485,6 +1508,17 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val project = _uiState.value.activeProject ?: return
         val cleanUrl = baseUrl.trim()
+        if (authType == ConnectorAuthType.URL_PATH_TOKEN &&
+            (!IntegrationConnectorEngine.isValidPathTokenTemplate(cleanUrl, preset) ||
+                !IntegrationConnectorEngine.isValidPathTokenSecret(preset, rawSecret))
+        ) {
+            showBanner("Connector rejected: enter a valid bot/webhook path token; it will be stored only in Android Keystore.")
+            return
+        }
+        if (authType != ConnectorAuthType.NONE && rawSecret.isBlank()) {
+            showBanner("Connector rejected: an authentication secret is required.")
+            return
+        }
         val urlVerdict = SecurityEngine.validateEndpointUrl(cleanUrl, markedAsLocalServer = isLocalServer)
         if (!urlVerdict.allowed) {
             showBanner("Connector rejected: ${urlVerdict.reason}")
@@ -1492,7 +1526,14 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
         }
         val id = "conn_${UUID.randomUUID().toString().take(8)}"
         val maskedTail = if (authType != ConnectorAuthType.NONE && rawSecret.isNotBlank()) {
-            vault.storeSecret(IntegrationConnectorEngine.vaultSecretKey(id), rawSecret.trim())
+            val secretKey = IntegrationConnectorEngine.vaultSecretKey(id)
+            val masked = vault.storeSecret(secretKey, rawSecret.trim())
+            if (vault.readSecret(secretKey) != rawSecret.trim()) {
+                vault.wipeSecret(secretKey)
+                showBanner("Connector rejected: Android Keystore could not verify the saved credential.")
+                return
+            }
+            masked
         } else {
             ""
         }

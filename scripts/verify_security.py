@@ -76,10 +76,20 @@ def verify_personal_host_security() -> list[str]:
     device_bridge_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/DeviceControlBridge.kt"
     browser_control_path = ROOT / "rust-core/src/browser_control.rs"
     computer_use_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/ComputerUseAndCodingEngine.kt"
+    connector_engine_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/IntegrationConnectorEngine.kt"
+    protocol_runtime_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/AgentProtocolRuntime.kt"
+    marketplace_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/EcosystemMarketplaceEngine.kt"
+    bounded_reader_path = ROOT / "app/src/main/java/ai/ritav/agiagent/security/BoundedHttpResponseReader.kt"
+    viewmodel_path = ROOT / "app/src/main/java/ai/ritav/agiagent/viewmodel/RitavViewModel.kt"
     personal_client = personal_client_path.read_text(encoding="utf-8", errors="ignore") if personal_client_path.exists() else ""
     device_bridge = device_bridge_path.read_text(encoding="utf-8", errors="ignore") if device_bridge_path.exists() else ""
     browser_control = browser_control_path.read_text(encoding="utf-8", errors="ignore") if browser_control_path.exists() else ""
     computer_use = computer_use_path.read_text(encoding="utf-8", errors="ignore") if computer_use_path.exists() else ""
+    connector_engine = connector_engine_path.read_text(encoding="utf-8", errors="ignore") if connector_engine_path.exists() else ""
+    protocol_runtime = protocol_runtime_path.read_text(encoding="utf-8", errors="ignore") if protocol_runtime_path.exists() else ""
+    marketplace = marketplace_path.read_text(encoding="utf-8", errors="ignore") if marketplace_path.exists() else ""
+    bounded_reader = bounded_reader_path.read_text(encoding="utf-8", errors="ignore") if bounded_reader_path.exists() else ""
+    viewmodel = viewmodel_path.read_text(encoding="utf-8", errors="ignore") if viewmodel_path.exists() else ""
     auto_block = personal_client.partition("RemoteTransportMode.AUTO_FAILOVER -> {")[2].partition("            }\n        }\n        return list")[0]
     checks = {
         "loopback-only default": 'unwrap_or_else(|_| "127.0.0.1".to_string())' in source,
@@ -114,6 +124,12 @@ def verify_personal_host_security() -> list[str]:
         "HTML extraction sanitizes link URLs before summarizing": "safeSummaryHref" in computer_use and "parsed.rawUserInfo.isNullOrBlank()" in computer_use and "parsed.path" in computer_use,
         "HTML extraction excludes active link schemes": "scheme == \"http\"" in computer_use and "scheme == \"https\"" in computer_use and "Only HTTP(S) and relative links are summarized." in computer_use,
         "HTML extraction decodes numeric and common entities": "htmlEntityRegex" in computer_use and "Character.toChars(codePoint)" in computer_use,
+        "connector path tokens use a dedicated Keystore auth type": "URL_PATH_TOKEN" in connector_engine and "buildPathTokenRequestUrl" in connector_engine,
+        "legacy connector path tokens migrate into Android Keystore": "migrateLegacyPathCredential" in connector_engine and "vault.storeSecret(secretKey, migration.secret)" in viewmodel,
+        "connector request and response bodies are bounded": "MAX_HTTP_REQUEST_BYTES" in connector_engine and "BoundedHttpResponseReader.readUtf8" in connector_engine,
+        "MCP response bytes are bounded before full read": "BoundedHttpResponseReader.readUtf8" in protocol_runtime,
+        "A2A Agent Card response bytes are bounded before full read": "BoundedHttpResponseReader.readUtf8" in marketplace,
+        "unknown-length HTTP bodies are probed only through limit plus one": "source.request(maxBytes.toLong() + 1L)" in bounded_reader and "source.buffer.size > maxBytes.toLong()" in bounded_reader,
     }
     return [f"Personal Host security check failed: {label}" for label, passed in checks.items() if not passed]
 

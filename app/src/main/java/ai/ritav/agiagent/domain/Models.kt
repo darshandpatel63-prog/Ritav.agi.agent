@@ -724,7 +724,8 @@ enum class ConnectorAuthType(val label: String) {
     BEARER_TOKEN("Bearer Token"),
     API_KEY_HEADER("API Key Header"),
     BASIC_AUTH("Basic Auth (user:pass)"),
-    QUERY_PARAM_KEY("Query Param Key")
+    QUERY_PARAM_KEY("Query Param Key"),
+    URL_PATH_TOKEN("URL Path Token (Keystore)")
 }
 
 @Serializable
@@ -748,16 +749,16 @@ enum class BuiltInConnectorPreset(
     ),
     TELEGRAM_BOT(
         displayName = "Telegram Bot API",
-        defaultBaseUrl = "https://api.telegram.org/bot<TOKEN>",
-        defaultAuthType = ConnectorAuthType.NONE,
+        defaultBaseUrl = "https://api.telegram.org/bot__RITAV_SECRET_PATH__",
+        defaultAuthType = ConnectorAuthType.URL_PATH_TOKEN,
         defaultAuthHeaderName = "Authorization",
         defaultHeaders = mapOf("Content-Type" to "application/json"),
-        testPath = "/getMe"
+        testPath = "getMe"
     ),
     SLACK_WEBHOOK(
         displayName = "Slack Incoming Webhook",
-        defaultBaseUrl = "https://hooks.slack.com/services/T000/B000/XXX",
-        defaultAuthType = ConnectorAuthType.NONE,
+        defaultBaseUrl = "https://hooks.slack.com/services/__RITAV_SECRET_PATH__",
+        defaultAuthType = ConnectorAuthType.URL_PATH_TOKEN,
         defaultAuthHeaderName = "Authorization",
         defaultHeaders = mapOf("Content-Type" to "application/json"),
         testPath = "",
@@ -766,8 +767,8 @@ enum class BuiltInConnectorPreset(
     ),
     DISCORD_WEBHOOK(
         displayName = "Discord Webhook",
-        defaultBaseUrl = "https://discord.com/api/webhooks/ID/TOKEN",
-        defaultAuthType = ConnectorAuthType.NONE,
+        defaultBaseUrl = "https://discord.com/api/webhooks/__RITAV_SECRET_PATH__",
+        defaultAuthType = ConnectorAuthType.URL_PATH_TOKEN,
         defaultAuthHeaderName = "Authorization",
         defaultHeaders = mapOf("Content-Type" to "application/json"),
         testPath = "",

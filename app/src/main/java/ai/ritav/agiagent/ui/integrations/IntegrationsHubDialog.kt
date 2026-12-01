@@ -360,7 +360,13 @@ fun IntegrationsHubDialog(
                                             OutlinedTextField(
                                                 value = connSecret,
                                                 onValueChange = { connSecret = it },
-                                                label = { Text("Secret Token / Key (Encrypted in Keystore)") },
+                                                label = {
+                                                    Text(
+                                                        if (connAuthType == ConnectorAuthType.URL_PATH_TOKEN)
+                                                            "Bot / Webhook Token Path (Encrypted in Keystore)"
+                                                        else "Secret Token / Key (Encrypted in Keystore)"
+                                                    )
+                                                },
                                                 visualTransformation = PasswordVisualTransformation(),
                                                 singleLine = true,
                                                 modifier = Modifier.fillMaxWidth().testTag("connector_secret_input")
@@ -441,7 +447,7 @@ fun IntegrationsHubDialog(
                                                 Column(modifier = Modifier.weight(1f)) {
                                                     Text(conn.name, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                                                     Text(
-                                                        text = conn.baseUrl,
+                                                        text = IntegrationConnectorEngine.displayConnectorBaseUrl(conn),
                                                         style = MaterialTheme.typography.labelSmall,
                                                         fontFamily = FontFamily.Monospace,
                                                         color = ElectricCyan,
