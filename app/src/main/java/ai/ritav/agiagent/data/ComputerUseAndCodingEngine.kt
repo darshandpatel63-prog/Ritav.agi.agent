@@ -303,12 +303,26 @@ object ComputerUseAndCodingEngine {
         .followSslRedirects(false)
         .build()
 
-    private val titleRegex = Regex("""<title[^>]*>([\s\S]*?)</title>""", RegexOption.IGNORE_CASE)
-    private val headingRegex = Regex("""<(h[1-3])[^>]*>([\s\S]*?)</\1>""", RegexOption.IGNORE_CASE)
-    private val linkRegex = Regex("""<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)</a>""", RegexOption.IGNORE_CASE)
-    private val buttonRegex = Regex("""<button\b[^>]*>([\s\S]*?)</button>""", RegexOption.IGNORE_CASE)
-    private val inputRegex = Regex("""<input\b([^>]+)>""", RegexOption.IGNORE_CASE)
+    private val titleRegex = Regex("""<title\b[^>]*>([\s\S]*?)</title>""", RegexOption.IGNORE_CASE)
+    private val headingRegex = Regex("""<(h[1-3])\b([^>]*)>([\s\S]*?)</\1>""", RegexOption.IGNORE_CASE)
+    private val linkRegex = Regex("""<a\b([^>]*)>([\s\S]*?)</a>""", RegexOption.IGNORE_CASE)
+    private val buttonRegex = Regex("""<button\b([^>]*)>([\s\S]*?)</button>""", RegexOption.IGNORE_CASE)
+    private val inputRegex = Regex("""<input\b([^>]*)/?>""", RegexOption.IGNORE_CASE)
+    private val labelRegex = Regex("""<label\b([^>]*)>([\s\S]*?)</label>""", RegexOption.IGNORE_CASE)
     private val stripTagRegex = Regex("""<[^>]+>""")
+    private val nonContentBlockRegex = Regex(
+        """(?is)<!--[\s\S]*?-->|<(script|style|noscript|template)\b[^>]*>[\s\S]*?</\1\s*>"""
+    )
+    private val hiddenContainerRegex = Regex(
+        """(?is)<(div|section|nav|main|aside|article|form|fieldset|ul|ol|li|p|span)\b(?=[^>]*(?:\shidden(?:\s|=|>)|\baria-hidden\s*=\s*(?:"true"|'true'|true(?=\s|>))|\bstyle\s*=\s*(?:"[^"]*(?:display\s*:\s*none|visibility\s*:\s*hidden)[^"]*"|'[^']*(?:display\s*:\s*none|visibility\s*:\s*hidden)[^']*')))[^>]*>[\s\S]*?</\1\s*>"""
+    )
+    private val hiddenAttributeRegex = Regex("""(?i)(?:^|\s)hidden(?:\s|=|/?>|$)""")
+    private val ariaHiddenRegex = Regex("""(?i)\baria-hidden\s*=\s*(?:"true"|'true'|true(?=\s|/?>|$))""")
+    private val hiddenStyleRegex = Regex("""(?i)(?:display\s*:\s*none|visibility\s*:\s*hidden|content-visibility\s*:\s*hidden)""")
+    private val sensitiveFieldRegex = Regex(
+        """(?i)(password|passcode|one.?time|otp|cvv|cvc|credit.?card|payment|secret|token|api.?key|auth.?token|csrf|social.?security)"""
+    )
+    private val htmlEntityRegex = Regex("""&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);""", RegexOption.IGNORE_CASE)
 
     // Hard-blocked destructive / host-escape shell patterns
     private val blockedCommandPatterns = listOf(
@@ -328,49 +342,92 @@ object ComputerUseAndCodingEngine {
      * Pure-Kotlin HTML DOM & Accessibility Element Extractor (headings, buttons, links, inputs).
      */
     fun extractDomAccessibilityElements(html: String, maxElements: Int = 24): DomAccessibilitySummary {
-        val rawTitle = titleRegex.find(html)?.groupValues?.get(1)
+        val boundedHtml = html.take(MAX_BROWSER_PAGE_BYTES)
+        val sourceTruncated = html.length > boundedHtml.length
+        val rawTitle = titleRegex.find(boundedHtml)?.groupValues?.get(1)
             ?.let { cleanInlineText(it) }
             .orEmpty()
             .ifBlank { "Untitled Page" }
 
+        // This intentionally remains a bounded HTML summary, not a full DOM or JS browser engine.
+        // Strip non-content and common hidden containers before extracting visible semantics.
+        val visibleHtml = hiddenContainerRegex.replace(
+            nonContentBlockRegex.replace(boundedHtml, " "),
+            " "
+        )
+        val labelsByFor = labelRegex.findAll(visibleHtml)
+            .filter { isVisibleHtmlAttributes(it.groupValues[1]) }
+            .mapNotNull { match ->
+                val target = extractHtmlAttr(match.groupValues[1], "for")
+                val label = cleanInlineText(match.groupValues[2]).take(60)
+                target.takeIf { it.isNotBlank() && label.isNotBlank() }?.let { it to label }
+            }
+            .toMap()
+
         val elements = mutableListOf<String>()
 
-        headingRegex.findAll(html).take(6).forEach { m ->
-            val tag = m.groupValues[1].uppercase(Locale.US)
-            val txt = cleanInlineText(m.groupValues[2]).take(80)
-            if (txt.isNotBlank()) elements.add("[$tag] $txt")
+        headingRegex.findAll(visibleHtml).take(8).forEach { match ->
+            if (!isVisibleHtmlAttributes(match.groupValues[2])) return@forEach
+            val tag = match.groupValues[1].uppercase(Locale.US)
+            val text = cleanInlineText(match.groupValues[3]).take(80)
+            if (text.isNotBlank()) elements.add("[$tag] $text")
         }
 
-        buttonRegex.findAll(html).take(6).forEach { m ->
-            val txt = cleanInlineText(m.groupValues[1]).take(60)
-            if (txt.isNotBlank()) elements.add("[BUTTON] $txt")
+        buttonRegex.findAll(visibleHtml).take(8).forEach { match ->
+            val attrs = match.groupValues[1]
+            if (!isVisibleHtmlAttributes(attrs)) return@forEach
+            val text = cleanInlineText(match.groupValues[2]).ifBlank {
+                extractHtmlAttr(attrs, "aria-label").ifBlank { extractHtmlAttr(attrs, "title") }
+            }.take(60)
+            if (text.isNotBlank()) elements.add("[BUTTON] $text")
         }
 
-        inputRegex.findAll(html).take(6).forEach { m ->
-            val attrs = m.groupValues[1]
-            val type = extractHtmlAttr(attrs, "type").ifBlank { "text" }
-            val name = extractHtmlAttr(attrs, "name").ifBlank { extractHtmlAttr(attrs, "id") }
-            val placeholder = extractHtmlAttr(attrs, "placeholder").ifBlank { extractHtmlAttr(attrs, "aria-label") }
-            val label = listOfNotNull(
+        inputRegex.findAll(visibleHtml).take(16).forEach { match ->
+            val attrs = match.groupValues[1]
+            if (!isVisibleHtmlAttributes(attrs)) return@forEach
+            val type = extractHtmlAttr(attrs, "type").ifBlank { "text" }.lowercase(Locale.US)
+            val name = extractHtmlAttr(attrs, "name")
+            val id = extractHtmlAttr(attrs, "id")
+            val autocomplete = extractHtmlAttr(attrs, "autocomplete")
+            val hints = listOf(name, id, autocomplete, extractHtmlAttr(attrs, "aria-label")).joinToString(" ")
+            if (type in setOf("hidden", "password", "file") || sensitiveFieldRegex.containsMatchIn(hints)) {
+                return@forEach
+            }
+            val label = listOf(
                 name.takeIf { it.isNotBlank() }?.let { "#$it" },
-                placeholder.takeIf { it.isNotBlank() }
-            ).joinToString(" • ").ifBlank { "unnamed" }
+                labelsByFor[id]?.let { "Label: $it" },
+                labelsByFor[name]?.let { "Label: $it" },
+                extractHtmlAttr(attrs, "aria-label").takeIf { it.isNotBlank() },
+                extractHtmlAttr(attrs, "placeholder").takeIf { it.isNotBlank() },
+                extractHtmlAttr(attrs, "title").takeIf { it.isNotBlank() }
+            ).filterNotNull().distinct().joinToString(" • ").ifBlank { "unnamed" }.take(100)
             elements.add("[INPUT:$type] $label")
         }
 
-        linkRegex.findAll(html).take(8).forEach { m ->
-            val href = m.groupValues[1].trim().take(60)
-            val txt = cleanInlineText(m.groupValues[2]).take(50).ifBlank { href }
-            if (href.isNotBlank() && !href.startsWith("javascript:", ignoreCase = true)) {
-                elements.add("[LINK] $txt → $href")
+        linkRegex.findAll(visibleHtml).take(16).forEach { match ->
+            val attrs = match.groupValues[1]
+            if (!isVisibleHtmlAttributes(attrs)) return@forEach
+            val rawHref = extractHtmlAttr(attrs, "href").trim()
+            val href = rawHref.take(60)
+            val text = cleanInlineText(match.groupValues[2]).take(50).ifBlank {
+                extractHtmlAttr(attrs, "aria-label").ifBlank { href }
+            }
+            val unsafeScheme = rawHref.startsWith("javascript:", ignoreCase = true) ||
+                rawHref.startsWith("data:", ignoreCase = true) ||
+                rawHref.startsWith("vbscript:", ignoreCase = true) ||
+                rawHref.startsWith("file:", ignoreCase = true)
+            if (rawHref.isNotBlank() && !unsafeScheme && text.isNotBlank()) {
+                elements.add("[LINK] $text → $href")
             }
         }
 
-        val capped = elements.distinct().take(maxElements)
-        val summary = "Title: $rawTitle • ${capped.size} interactive/semantic DOM node(s) extracted."
+        val capped = elements.distinct().take(maxElements.coerceIn(0, 60))
+        val summary = buildString {
+            append("Title: $rawTitle • \${capped.size} interactive/semantic DOM node(s) extracted.")
+            if (sourceTruncated) append(" HTML input truncated at $MAX_BROWSER_PAGE_BYTES characters.")
+        }
         return DomAccessibilitySummary(title = rawTitle, elements = capped, summaryText = summary)
     }
-
     /**
      * Executes or gates a Browser DOM/Accessibility action:
      * - Blocks LOCAL-ONLY violations, SSRF/unsafe URLs, and sensitive data leaks.
@@ -991,15 +1048,48 @@ object ComputerUseAndCodingEngine {
     }
 
     private fun cleanInlineText(raw: String): String {
-        return stripTagRegex.replace(raw, " ")
-            .replace("&nbsp;", " ")
-            .replace("&amp;", "&")
+        return decodeHtmlEntities(stripTagRegex.replace(raw, " "))
             .replace(Regex("""\s+"""), " ")
             .trim()
     }
 
-    private fun extractHtmlAttr(attrs: String, name: String): String {
-        val r = Regex("""\b$name\s*=\s*["']([^"']*)["']""", RegexOption.IGNORE_CASE)
-        return r.find(attrs)?.groupValues?.get(1)?.trim().orEmpty()
+    private fun decodeHtmlEntities(raw: String): String = htmlEntityRegex.replace(raw) { match ->
+        val entity = match.groupValues[1]
+        when (entity.lowercase(Locale.US)) {
+            "amp" -> "&"
+            "lt" -> "<"
+            "gt" -> ">"
+            "quot" -> "\""
+            "apos" -> "'"
+            "nbsp" -> " "
+            else -> {
+                val codePoint = if (entity.startsWith("#x", ignoreCase = true)) {
+                    entity.drop(2).toIntOrNull(16)
+                } else {
+                    entity.drop(1).toIntOrNull()
+                }
+                if (codePoint != null && Character.isValidCodePoint(codePoint) &&
+                    codePoint !in 0xD800..0xDFFF && codePoint != 0
+                ) {
+                    String(Character.toChars(codePoint))
+                } else {
+                    match.value
+                }
+            }
+        }
     }
+
+    private fun isVisibleHtmlAttributes(attrs: String): Boolean {
+        if (hiddenAttributeRegex.containsMatchIn(attrs) || ariaHiddenRegex.containsMatchIn(attrs)) return false
+        val style = extractHtmlAttr(attrs, "style")
+        return !hiddenStyleRegex.containsMatchIn(style)
+    }
+
+    private fun extractHtmlAttr(attrs: String, name: String): String {
+        val r = Regex("""\b$name\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", RegexOption.IGNORE_CASE)
+        val match = r.find(attrs) ?: return ""
+        return (match.groupValues[1].ifBlank { match.groupValues[2] }.ifBlank { match.groupValues[3] })
+            .trim()
+    }
+
 }
