@@ -1,5 +1,6 @@
 package ai.ritav.agiagent.data
 
+import ai.ritav.agiagent.domain.BuiltInConnectorPreset
 import ai.ritav.agiagent.domain.ConnectorAuthType
 import ai.ritav.agiagent.domain.SavedIntegrationConnector
 import ai.ritav.agiagent.security.BoundedHttpResponseReader
@@ -159,7 +160,7 @@ object IntegrationConnectorEngine {
         if (!isValidPathTokenSecret(connector.preset, rawSecret)) return null
         val parsed = resolvedUrl.toHttpUrlOrNull() ?: return null
         if (parsed.scheme != "https" || parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return null
-        val pathOccurrences = parsed.encodedPath().windowed(PATH_TOKEN_PLACEHOLDER.length)
+        val pathOccurrences = parsed.encodedPath.windowed(PATH_TOKEN_PLACEHOLDER.length)
             .count { it == PATH_TOKEN_PLACEHOLDER }
         if (pathOccurrences != 1) return null
         val expanded = resolvedUrl.replace(PATH_TOKEN_PLACEHOLDER, rawSecret.trim())
@@ -202,13 +203,52 @@ object IntegrationConnectorEngine {
 
     private data class LegacyPathDescriptor(val templateUrl: String, val secret: String)
 
-    private fun redactPathTokenEcho(value: String, connector: SavedIntegrationConnector?, rawSecret: String): String {
-        if (connector?.authType != ConnectorAuthType.URL_PATH_TOKEN || rawSecret.isBlank()) return value
-        val safe = "[REDACTED_PATH_TOKEN]"
-        return value
-            .replace(rawSecret, safe)
-            .replace(rawSecret.replace("/", "%2F", ignoreCase = true), safe, ignoreCase = true)
-            .replace("bot$rawSecret", "bot$safe", ignoreCase = true)
+    /**
+     * Removes Keystore-backed credentials and common wire encodings from data exposed to the UI.
+     * Covers URL-path, header, query-parameter, bearer, API-key and Basic authentication.
+     */
+    fun redactConnectorSecretEcho(
+        value: String,
+        connector: SavedIntegrationConnector?,
+        rawSecret: String
+    ): String {
+        if (connector == null || connector.authType == ConnectorAuthType.NONE || rawSecret.isBlank()) return value
+
+        val variants = linkedSetOf<String>()
+        variants += rawSecret
+        val bearerPayload = rawSecret.removePrefix("Bearer ").removePrefix("bearer ")
+        if (bearerPayload.isNotBlank() && bearerPayload != rawSecret) variants += bearerPayload
+        variants += java.net.URLEncoder.encode(rawSecret, StandardCharsets.UTF_8.name()).replace("+", "%20")
+        variants += rawSecret.replace("/", "%2F", ignoreCase = true)
+        variants += rawSecret.replace("/", "%252F", ignoreCase = true)
+        variants += Base64.getEncoder().encodeToString(rawSecret.toByteArray(StandardCharsets.UTF_8))
+        if (rawSecret.startsWith("Bearer ", ignoreCase = true)) {
+            val bare = rawSecret.substringAfter(' ').trim()
+            if (bare.isNotBlank()) {
+                variants += bare
+                variants += java.net.URLEncoder.encode(bare, StandardCharsets.UTF_8.name()).replace("+", "%20")
+            }
+        }
+
+        val marker = "[REDACTED_CONNECTOR_SECRET]"
+        return variants.asSequence()
+            .filter { it.isNotBlank() }
+            .sortedByDescending { it.length }
+            .fold(value) { current, candidate -> current.replace(candidate, marker) }
+    }
+
+    private fun shouldExposeResponseHeader(name: String, connector: SavedIntegrationConnector?): Boolean {
+        val normalized = name.trim().lowercase()
+        val sensitiveNames = setOf(
+            "authorization", "proxy-authorization", "cookie", "set-cookie",
+            "www-authenticate", "proxy-authenticate", "api-key", "x-api-key",
+            "x-auth-token", "x-access-token", "x-amz-security-token"
+        )
+        if (normalized in sensitiveNames) return false
+        val configuredAuthHeader = connector?.authHeaderName?.trim().orEmpty()
+        return connector?.authType == ConnectorAuthType.NONE ||
+            configuredAuthHeader.isBlank() ||
+            !normalized.equals(configuredAuthHeader, ignoreCase = true)
     }
 
     private fun legacyPathDescriptor(connector: SavedIntegrationConnector): LegacyPathDescriptor? {
@@ -551,13 +591,13 @@ object IntegrationConnectorEngine {
         runCatching {
             httpClient.newCall(reqBuilder.build()).execute().use { resp ->
                 val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
-                val rawRespBody = redactPathTokenEcho(
+                val rawRespBody = redactConnectorSecretEcho(
                     BoundedHttpResponseReader.readUtf8(resp.body, MAX_HTTP_RESPONSE_BYTES), connector, rawSecret
                 )
                 val safeHeaders = linkedMapOf<String, String>()
                 resp.headers.names().take(12).forEach { name ->
-                    if (!name.equals("Set-Cookie", ignoreCase = true) && !name.equals("Authorization", ignoreCase = true)) {
-                        safeHeaders[name] = redactPathTokenEcho(resp.headers[name].orEmpty(), connector, rawSecret)
+                    if (shouldExposeResponseHeader(name, connector)) {
+                        safeHeaders[name] = redactConnectorSecretEcho(resp.headers[name].orEmpty(), connector, rawSecret)
                     }
                 }
                 val extracted = if (request.responseJsonPath.isNotBlank() && rawRespBody.isNotBlank()) {
@@ -594,8 +634,8 @@ object IntegrationConnectorEngine {
             UniversalApiResponse(
                 success = false,
                 latencyMs = elapsed,
-                errorMessage = if (connector?.authType == ConnectorAuthType.URL_PATH_TOKEN) {
-                    "Connector request failed; transport details were redacted to protect its URL-path credential."
+                errorMessage = if (connector != null && connector.authType != ConnectorAuthType.NONE) {
+                    "Connector request failed; transport details were redacted to protect its authentication credential."
                 } else err.message ?: err.javaClass.simpleName,
                 locationLabel = "HTTP (${finalUrl.host})"
             )

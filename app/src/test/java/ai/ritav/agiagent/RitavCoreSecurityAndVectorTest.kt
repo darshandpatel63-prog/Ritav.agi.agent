@@ -974,6 +974,44 @@ class RitavCoreSecurityAndVectorTest {
     }
 
     @Test
+    fun connectorSecretsAreRedactedAcrossResponseChannels() {
+        val secret = "api+token/segment=abc"
+        val queryConnector = SavedIntegrationConnector(
+            id = "conn_query_redaction",
+            projectId = "p1",
+            name = "Query Auth",
+            baseUrl = "https://api.example.com",
+            authType = ConnectorAuthType.QUERY_PARAM_KEY
+        )
+        val encoded = java.net.URLEncoder.encode(secret, "UTF-8")
+        val queryEcho = "api_key=$secret encoded=$encoded"
+        val sanitizedQueryEcho = IntegrationConnectorEngine.redactConnectorSecretEcho(
+            queryEcho, queryConnector, secret
+        )
+        assertFalse(sanitizedQueryEcho.contains(secret))
+        assertFalse(sanitizedQueryEcho.contains(encoded))
+        assertTrue(sanitizedQueryEcho.contains("[REDACTED_CONNECTOR_SECRET]"))
+
+        val basicSecret = "ritav-user:private-password"
+        val basicConnector = queryConnector.copy(
+            id = "conn_basic_redaction",
+            authType = ConnectorAuthType.BASIC_AUTH
+        )
+        val basicWireValue = java.util.Base64.getEncoder()
+            .encodeToString(basicSecret.toByteArray(Charsets.UTF_8))
+        val sanitizedBasicEcho = IntegrationConnectorEngine.redactConnectorSecretEcho(
+            "Authorization: Basic $basicWireValue", basicConnector, basicSecret
+        )
+        assertFalse(sanitizedBasicEcho.contains(basicWireValue))
+
+        val unauthenticated = queryConnector.copy(authType = ConnectorAuthType.NONE)
+        assertEquals(
+            secret,
+            IntegrationConnectorEngine.redactConnectorSecretEcho(secret, unauthenticated, secret)
+        )
+    }
+
+    @Test
     fun phase4ModelRegistryOllamaBudgetsDataMinimizationAndToolLoopWork() = runBlocking {
         // 1) Data Minimization PII Redactor
         val rawPrompt = "Email priya.patel@example.com, phone +91 98765 43210, server 192.168.1.50, ID 1234 5678 9012."
