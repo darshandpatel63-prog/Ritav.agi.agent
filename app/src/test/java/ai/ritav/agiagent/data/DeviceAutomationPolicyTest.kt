@@ -46,11 +46,11 @@ class DeviceAutomationPolicyTest {
     @Test
     fun countdownUsesEarliestPersistedWakeDeadline() {
         val agents = listOf(
-            agent("manual", status = AgentStatus.SLEEPING),
+            agent("manual", status = AgentStatus.SLEEPING, sleepUntilMs = 10500L, autoResumeEnabled = false),
             agent("later", status = AgentStatus.SLEEPING, sleepUntilMs = 20500L),
             agent("earlier", status = AgentStatus.SLEEPING, sleepUntilMs = 11001L)
         )
-        assertEquals(2, DeviceAutomationPolicy.secondsUntilNextWake(agents, 10000L))
+        assertEquals("Manual-only sleep is not an automatic wake deadline", 2, DeviceAutomationPolicy.secondsUntilNextWake(agents, 10000L))
         assertEquals(0, DeviceAutomationPolicy.secondsUntilNextWake(agents, 21000L))
     }
 }

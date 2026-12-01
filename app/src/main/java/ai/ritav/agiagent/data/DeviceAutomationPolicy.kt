@@ -41,7 +41,7 @@ object DeviceAutomationPolicy {
 
     fun secondsUntilNextWake(agents: List<AgentNode>, nowMs: Long): Int {
         val next = agents.asSequence()
-            .filter { it.status == AgentStatus.SLEEPING }
+            .filter { it.status == AgentStatus.SLEEPING && it.autoResumeEnabled }
             .mapNotNull { it.sleepUntilMs }
             .filter { it > nowMs }
             .minOrNull() ?: return 0

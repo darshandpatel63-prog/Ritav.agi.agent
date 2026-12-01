@@ -61,7 +61,8 @@ Use a higher pause threshold and a lower resume threshold plus cooldown to avoid
 
 ## Scoped sleep and wake
 
-- Sleep deadlines are persisted per agent as absolute timestamps; the countdown is derived from the earliest saved deadline and restored after process restart.
+- Sleep deadlines are persisted per agent as absolute timestamps; the countdown is derived from the earliest eligible auto-resume deadline and restored after process restart. Manual-only sleeping agents do not trigger the automatic countdown.
+- Expired wake attempts are derived from persisted sleeping-agent deadlines, not an in-memory timer. Automatic wake runs only for expired opted-in targets after thermal/battery/RAM checks and is retried only when relevant deadline, approval, model, or safety state changes.
 - Sleep requests affect only idle READY or PAUSED agents in the selected scope. Working agents and agents with unresolved approvals are never force-paused.
 - Automatic wake applies only to agents whose own deadline has expired and whose auto-resume flag is enabled. Manual wake applies only to the selected agent, project, or workspace scope.
 - Wake verifies saved workspace state, project ownership, current thermal/battery/RAM limits, unresolved approvals, scoped vector context, and the selected GGUF file when one is configured.

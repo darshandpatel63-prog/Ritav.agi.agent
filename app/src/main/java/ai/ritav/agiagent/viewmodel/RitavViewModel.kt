@@ -14,6 +14,7 @@ import ai.ritav.agiagent.data.McpToolDefinition
 import ai.ritav.agiagent.data.ProtocolTaskResult
 import ai.ritav.agiagent.data.AppThemeMode
 import ai.ritav.agiagent.data.ComputerUseAndCodingEngine
+import ai.ritav.agiagent.data.DeviceAutomationPolicy
 import ai.ritav.agiagent.data.DeviceControlBridge
 import ai.ritav.agiagent.data.DeviceTelemetryProvider
 import ai.ritav.agiagent.data.DocumentIngestOutcome
@@ -319,6 +320,9 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile
     private var workflowCancelledFlag: Boolean = false
 
+    @Volatile
+    private var lastAutomaticWakeAttemptKey: String? = null
+
     private val undoStack = ArrayDeque<WorkspaceSnapshot>()
     private val redoStack = ArrayDeque<WorkspaceSnapshot>()
 
@@ -447,6 +451,10 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                     vectorSearchResults = initialSearch.hits,
                     vectorStats = it.vectorStats.copy(lastSearchLatencyMs = initialSearch.latencyMs),
                     telemetryHistory = listOf(initialSample),
+                    workspaceSleepSecondsRemaining = DeviceAutomationPolicy.secondsUntilNextWake(
+                        loaded.agents,
+                        System.currentTimeMillis()
+                    ),
                     hysteresisState = it.hysteresisState.copy(projectPriorityWeights = initialWeights)
                 )
             }
@@ -470,6 +478,43 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     val updatedHistory = (state.telemetryHistory + sample).takeLast(24)
 
+                    // Expired wake deadlines are read from persisted agent state, not from an
+                    // in-memory countdown. Retry only when the safety-relevant state changes.
+                    val expiredWakeTargets = DeviceAutomationPolicy.sleepingTargets(
+                        agents = state.workspace.agents,
+                        scope = "WORKSPACE",
+                        activeProjectId = state.workspace.activeProjectId,
+                        targetAgentId = null,
+                        nowMs = now,
+                        expiredOnly = true
+                    )
+                    val thermalWakeSafe = state.settings.governorMode != GovernorMode.EMERGENCY &&
+                        !state.emergencyStopActive &&
+                        !state.hysteresisState.isThrottledByHysteresis &&
+                        profile.thermalSeverity < 3 &&
+                        profile.batteryTempC < state.hysteresisState.highTempPauseC &&
+                        profile.batteryPct > 15 &&
+                        profile.availRamMb >= 256L
+                    if (expiredWakeTargets.isEmpty()) {
+                        lastAutomaticWakeAttemptKey = null
+                    } else if (thermalWakeSafe && !state.autoResumeState.isRunning) {
+                        val unresolvedApprovalKey = state.workspace.approvals
+                            .filter { it.resolvedChoice == null }
+                            .map { it.agentId }
+                            .sorted()
+                            .joinToString(",")
+                        val dueTargetsKey = expiredWakeTargets
+                            .map { "${it.id}:${it.sleepUntilMs}" }
+                            .sorted()
+                            .joinToString("|")
+                        val modelKey = LocalGgufModelRuntime.activeModelId(application).orEmpty()
+                        val attemptKey = "$dueTargetsKey#$unresolvedApprovalKey#$modelKey#safe"
+                        if (attemptKey != lastAutomaticWakeAttemptKey) {
+                            lastAutomaticWakeAttemptKey = attemptKey
+                            shouldTriggerAutoWake = true
+                        }
+                    }
+
                     // Real Hysteresis + Cooldown Thermal Governor (DEVICE_ADAPTATION.md)
                     val prevHys = state.hysteresisState
                     val nextCooldown = (prevHys.cooldownSecondsRemaining - 3).coerceAtLeast(0)
@@ -491,11 +536,10 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                         else -> prevHys.copy(cooldownSecondsRemaining = nextCooldown)
                     }
 
-                    val nextSleepSec = if (state.workspaceSleepSecondsRemaining > 0) {
-                        val rem = (state.workspaceSleepSecondsRemaining - 3).coerceAtLeast(0)
-                        if (rem == 0) shouldTriggerAutoWake = true
-                        rem
-                    } else 0
+                    val nextSleepSec = DeviceAutomationPolicy.secondsUntilNextWake(
+                        state.workspace.agents,
+                        now
+                    )
 
                     val autoThrottleBanner = if (nextHys.isThrottledByHysteresis && !prevHys.isThrottledByHysteresis && !state.emergencyStopActive) {
                         "Hysteresis Thermal Governor engaged (${profile.batteryTempC}°C). Cooldown active to prevent oscillation."
@@ -510,7 +554,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 if (shouldTriggerAutoWake) {
-                    runEightStepAutoResume("Scheduled Timer Expired")
+                    runEightStepAutoResume(scope = "WORKSPACE", expiredOnly = true)
                 }
             }
         }
