@@ -109,7 +109,7 @@ def verify_personal_host_security() -> list[str]:
         "browser form mutations reject cross-origin destinations": "Cross-origin links are blocked." in browser_control and "Cross-origin form submission is blocked." in browser_control,
         "HTML extraction strips comments and tracks nested hidden ancestors": "removeNonVisibleHtml" in computer_use and "HtmlVisibilityFrame" in computer_use and "htmlTagTokenRegex" in computer_use,
         "HTML extraction suppresses non-content script/style/template tags": "nonContentHtmlTags" in computer_use and '"script", "style", "noscript", "template"' in computer_use,
-        "HTML extraction filters hidden and sensitive form fields": "isVisibleHtmlAttributes" in computer_use and '"password", "hidden", "file"' in computer_use and "csrf" in computer_use,
+        "HTML extraction filters hidden and sensitive form fields": "isVisibleHtmlAttributes" in computer_use and '"hidden", "password", "file"' in computer_use and "csrf" in computer_use,
         "HTML extraction input and output are bounded": "MAX_BROWSER_PAGE_BYTES" in computer_use and "maxElements.coerceIn(0, 60)" in computer_use,
         "HTML extraction excludes active link schemes": "javascript:" in computer_use and "data:" in computer_use and "vbscript:" in computer_use and "file:" in computer_use,
         "HTML extraction decodes numeric and common entities": "htmlEntityRegex" in computer_use and "Character.toChars(codePoint)" in computer_use,
