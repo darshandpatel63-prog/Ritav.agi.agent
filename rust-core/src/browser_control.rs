@@ -523,7 +523,7 @@ mod tests {
 
             let target_body = json!([{
                 "type": "page",
-                "url": target_url,
+                "url": target_url.clone(),
                 "webSocketDebuggerUrl": format!("ws://127.0.0.1:{port}/devtools/page/mock")
             }]).to_string();
             write!(
@@ -571,8 +571,8 @@ mod tests {
                             "result":{
                                 "type":"object",
                                 "value":{
-                                    "href":active_url,
-                                    "origin":active_origin,
+                                    "href":active_url.clone(),
+                                    "origin":active_origin.clone(),
                                     "ready":ready_state
                                 }
                             }
