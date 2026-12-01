@@ -57,14 +57,14 @@ Implemented:
 
 ### 5.4 Desktop Chrome/Chromium browser-control adapter
 
-Implemented in code; CI and disposable host-browser verification are pending:
+Implemented in code; deterministic Rust security and transport-parser unit coverage has been added, while CI and disposable host-browser verification remain pending:
 - The Rust Personal Host has a dedicated `browser-control` capability and `/api/control/browser-action` route. It is not part of the default host allow-list.
 - Browser Control is only reported by the host when the owner has both explicitly granted `browser-control` and configured a valid non-empty `RITAV_BROWSER_ALLOWED_ORIGINS` list of bare HTTPS origins.
 - The Android controller independently requires the paired host to grant `BROWSER_CONTROL`; the website connector and optional assigned agent are independently checked before dispatch.
 - The host connects only to the loopback Chrome/Chromium DevTools port (`RITAV_CHROME_DEBUGGING_PORT`, default 9222). The user must already have the exact requested HTTPS URL open in a dedicated, non-default browser profile; the adapter does not navigate to arbitrary pages or attach to a supplied remote endpoint.
 - Only `CLICK_SELECTOR`, `FILL_INPUT`, and `SUBMIT_FORM` are supported, each requiring the app's explicit approval and a host-side approval marker. Selectors are capped at 512 characters and values at 2,048 characters.
 - CDP actions execute in a separate isolated page world. Clicks are limited to visible same-origin links and button controls. Fill is limited to ordinary text-like inputs and textareas. Password, OTP, payment, token/secret, hidden, and file controls are blocked. Submissions containing sensitive controls or targeting another origin are blocked.
-- The adapter does not expose arbitrary user-supplied JavaScript, cookies, browser storage, password manager data, or page source. Filled values are redacted from local action previews and remote dispatch logs. The result reports dispatch, not successful completion of the website's workflow.
+- The adapter does not expose arbitrary user-supplied JavaScript, cookies, browser storage, password manager data, or page source. Filled values are redacted from local action previews and remote dispatch logs. Native and ARIA read-only fields are not fillable. The local DevTools target-list parser rejects chunked/incomplete/malformed responses, caps response headers at 16 KiB and target JSON at 512 KiB. The result reports dispatch, not successful completion of the website's workflow.
 - Installer guidance documents a separate Chrome profile and explicit origin/capability variables. Never attach an everyday browser profile or sign into sensitive accounts.
 - Chrome 136+ requires a non-default `--user-data-dir` for remote debugging. References: [Chrome remote debugging changes](https://developer.chrome.com/blog/remote-debugging-port) and [DevTools remote debugging](https://developer.chrome.com/docs/devtools/remote-debugging/local-server/).
 
@@ -90,7 +90,7 @@ Implemented in code; Android CI and physical-device checks are pending:
 
 1. Pass CI for the combined Rust/Android Accessibility change set and fix any compile or test failures.
 2. Add Android instrumentation/device tests for service enable/disable, exact package scoping, opt-in revoke, foreground-app change abort, unique element matching, safe auto-action gating, high-impact second confirmation, and sensitive-field rejection.
-3. Add disposable Chrome/Chromium host integration tests for click/fill/submit, wrong tab, cross-origin links/forms, sensitive fields, invalid DevTools WebSocket endpoint, missing host grants, and missing origin allow-list.
+3. Add disposable Chrome/Chromium host integration tests for click/fill/submit, wrong tab, cross-origin links/forms, sensitive and read-only fields, invalid DevTools WebSocket endpoint, missing host grants, and missing origin allow-list. Rust unit tests now cover owner approval, exact origins, private/reserved/IP-literal hosts, payload bounds, sensitive-data firewall rejection, exact page-target matching, WebSocket endpoint validation, and bounded local DevTools HTTP parsing; they do not replace live-browser integration tests.
 4. Validate the desktop host adapter on Windows, macOS, and Linux using disposable browser profiles; no real-user profile is allowed.
 5. Improve phone-side HTML DOM semantics and test dynamic/unsupported pages honestly; the Android fetch/parse path remains a lightweight extractor, not a full browser engine or JavaScript runtime.
 6. Add Android instrumentation tests for PackageManager visibility and actual launch intents, plus device-level capability revocation, permission expiry, UI-shift abort/re-observation, Accessibility-button behavior and connector recovery. JVM tests now cover launcher-result normalization and queued/pending action invalidation when consent or app scope changes.
