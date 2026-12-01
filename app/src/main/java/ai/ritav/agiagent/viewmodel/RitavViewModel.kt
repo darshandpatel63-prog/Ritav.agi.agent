@@ -3145,10 +3145,10 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                     projectId = project.id,
                     agentId = task.assignedAgentId,
                     memoryClass = "PROCEDURAL",
-                    trustZone = "VERIFIED",
+                    trustZone = "CANDIDATE",
                     title = "Completed: ${task.title.take(48)}",
-                    content = "Durable 10-stage task '${task.title}' completed cleanly by ${agent?.name ?: "Agent"} with verified checkpoints.",
-                    tags = "task-completed,durable-pipeline,verified"
+                    content = "Durable 10-stage task '${task.title}' completed by ${agent?.name ?: "Agent"} with recorded workflow checkpoints; owner review is still required before verification.",
+                    tags = "task-completed,durable-pipeline,candidate,owner-review-required"
                 )
             }
         }

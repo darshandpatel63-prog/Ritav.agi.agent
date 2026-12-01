@@ -2412,6 +2412,33 @@ class RitavCoreSecurityAndVectorTest {
     }
 
     @Test
+    fun globalKnowledgeImportDoesNotAutomaticallyVerifyItsSource() = runBlocking {
+        val dao = InMemoryVectorMemoryDao()
+        val repository = LocalVectorMemoryRepository(dao)
+        val document = buildString {
+            repeat(4) {
+                append("A compiler transforms source code through parsing, semantic analysis, and code generation. ")
+            }
+        }
+
+        val outcome = KnowledgeRagEngine.ingestRawTextDocument(
+            title = "Compiler Guide",
+            fileName = "compiler-guide.md",
+            mimeType = "text/markdown",
+            rawText = document,
+            projectId = "p_global_learning",
+            agentId = null,
+            scope = KnowledgeScope.GLOBAL_VERIFIED,
+            vectorRepo = repository
+        )
+
+        assertTrue(outcome.success)
+        assertTrue(dao.memories.isNotEmpty())
+        assertTrue("Storage scope must not confer truth status", dao.memories.values.all { it.trustZone == "RAW_SOURCE" })
+        assertTrue("Imported knowledge begins at conservative confidence", dao.memories.values.all { it.confidence <= 0.60f })
+    }
+
+    @Test
     fun repeatedMemoryStorageAndRecallDoNotCreateFalseEvidenceOrTrust() = runBlocking {
         val dao = InMemoryVectorMemoryDao()
         val repository = LocalVectorMemoryRepository(dao)

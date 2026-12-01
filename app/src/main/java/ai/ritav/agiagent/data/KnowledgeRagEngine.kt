@@ -184,11 +184,9 @@ object KnowledgeRagEngine {
             }
 
             val chunkTitle = "$cleanFile [Chunk ${chunk.chunkIndex + 1}/${chunk.totalChunks}]"
-            val trustZone = when {
-                chunk.isInjectionSuspicious -> "RAW_SOURCE"
-                scope == KnowledgeScope.GLOBAL_VERIFIED -> "VERIFIED"
-                else -> "VALIDATED"
-            }
+            // Import scope controls where the owner wants this source stored, not whether
+            // the source is true. Every imported chunk starts untrusted and needs review.
+            val trustZone = "RAW_SOURCE"
             val tags = buildString {
                 append("rag_doc,doc:$docId,file:$cleanFile,scope:${scope.name.lowercase(Locale.US)}")
                 if (chunk.isInjectionSuspicious) append(",quarantined_injection")
@@ -203,7 +201,7 @@ object KnowledgeRagEngine {
                 content = chunk.text,
                 tags = tags,
                 isPinned = false,
-                confidence = if (chunk.isInjectionSuspicious) 0.50f else 0.91f
+                confidence = if (chunk.isInjectionSuspicious) 0.40f else 0.60f
             )
             if (outcome.stored) {
                 val createdId = outcome.memoryId
