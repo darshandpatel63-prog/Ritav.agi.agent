@@ -115,6 +115,7 @@ def verify_personal_host_security() -> list[str]:
         "desktop app launch uses the curated identifier catalog": "desktop_adapters::launch(app_name)" in source and "find_by_target" in desktop_adapters,
         "file-workspace route has an independent host capability gate": '"/api/control/open-project" => Some("file-workspace")' in source,
         "project opening requires configured owner roots": '"RITAV_ALLOWED_PROJECT_ROOTS"' in desktop_adapters and "validate_project_path" in desktop_adapters,
+        "Android dispatch history redacts project paths": "open-project" in personal_client and "[PROJECT PATH REDACTED]" in personal_client and "safeDispatchLogTarget(action, target)" in personal_client,
         "project opening canonicalizes paths before containment": "fs::canonicalize(requested)" in desktop_adapters and "canonical.starts_with(root)" in desktop_adapters,
         "project opening rejects unknown adapters and extra payload fields": "object.len() != 2" in desktop_adapters and "find_by_id(adapter_id)" in desktop_adapters,
         "project opening uses fixed app arguments and no shell": "launch_project_process" in desktop_adapters and 'Command::new("sh")' not in desktop_adapters and 'Command::new("powershell")' not in desktop_adapters,

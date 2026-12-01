@@ -1614,6 +1614,15 @@ class RitavCoreSecurityAndVectorTest {
     }
 
     @Test
+    fun desktopProjectPathsAreRedactedFromRemoteTaskHistory() {
+        val privatePath = """{"adapterId":"vscode","path":"C:\Users\Owner\Projects\Secret"}"""
+        assertEquals("[PROJECT PATH REDACTED]", PersonalHostEngine.safeDispatchLogTarget("open-project", privatePath))
+        assertEquals("[PROJECT PATH REDACTED]", PersonalHostEngine.safeDispatchLogTarget("OPEN-PROJECT", privatePath))
+        assertEquals("[BROWSER ACTION PAYLOAD REDACTED]", PersonalHostEngine.safeDispatchLogTarget("browser-action", """{"click":"Submit"}"""))
+        assertEquals("hostname", PersonalHostEngine.safeDispatchLogTarget("run-command", "hostname"))
+    }
+
+    @Test
     fun phase6PersonalHostQrPairingMultiTransportE2eeRevocationAndHonestOfflineWork() = runBlocking {
         // 1) Controller cryptographic identity & deterministic visual pairing matrix
         val identity = PersonalHostEngine.createLocalDeviceIdentity("Pixel Test Controller")

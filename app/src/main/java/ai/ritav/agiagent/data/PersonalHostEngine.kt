@@ -504,7 +504,7 @@ object PersonalHostEngine {
                     deviceId = device.id,
                     deviceName = device.name,
                     action = action,
-                    target = if (action.equals("browser-action", ignoreCase = true)) "[BROWSER ACTION PAYLOAD REDACTED]" else target.take(120),
+                    target = safeDispatchLogTarget(action, target),
                     transportUsed = "Policy Gate",
                     status = policy.statusCode,
                     outputPreview = policy.reason,
@@ -524,7 +524,7 @@ object PersonalHostEngine {
                     deviceId = device.id,
                     deviceName = device.name,
                     action = action,
-                    target = if (action.equals("browser-action", ignoreCase = true)) "[BROWSER ACTION PAYLOAD REDACTED]" else target.take(120),
+                    target = safeDispatchLogTarget(action, target),
                     transportUsed = "None",
                     status = "WAITING_OFFLINE",
                     outputPreview = "No transport URL configured. Pair your host via QR or enter a LAN/VPN/Relay endpoint.",
@@ -643,7 +643,7 @@ object PersonalHostEngine {
                                 deviceId = device.id,
                                 deviceName = device.name,
                                 action = action,
-                                target = if (action.equals("browser-action", ignoreCase = true)) "[BROWSER ACTION PAYLOAD REDACTED]" else target.take(120),
+                                target = safeDispatchLogTarget(action, target),
                                 transportUsed = candidate.mode.label,
                                 status = "EXECUTED",
                                 outputPreview = parsedOut,
@@ -670,7 +670,7 @@ object PersonalHostEngine {
                 deviceId = device.id,
                 deviceName = device.name,
                 action = action,
-                target = if (action.equals("browser-action", ignoreCase = true)) "[BROWSER ACTION PAYLOAD REDACTED]" else target.take(120),
+                target = safeDispatchLogTarget(action, target),
                 transportUsed = device.transportMode.label,
                 status = "WAITING_OFFLINE",
                 outputPreview = "Host '${device.name}' is OFFLINE / WAITING (${diagnostics.joinToString(" • ")}). Command queued status reported honestly — not executed.",
@@ -829,6 +829,12 @@ object PersonalHostEngine {
         }.getOrElse {
             Triple("${device.platform.label} Personal Host ONLINE • Host allowlist not reported", null, null)
         }
+    }
+
+    internal fun safeDispatchLogTarget(action: String, target: String): String = when (action.lowercase(Locale.US)) {
+        "browser-action" -> "[BROWSER ACTION PAYLOAD REDACTED]"
+        "open-project" -> "[PROJECT PATH REDACTED]"
+        else -> target.take(120)
     }
 
     private fun parseCommandOutput(body: String): String {
