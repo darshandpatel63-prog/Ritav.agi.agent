@@ -18,6 +18,7 @@ use tungstenite::{client, Message, WebSocket};
 use url::{Host, Url};
 
 const MAX_DEVTOOLS_HTTP_BYTES: usize = 512 * 1024;
+const MAX_DEVTOOLS_HEADER_BYTES: usize = 16 * 1024;
 const MAX_SELECTOR_CHARS: usize = 512;
 const MAX_INPUT_CHARS: usize = 2_048;
 const CDP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -153,6 +154,22 @@ fn find_exact_page_target<'a>(pages: &'a [Value], desired_url: &str) -> Option<&
     })
 }
 
+fn read_bounded_http_line(reader: &mut impl BufRead, max_bytes: usize) -> Result<String, String> {
+    let mut bytes = Vec::with_capacity(128);
+    let read = (&mut *reader)
+        .take(max_bytes.saturating_add(1) as u64)
+        .read_until(b'\n', &mut bytes)
+        .map_err(|error| format!("Could not read local DevTools response line: {error}"))?;
+    if read == 0 {
+        return Err("Local DevTools response ended before its headers completed.".to_string());
+    }
+    if read > max_bytes {
+        return Err("Local DevTools response headers exceed the 16 KiB limit.".to_string());
+    }
+    String::from_utf8(bytes)
+        .map_err(|_| "Local DevTools response headers must be valid UTF-8.".to_string())
+}
+
 fn read_devtools_target_list(port: u16) -> Result<Vec<Value>, String> {
     let address = SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2))
@@ -166,19 +183,18 @@ fn read_devtools_target_list(port: u16) -> Result<Vec<Value>, String> {
     .map_err(|e| format!("Could not request local DevTools targets: {e}"))?;
 
     let mut reader = BufReader::new(stream);
-    let mut status_line = String::new();
-    reader.read_line(&mut status_line).map_err(|e| e.to_string())?;
+    let mut header_bytes = 0usize;
+    let status_line = read_bounded_http_line(&mut reader, MAX_DEVTOOLS_HEADER_BYTES)?;
+    header_bytes += status_line.len();
     if !status_line.starts_with("HTTP/1.1 200 ") && !status_line.starts_with("HTTP/1.0 200 ") {
         return Err("Local Chrome DevTools did not return HTTP 200 for /json/list.".to_string());
     }
 
     let mut content_length = None;
     loop {
-        let mut line = String::new();
-        reader.read_line(&mut line).map_err(|e| e.to_string())?;
-        if line.is_empty() {
-            return Err("Local DevTools response ended before its headers completed.".to_string());
-        }
+        let remaining = MAX_DEVTOOLS_HEADER_BYTES.saturating_sub(header_bytes);
+        let line = read_bounded_http_line(&mut reader, remaining)?;
+        header_bytes = header_bytes.saturating_add(line.len());
         if line == "\r\n" || line == "\n" {
             break;
         }
