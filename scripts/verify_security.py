@@ -75,9 +75,11 @@ def verify_personal_host_security() -> list[str]:
     personal_client_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/PersonalHostEngine.kt"
     device_bridge_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/DeviceControlBridge.kt"
     browser_control_path = ROOT / "rust-core/src/browser_control.rs"
+    computer_use_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/ComputerUseAndCodingEngine.kt"
     personal_client = personal_client_path.read_text(encoding="utf-8", errors="ignore") if personal_client_path.exists() else ""
     device_bridge = device_bridge_path.read_text(encoding="utf-8", errors="ignore") if device_bridge_path.exists() else ""
     browser_control = browser_control_path.read_text(encoding="utf-8", errors="ignore") if browser_control_path.exists() else ""
+    computer_use = computer_use_path.read_text(encoding="utf-8", errors="ignore") if computer_use_path.exists() else ""
     auto_block = personal_client.partition("RemoteTransportMode.AUTO_FAILOVER -> {")[2].partition("            }\n        }\n        return list")[0]
     checks = {
         "loopback-only default": 'unwrap_or_else(|_| "127.0.0.1".to_string())' in source,
@@ -105,6 +107,11 @@ def verify_personal_host_security() -> list[str]:
         "browser DevTools response headers and body are bounded": "MAX_DEVTOOLS_HEADER_BYTES" in browser_control and "MAX_DEVTOOLS_HTTP_BYTES" in browser_control and "read_bounded_http_line" in browser_control,
         "browser fill rejects native and ARIA read-only fields": "e.readOnly" in browser_control and "aria-readonly" in browser_control,
         "browser form mutations reject cross-origin destinations": "Cross-origin links are blocked." in browser_control and "Cross-origin form submission is blocked." in browser_control,
+        "HTML extraction strips scripts, styles, templates and comments": "nonContentBlockRegex" in computer_use and "script|style|noscript|template" in computer_use and "<!--" in computer_use,
+        "HTML extraction filters hidden and sensitive form fields": "hiddenContainerRegex" in computer_use and "isVisibleHtmlAttributes" in computer_use and '"password", "file"' in computer_use and "csrf" in computer_use,
+        "HTML extraction input and output are bounded": "MAX_BROWSER_PAGE_BYTES" in computer_use and "maxElements.coerceIn(0, 60)" in computer_use,
+        "HTML extraction excludes active link schemes": "javascript:" in computer_use and "data:" in computer_use and "vbscript:" in computer_use and "file:" in computer_use,
+        "HTML extraction decodes numeric and common entities": "htmlEntityRegex" in computer_use and "Character.toChars(codePoint)" in computer_use,
     }
     return [f"Personal Host security check failed: {label}" for label, passed in checks.items() if not passed]
 
