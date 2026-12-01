@@ -149,17 +149,27 @@ class RitavAccessibilityService : AccessibilityService() {
         serviceScope = scope
         scope.launch {
             PreferencesRepository(applicationContext).settingsFlow.collect { newSettings ->
-                settings = newSettings
-                if (!newSettings.androidAccessibilityOptIn) {
+                val previousSettings = settings
+                if (AndroidAccessibilityPolicy.shouldInvalidateQueuedCommand(
+                        appOptIn = newSettings.androidAccessibilityOptIn,
+                        previousAllowedPackages = previousSettings.androidAccessibilityAllowedPackages,
+                        currentAllowedPackages = newSettings.androidAccessibilityAllowedPackages
+                    )
+                ) {
                     queuedCommand = null
-                    pendingAction = null
-                    AndroidAccessibilityBridge.clearScreenObservation()
-                } else if (pendingAction?.let {
-                        it.packageName !in newSettings.androidAccessibilityAllowedPackages
-                    } == true
+                }
+                if (AndroidAccessibilityPolicy.shouldInvalidatePendingAction(
+                        appOptIn = newSettings.androidAccessibilityOptIn,
+                        pendingPackageName = pendingAction?.packageName,
+                        currentAllowedPackages = newSettings.androidAccessibilityAllowedPackages
+                    )
                 ) {
                     pendingAction = null
                 }
+                if (!newSettings.androidAccessibilityOptIn) {
+                    AndroidAccessibilityBridge.clearScreenObservation()
+                }
+                settings = newSettings
                 updatePackageScope(newSettings)
                 if (buttonCallback == null) {
                     registerAccessibilityButton()
