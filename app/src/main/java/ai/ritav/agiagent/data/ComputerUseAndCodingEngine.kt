@@ -404,16 +404,12 @@ object ComputerUseAndCodingEngine {
         linkRegex.findAll(visibleHtml).take(16).forEach { match ->
             val attrs = match.groupValues[1]
             if (!isVisibleHtmlAttributes(attrs)) return@forEach
-            val rawHref = extractHtmlAttr(attrs, "href").trim()
-            val href = rawHref.take(60)
+            val rawHref = extractHtmlAttr(attrs, "href")
+            val href = safeSummaryHref(rawHref)?.take(60).orEmpty()
             val text = cleanInlineText(match.groupValues[2]).take(50).ifBlank {
                 extractHtmlAttr(attrs, "aria-label").ifBlank { href }
             }
-            val unsafeScheme = rawHref.startsWith("javascript:", ignoreCase = true) ||
-                rawHref.startsWith("data:", ignoreCase = true) ||
-                rawHref.startsWith("vbscript:", ignoreCase = true) ||
-                rawHref.startsWith("file:", ignoreCase = true)
-            if (rawHref.isNotBlank() && !unsafeScheme && text.isNotBlank()) {
+            if (href.isNotBlank() && text.isNotBlank()) {
                 elements.add("[LINK] $text → $href")
             }
         }
@@ -1078,6 +1074,51 @@ object ComputerUseAndCodingEngine {
 
 
     private data class HtmlVisibilityFrame(val tag: String, val hidden: Boolean)
+
+    /**
+     * Keeps link context useful without returning query strings, fragments or URL credentials.
+     * Only HTTP(S) absolute links and ordinary relative paths are included in the summary.
+     */
+    private fun safeSummaryHref(rawHref: String): String? = runCatching {
+        val decoded = decodeHtmlEntities(rawHref).trim()
+        require(decoded.isNotBlank() && decoded.none { it.isISOControl() }) {
+            "Link URL is blank or contains control characters."
+        }
+        val parsed = URI(decoded).normalize()
+        require(parsed.rawUserInfo.isNullOrBlank()) { "Credential-bearing links are not summarized." }
+        val scheme = parsed.scheme?.lowercase(Locale.US)
+        require(scheme == null || scheme == "http" || scheme == "https") {
+            "Only HTTP(S) and relative links are summarized."
+        }
+        when {
+            parsed.isAbsolute -> {
+                require(!parsed.host.isNullOrBlank()) { "Absolute link has no valid host." }
+                URI(
+                    scheme,
+                    null,
+                    parsed.host.lowercase(Locale.US),
+                    parsed.port,
+                    parsed.path.ifBlank { "/" },
+                    null,
+                    null
+                ).toASCIIString()
+            }
+            parsed.rawAuthority != null -> {
+                require(!parsed.rawUserInfo.isNullOrBlank().not()) { "Credential-bearing links are not summarized." }
+                require(!parsed.host.isNullOrBlank()) { "Protocol-relative link has no valid host." }
+                URI(
+                    "https",
+                    null,
+                    parsed.host.lowercase(Locale.US),
+                    parsed.port,
+                    parsed.path.ifBlank { "/" },
+                    null,
+                    null
+                ).toASCIIString()
+            }
+            else -> parsed.path.orEmpty()
+        }
+    }.getOrNull()
 
     private fun isVisibleHtmlAttributes(attrs: String): Boolean {
         if (hiddenAttributeRegex.containsMatchIn(attrs) || ariaHiddenRegex.containsMatchIn(attrs)) return false
