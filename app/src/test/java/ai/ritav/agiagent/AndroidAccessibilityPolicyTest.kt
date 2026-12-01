@@ -192,6 +192,62 @@ class AndroidAccessibilityPolicyTest {
     }
 
     @Test
+    fun queuedAndPendingActionsAreInvalidatedWhenConsentOrAppScopeChanges() {
+        val originalScope = setOf("com.example.reader", "com.example.browser")
+
+        assertFalse(
+            AndroidAccessibilityPolicy.shouldInvalidateQueuedCommand(
+                appOptIn = true,
+                previousAllowedPackages = originalScope,
+                currentAllowedPackages = originalScope
+            )
+        )
+        assertTrue(
+            AndroidAccessibilityPolicy.shouldInvalidateQueuedCommand(
+                appOptIn = false,
+                previousAllowedPackages = originalScope,
+                currentAllowedPackages = originalScope
+            )
+        )
+        assertTrue(
+            AndroidAccessibilityPolicy.shouldInvalidateQueuedCommand(
+                appOptIn = true,
+                previousAllowedPackages = originalScope,
+                currentAllowedPackages = setOf("com.example.reader")
+            )
+        )
+
+        assertFalse(
+            AndroidAccessibilityPolicy.shouldInvalidatePendingAction(
+                appOptIn = true,
+                pendingPackageName = "com.example.reader",
+                currentAllowedPackages = originalScope
+            )
+        )
+        assertTrue(
+            AndroidAccessibilityPolicy.shouldInvalidatePendingAction(
+                appOptIn = true,
+                pendingPackageName = "com.example.browser",
+                currentAllowedPackages = setOf("com.example.reader")
+            )
+        )
+        assertTrue(
+            AndroidAccessibilityPolicy.shouldInvalidatePendingAction(
+                appOptIn = false,
+                pendingPackageName = "com.example.reader",
+                currentAllowedPackages = originalScope
+            )
+        )
+        assertFalse(
+            AndroidAccessibilityPolicy.shouldInvalidatePendingAction(
+                appOptIn = true,
+                pendingPackageName = null,
+                currentAllowedPackages = emptySet()
+            )
+        )
+    }
+
+    @Test
     fun safeActionsNeedBothAppConsentAndScopedPackagePermission() {
         assertFalse(AndroidAccessibilityPolicy.mayAutoExecute(false, true, true, true, false))
         assertFalse(AndroidAccessibilityPolicy.mayAutoExecute(true, false, true, true, false))
