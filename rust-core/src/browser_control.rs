@@ -340,6 +340,9 @@ fn action_expression(request: &BrowserActionRequest) -> Result<String, String> {
                 control.click();
             }} else if (action === "FILL_INPUT") {{
                 if (sensitive(e)) throw new Error("Password, OTP, payment, secret, hidden, and file inputs are blocked.");
+                if (e.readOnly || e.getAttribute("aria-readonly") === "true") {{
+                    throw new Error("Read-only fields cannot be modified by this adapter.");
+                }}
                 if (e instanceof HTMLInputElement) {{
                     if (!["text","search","email","tel","url","number"].includes((e.type || "text").toLowerCase())) {{
                         throw new Error("Only ordinary text-like inputs can be filled.");
