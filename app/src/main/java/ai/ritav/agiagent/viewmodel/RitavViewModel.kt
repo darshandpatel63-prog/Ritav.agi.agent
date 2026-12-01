@@ -3379,7 +3379,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshDiscoveredApps() {
         val freshApps = telemetryProvider.discoverPermittedApps(limit = 60)
         _uiState.update { it.copy(discoveredApps = freshApps) }
-        showBanner("Discovered ${freshApps.size} installed Android app(s) on your phone.")
+        showBanner("Discovered ${freshApps.size} OS-visible launchable Android app(s). Android may hide apps from this list due to package-visibility rules.")
     }
 
     fun launchAndroidAppNow(packageName: String, appLabel: String) {
