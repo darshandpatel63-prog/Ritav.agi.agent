@@ -87,7 +87,7 @@ object AndroidAccessibilityPolicy {
     }
 
     private val multiActionTargetPattern = Regex(
-        """(?i)\\b(?:then|after\\s+that|followed\\s+by)\\b|\\band\\s+(?:then|next|afterwards|immediately)\\b|[;\\r\\n]"""
+        """(?i)\b(?:then|after\s+that|followed\s+by)\b|\band\s+(?:then|next|afterwards|immediately)\b|[;\r\n]"""
     )
 
     /**
