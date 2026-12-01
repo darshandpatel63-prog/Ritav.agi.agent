@@ -32,13 +32,13 @@ data class DesktopIntegrationPreset(
  */
 object DesktopIntegrationCatalog {
     val presets: List<DesktopIntegrationPreset> = listOf(
-        DesktopIntegrationPreset("vscode", "VS Code", DesktopIntegrationCategory.IDE, "code", "Visual Studio Code", "code"),
+        DesktopIntegrationPreset("vscode", "VS Code", DesktopIntegrationCategory.IDE, "Code.exe", "Visual Studio Code", "code"),
         DesktopIntegrationPreset("android-studio", "Android Studio", DesktopIntegrationCategory.IDE, "studio64.exe", "Android Studio", "android-studio"),
         DesktopIntegrationPreset("intellij-idea", "IntelliJ IDEA", DesktopIntegrationCategory.IDE, "idea64.exe", "IntelliJ IDEA", "idea"),
         DesktopIntegrationPreset("blender", "Blender", DesktopIntegrationCategory.CREATIVE, "blender.exe", "Blender", "blender"),
         DesktopIntegrationPreset("krita", "Krita", DesktopIntegrationCategory.CREATIVE, "krita.exe", "Krita", "krita"),
         DesktopIntegrationPreset("gimp", "GIMP", DesktopIntegrationCategory.CREATIVE, "gimp.exe", "GIMP", "gimp"),
-        DesktopIntegrationPreset("unity", "Unity Hub", DesktopIntegrationCategory.GAME_ENGINE, "Unity Hub", "Unity Hub", "unityhub"),
+        DesktopIntegrationPreset("unity", "Unity Hub", DesktopIntegrationCategory.GAME_ENGINE, "Unity Hub.exe", "Unity Hub", "unityhub"),
         DesktopIntegrationPreset("unreal", "Unreal Editor", DesktopIntegrationCategory.GAME_ENGINE, "UnrealEditor.exe", "Unreal Editor", "UnrealEditor"),
         DesktopIntegrationPreset("godot", "Godot", DesktopIntegrationCategory.GAME_ENGINE, "Godot.exe", "Godot", "godot"),
         DesktopIntegrationPreset("steam", "Steam", DesktopIntegrationCategory.GAME_LAUNCHER, "steam.exe", "Steam", "steam")

@@ -72,6 +72,7 @@ def verify_personal_host_security() -> list[str]:
     if not host_path.exists():
         return ["rust-core/src/main.rs is missing"]
     source = host_path.read_text(encoding="utf-8", errors="ignore")
+    app_launcher = source.partition("fn open_native_app")[2].partition("fn run_safe_command")[0]
     personal_client_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/PersonalHostEngine.kt"
     device_bridge_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/DeviceControlBridge.kt"
     browser_control_path = ROOT / "rust-core/src/browser_control.rs"

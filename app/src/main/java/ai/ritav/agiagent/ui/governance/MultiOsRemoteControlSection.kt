@@ -268,7 +268,7 @@ private fun RemoteOsDeviceCard(
             if (desktopPresets.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        "Quick launch • requires the app installed on this host and its OPEN_APP grant",
+                        "Quick launch • installed catalog apps only; host owner must grant OPEN_APP",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

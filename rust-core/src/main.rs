@@ -24,6 +24,7 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod browser_control;
+mod desktop_adapters;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -469,26 +470,7 @@ fn open_url_in_os_browser(url: &str) -> Result<String, String> {
 }
 
 fn open_native_app(app_name: &str) -> Result<String, String> {
-    let clean = app_name.trim();
-    if clean.is_empty() || clean.len() > 200 || clean.chars().any(|character| character.is_control()) {
-        return Err("App name is empty or invalid.".to_string());
-    }
-
-    #[cfg(target_os = "windows")]
-    let result = Command::new(clean).spawn();
-    #[cfg(target_os = "macos")]
-    let result = Command::new("open").args(["-a", clean]).spawn();
-    #[cfg(target_os = "linux")]
-    let result = Command::new(clean).spawn();
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-    let result: Result<std::process::Child, std::io::Error> = Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "Unsupported OS",
-    ));
-
-    result
-        .map(|_| format!("Launched app on {}.", detect_os_name()))
-        .map_err(|error| format!("Could not launch app: {error}"))
+    desktop_adapters::launch(app_name)
 }
 
 /// Only launches a narrowly defined set of read-only diagnostics; no shell is involved.
@@ -674,6 +656,14 @@ fn handle_client(
                 "firewall": "active",
                 "remote_shell": "disabled",
                 "capabilities": configured_host_capabilities(),
+                "adapters": desktop_adapters::detect_installed_adapters()
+                    .iter()
+                    .map(|adapter| json!({
+                        "id": adapter.id,
+                        "displayName": adapter.display_name,
+                        "version": adapter.version
+                    }))
+                    .collect::<Vec<_>>(),
                 "transport_mode": "direct-lan-vpn",
                 "relay_supported": false,
                 "audit_log": "local-jsonl"

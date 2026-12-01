@@ -92,7 +92,8 @@ The remote-host panel offers curated launch hints for common IDEs (VS Code, Andr
 - These are app/process identifiers, not shell commands or remote code-execution requests.
 - A preset only fills the target field. The user still presses Open App.
 - The controller checks revocation and its OPEN_APP grant; the paired host must separately advertise and grant open-app.
-- The target app must already be installed and recognized by the companion host. Names vary by OS/package manager; users can edit the target manually.
+- The paired Rust host accepts only the ten curated catalog targets; arbitrary executable names, paths, arguments and shell payloads are rejected.
+- Installation detection is conservative: Windows/Linux check exact executable names on PATH; macOS checks /Applications and ~/Applications app bundles. Undetected apps are not shown as installed even if they may exist elsewhere.
 - iOS does not receive desktop-only presets.
 - The current bridge exposes generic app launch, not application-specific project editing or scene automation. Dedicated VS Code, Blender, Unity, Unreal, Godot and game adapters still require separately versioned host-side adapters with explicit file/project scopes and verification. A quick-launch hint is not an editor/game-engine plugin.
 
@@ -106,14 +107,18 @@ A paired host may include an optional `adapters` array in its authenticated `/ap
   "hostname": "Design workstation",
   "capabilities": ["system-info", "open-app"],
   "adapters": [
-    {"id": "blender", "displayName": "Blender", "version": "4.5.0"},
-    {"id": "vscode", "displayName": "Visual Studio Code", "version": "1.100.0"}
+    {"id": "blender", "displayName": "Blender", "version": "1.0.0"},
+    {"id": "vscode", "displayName": "Visual Studio Code", "version": "1.0.0"}
   ]
 }
 ```
 
-- Adapter IDs are allowlisted, duplicates are removed, and the list is bounded to 20 entries.
+- The Rust host reports only applications found by its conservative OS-specific detection; the current catalog has at most 10 entries.
+- `version` identifies Ritav's launcher adapter implementation (currently `1.0.0`), not the installed third-party application's own version.
+- Adapter IDs are allowlisted, duplicates are removed, and the Android client list is bounded to 20 entries.
 - Each entry requires a bounded display name and version; malformed or unknown IDs are ignored.
 - Missing `adapters` remains distinct from an explicit empty array so older companion hosts remain compatible.
 - Discovery is informational metadata only. It does not grant file, project, editor, scene, terminal or game-control permissions, and it does not prove that an application-specific adapter can execute operations.
 - Any future editor/engine action must use a separately versioned, paired-host protocol with explicit project/file scopes, capability checks, approval for writes, audit logs and revocation.
+
+The host-side launcher allowlist is implemented in `rust-core/src/desktop_adapters.rs`. It starts no shell and supplies no caller-controlled arguments. App-launch permission still requires both controller and host-owner grants; discovery metadata alone is not authorization. App-specific project editing, file access, scene automation and game control remain unimplemented and require separate audited adapters.

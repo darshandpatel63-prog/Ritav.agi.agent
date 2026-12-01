@@ -34,6 +34,8 @@ class DesktopIntegrationCatalogTest {
         DesktopIntegrationCategory.entries.forEach { category ->
             assertTrue("Missing category $category", DesktopIntegrationCatalog.presets.any { it.category == category })
         }
+        assertEquals("Code.exe", DesktopIntegrationCatalog.find("vscode")?.targetFor(RemoteOsPlatform.WINDOWS))
+        assertEquals("Unity Hub.exe", DesktopIntegrationCatalog.find("unity")?.targetFor(RemoteOsPlatform.WINDOWS))
         assertNotNull(DesktopIntegrationCatalog.find("vscode"))
         assertNotNull(DesktopIntegrationCatalog.find("blender"))
         assertNotNull(DesktopIntegrationCatalog.find("unity"))

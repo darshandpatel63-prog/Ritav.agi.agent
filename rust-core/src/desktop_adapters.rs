@@ -1,0 +1,178 @@
+//! Curated desktop launcher adapters for the paired Personal Host.
+//!
+//! Only known application identifiers are accepted. Caller-provided paths, shell syntax,
+//! executable arguments, and arbitrary program names are never forwarded to the OS.
+
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostPlatform {
+    Windows,
+    MacOs,
+    Linux,
+}
+
+pub struct DesktopAdapterDefinition {
+    pub id: &'static str,
+    pub display_name: &'static str,
+    pub windows_target: &'static str,
+    pub macos_bundle: &'static str,
+    pub linux_target: &'static str,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DesktopAdapterInfo {
+    pub id: &'static str,
+    pub display_name: &'static str,
+    /// Version of Ritav's curated launcher adapter, not the third-party app build.
+    pub version: &'static str,
+}
+
+const ADAPTER_VERSION: &str = "1.0.0";
+
+const CATALOG: [DesktopAdapterDefinition; 10] = [
+    DesktopAdapterDefinition { id: "vscode", display_name: "Visual Studio Code", windows_target: "Code.exe", macos_bundle: "Visual Studio Code", linux_target: "code" },
+    DesktopAdapterDefinition { id: "android-studio", display_name: "Android Studio", windows_target: "studio64.exe", macos_bundle: "Android Studio", linux_target: "android-studio" },
+    DesktopAdapterDefinition { id: "intellij-idea", display_name: "IntelliJ IDEA", windows_target: "idea64.exe", macos_bundle: "IntelliJ IDEA", linux_target: "idea" },
+    DesktopAdapterDefinition { id: "blender", display_name: "Blender", windows_target: "blender.exe", macos_bundle: "Blender", linux_target: "blender" },
+    DesktopAdapterDefinition { id: "krita", display_name: "Krita", windows_target: "krita.exe", macos_bundle: "Krita", linux_target: "krita" },
+    DesktopAdapterDefinition { id: "gimp", display_name: "GIMP", windows_target: "gimp.exe", macos_bundle: "GIMP", linux_target: "gimp" },
+    DesktopAdapterDefinition { id: "unity", display_name: "Unity Hub", windows_target: "Unity Hub.exe", macos_bundle: "Unity Hub", linux_target: "unityhub" },
+    DesktopAdapterDefinition { id: "unreal", display_name: "Unreal Editor", windows_target: "UnrealEditor.exe", macos_bundle: "Unreal Editor", linux_target: "UnrealEditor" },
+    DesktopAdapterDefinition { id: "godot", display_name: "Godot", windows_target: "Godot.exe", macos_bundle: "Godot", linux_target: "godot" },
+    DesktopAdapterDefinition { id: "steam", display_name: "Steam", windows_target: "steam.exe", macos_bundle: "Steam", linux_target: "steam" },
+];
+
+pub fn current_platform() -> HostPlatform {
+    #[cfg(target_os = "windows")]
+    { return HostPlatform::Windows; }
+    #[cfg(target_os = "macos")]
+    { return HostPlatform::MacOs; }
+    #[cfg(target_os = "linux")]
+    { return HostPlatform::Linux; }
+    #[allow(unreachable_code)]
+    HostPlatform::Linux
+}
+
+fn target_for(adapter: &DesktopAdapterDefinition, platform: HostPlatform) -> &'static str {
+    match platform {
+        HostPlatform::Windows => adapter.windows_target,
+        HostPlatform::MacOs => adapter.macos_bundle,
+        HostPlatform::Linux => adapter.linux_target,
+    }
+}
+
+/// Resolves only a single catalog identifier. Paths and control characters fail closed.
+pub fn find_by_target(platform: HostPlatform, target: &str) -> Option<&'static DesktopAdapterDefinition> {
+    let clean = target.trim();
+    if clean.is_empty()
+        || clean.contains('/')
+        || clean.contains('\\')
+        || clean.chars().any(|character| character.is_control())
+    {
+        return None;
+    }
+    CATALOG.iter().find(|adapter| target_for(adapter, platform).eq_ignore_ascii_case(clean))
+}
+
+fn executable_exists_on_path(name: &str) -> bool {
+    let Some(path_value) = env::var_os("PATH") else { return false; };
+    env::split_paths(&path_value).any(|directory| {
+        let candidate = directory.join(name);
+        let Ok(metadata) = fs::metadata(&candidate) else { return false; };
+        if !metadata.is_file() { return false; }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            metadata.permissions().mode() & 0o111 != 0
+        }
+        #[cfg(not(unix))]
+        { true }
+    })
+}
+
+fn mac_app_bundle_exists(name: &str) -> bool {
+    let bundle_name = format!("{name}.app");
+    let mut roots = vec![PathBuf::from("/Applications")];
+    if let Some(home) = env::var_os("HOME") {
+        roots.push(PathBuf::from(home).join("Applications"));
+    }
+    roots.iter().any(|root| root.join(&bundle_name).is_dir())
+}
+
+fn is_installed(adapter: &DesktopAdapterDefinition, platform: HostPlatform) -> bool {
+    match platform {
+        HostPlatform::Windows => executable_exists_on_path(adapter.windows_target),
+        HostPlatform::MacOs => mac_app_bundle_exists(adapter.macos_bundle),
+        HostPlatform::Linux => executable_exists_on_path(adapter.linux_target),
+    }
+}
+
+/// Returns only known apps that can be detected using conservative OS-specific checks.
+pub fn detect_installed_adapters() -> Vec<DesktopAdapterInfo> {
+    let platform = current_platform();
+    CATALOG
+        .iter()
+        .filter(|adapter| is_installed(adapter, platform))
+        .map(|adapter| DesktopAdapterInfo {
+            id: adapter.id,
+            display_name: adapter.display_name,
+            version: ADAPTER_VERSION,
+        })
+        .collect()
+}
+
+/// Launches a catalog app with no caller-controlled arguments or executable path.
+pub fn launch(target: &str) -> Result<String, String> {
+    let platform = current_platform();
+    let adapter = find_by_target(platform, target)
+        .ok_or_else(|| "App target is not in Ritav's supported desktop launch catalog.".to_string())?;
+
+    #[cfg(target_os = "windows")]
+    let result = Command::new(adapter.windows_target).spawn();
+    #[cfg(target_os = "macos")]
+    let result = Command::new("open").args(["-a", adapter.macos_bundle]).spawn();
+    #[cfg(target_os = "linux")]
+    let result = Command::new(adapter.linux_target).spawn();
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    let result: Result<std::process::Child, std::io::Error> = Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "Unsupported OS",
+    ));
+
+    result
+        .map(|_| format!("Launched {} on the paired desktop host.", adapter.display_name))
+        .map_err(|error| format!("Could not launch {}: {error}", adapter.display_name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_resolves_supported_targets_per_platform() {
+        assert_eq!(find_by_target(HostPlatform::Windows, "Code.exe").unwrap().id, "vscode");
+        assert_eq!(find_by_target(HostPlatform::MacOs, "Visual Studio Code").unwrap().id, "vscode");
+        assert_eq!(find_by_target(HostPlatform::Linux, "code").unwrap().id, "vscode");
+        assert_eq!(find_by_target(HostPlatform::Windows, "Unity Hub.exe").unwrap().id, "unity");
+        assert_eq!(find_by_target(HostPlatform::Linux, "godot").unwrap().id, "godot");
+    }
+
+    #[test]
+    fn arbitrary_paths_and_shell_payloads_are_rejected() {
+        assert!(find_by_target(HostPlatform::Windows, r"C:\Temp\payload.exe").is_none());
+        assert!(find_by_target(HostPlatform::Linux, "/tmp/payload").is_none());
+        assert!(find_by_target(HostPlatform::Linux, "code; touch /tmp/pwned").is_none());
+        assert!(find_by_target(HostPlatform::MacOs, "").is_none());
+    }
+
+    #[test]
+    fn unknown_app_names_are_rejected() {
+        assert!(find_by_target(HostPlatform::Windows, "powershell.exe").is_none());
+        assert!(find_by_target(HostPlatform::MacOs, "Terminal").is_none());
+        assert!(find_by_target(HostPlatform::Linux, "bash").is_none());
+    }
+}
