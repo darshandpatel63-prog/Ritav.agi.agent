@@ -292,8 +292,8 @@ fun ApprovalsConnectorsScreen(
             Spacer(modifier = Modifier.height(4.dp))
             ProMaxSectionHeader(
                 icon = Icons.Default.Apps,
-                title = "Connected Mobile Apps (${uiState.discoveredApps.size} Installed)",
-                subtitle = "Launch installed Android apps directly or let agents open them via Chat (e.g. 'open YouTube').",
+                title = "OS-visible Mobile Apps (${uiState.discoveredApps.size})",
+                subtitle = "Launch Android apps exposed through launcher visibility or connect them to your project (e.g. 'open YouTube').",
                 tint = glass.neonMint,
                 trailing = {
                     OutlinedButton(
@@ -310,7 +310,7 @@ fun ApprovalsConnectorsScreen(
             OutlinedTextField(
                 value = appQuery,
                 onValueChange = { appQuery = it },
-                placeholder = { Text("Search installed mobile apps (WhatsApp, Chrome, YouTube)...") },
+                placeholder = { Text("Search OS-visible Android apps (WhatsApp, Chrome, YouTube)...") },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth().testTag("app_discovery_search")
