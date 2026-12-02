@@ -89,7 +89,7 @@ object OAuthPkce {
             endpoint.password.isEmpty() && endpoint.fragment == null) {
             "OAuth authorization endpoint must be HTTPS without embedded credentials or a fragment."
         }
-        require(endpoint.queryParameterNames().none { it.lowercase() in reservedAuthorizationParameters }) {
+        require(endpoint.queryParameterNames.none { it.lowercase() in reservedAuthorizationParameters }) {
             "OAuth authorization endpoint already contains a reserved authorization parameter."
         }
 
