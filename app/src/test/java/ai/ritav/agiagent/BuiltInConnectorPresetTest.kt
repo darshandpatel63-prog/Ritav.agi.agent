@@ -39,6 +39,7 @@ class BuiltInConnectorPresetTest {
         assertEquals("/repos/octocat/Hello-World/issues?state=open&per_page=30", GitHubReadOnlyActions.buildPath(GitHubReadOnlyAction.OPEN_ISSUES, "octocat/Hello-World").getOrThrow())
         assertEquals("/repos/octocat/Hello-World/pulls?state=open&per_page=30", GitHubReadOnlyActions.buildPath(GitHubReadOnlyAction.OPEN_PULL_REQUESTS, "octocat/Hello-World").getOrThrow())
         assertEquals("/repos/octocat/Hello-World/commits?per_page=20", GitHubReadOnlyActions.buildPath(GitHubReadOnlyAction.RECENT_COMMITS, "octocat/Hello-World").getOrThrow())
+        assertEquals("/repos/octocat/Hello-World/actions/runs?per_page=20", GitHubReadOnlyActions.buildPath(GitHubReadOnlyAction.RECENT_WORKFLOW_RUNS, "octocat/Hello-World").getOrThrow())
     }
 
     @Test

@@ -13,7 +13,8 @@ enum class GitHubReadOnlyAction(
     REPOSITORY_DETAILS("Repository details", "Metadata: read", true),
     OPEN_ISSUES("Open issues", "Issues: read", true),
     OPEN_PULL_REQUESTS("Open pull requests", "Pull requests: read", true),
-    RECENT_COMMITS("Recent commits", "Contents: read", true)
+    RECENT_COMMITS("Recent commits", "Contents: read", true),
+    RECENT_WORKFLOW_RUNS("Recent workflow runs", "Actions: read", true)
 }
 
 object GitHubReadOnlyActions {
@@ -61,6 +62,7 @@ object GitHubReadOnlyActions {
             GitHubReadOnlyAction.OPEN_ISSUES -> "/repos/$owner/$repo/issues?state=open&per_page=30"
             GitHubReadOnlyAction.OPEN_PULL_REQUESTS -> "/repos/$owner/$repo/pulls?state=open&per_page=30"
             GitHubReadOnlyAction.RECENT_COMMITS -> "/repos/$owner/$repo/commits?per_page=20"
+            GitHubReadOnlyAction.RECENT_WORKFLOW_RUNS -> "/repos/$owner/$repo/actions/runs?per_page=20"
         }
         return Result.success(path)
     }
