@@ -68,6 +68,7 @@ The following presets configure official HTTPS API endpoints. The owner must sup
 
 | Preset | Default endpoint | Authentication | Test request |
 |---|---|---|---|
+| GitHub REST API | `https://api.github.com` | Bearer token | `GET /user` |
 | GitLab REST API | `https://gitlab.com/api/v4` | `PRIVATE-TOKEN` header | `GET /user` |
 | Figma REST API | `https://api.figma.com/v1` | `X-Figma-Token` header | `GET /me` |
 | Slack Web API | `https://slack.com/api` | Bearer token | `POST /auth.test` |
@@ -75,13 +76,15 @@ The following presets configure official HTTPS API endpoints. The owner must sup
 | Linear GraphQL API | `https://api.linear.app/graphql` | Raw API key in `Authorization` | GraphQL `viewer` query |
 
 Official API references:
+- GitHub REST authentication: https://docs.github.com/en/rest/authentication/authenticating-to-the-rest-api
+- GitHub authenticated user: https://docs.github.com/en/rest/users/users#get-the-authenticated-user
 - GitLab REST authentication: https://docs.gitlab.com/api/rest/authentication/
 - Figma REST authentication: https://developers.figma.com/docs/rest-api/authentication/
 - Slack `auth.test`: https://docs.slack.dev/reference/methods/auth.test/
 - Microsoft Graph `GET /me`: https://learn.microsoft.com/en-us/graph/api/user-get?view=graph-rest-1.0
 - Linear GraphQL getting started: https://linear.app/developers/graphql?noRedirect=1
 
-These are API presets, not complete OAuth integrations. Ritav does not currently run the providers' OAuth consent/refresh flows for these presets. For Microsoft Graph, `/me` requires a delegated user token and is not an app-only token test. The Figma `/me` check requires the token to have the provider's `current_user:read` permission. The user remains responsible for granting only the scopes needed for the intended actions.
+These are API presets, not complete OAuth integrations. Ritav does not currently run the providers' OAuth consent/refresh flows for these presets. The GitHub preset uses `GET /user` rather than the unauthenticated `/zen` endpoint so its connection test verifies that the supplied credential authenticates. Prefer a fine-grained personal access token; GitHub documents that this endpoint requires no fine-grained token permissions. A classic personal access token needs `read:user` to receive the private user response; without that scope it still authenticates but returns the public user response. The preset sends `Authorization: Bearer`, `Accept: application/vnd.github+json`, and the documented API version `2026-03-10`. For later repository, issue, workflow or pull-request operations, select only the endpoint-specific fine-grained permissions needed for those actions. For Microsoft Graph, `/me` requires a delegated user token and is not an app-only token test. The Figma `/me` check requires the token to have the provider's `current_user:read` permission. The user remains responsible for granting only the scopes needed for the intended actions.
 
 An API preset does not automate a provider's native mobile app or desktop editor. Blender, Unity, Unreal Engine, IDEs and locally installed creative tools require a separately installed, paired and permission-scoped local adapter; do not treat an HTTPS API preset as that adapter. All normal connector controls still apply: project isolation, explicit user consent, origin checks, LOCAL-ONLY blocking, Keystore storage, bounded responses and revocation.
 

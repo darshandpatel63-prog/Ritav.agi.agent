@@ -753,8 +753,8 @@ enum class BuiltInConnectorPreset(
         defaultBaseUrl = "https://api.github.com",
         defaultAuthType = ConnectorAuthType.BEARER_TOKEN,
         defaultAuthHeaderName = "Authorization",
-        defaultHeaders = mapOf("Accept" to "application/vnd.github+json", "X-GitHub-Api-Version" to "2022-11-28"),
-        testPath = "/zen"
+        defaultHeaders = mapOf("Accept" to "application/vnd.github+json", "X-GitHub-Api-Version" to "2026-03-10"),
+        testPath = "/user"
     ),
     TELEGRAM_BOT(
         displayName = "Telegram Bot API",

@@ -9,6 +9,18 @@ import org.junit.Test
 class BuiltInConnectorPresetTest {
 
     @Test
+    fun githubPresetVerifiesAuthenticationWithTheAuthenticatedUserEndpoint() {
+        val github = BuiltInConnectorPreset.GITHUB
+        assertEquals("https://api.github.com", github.defaultBaseUrl)
+        assertEquals(ConnectorAuthType.BEARER_TOKEN, github.defaultAuthType)
+        assertEquals("Authorization", github.defaultAuthHeaderName)
+        assertEquals("application/vnd.github+json", github.defaultHeaders["Accept"])
+        assertEquals("2026-03-10", github.defaultHeaders["X-GitHub-Api-Version"])
+        assertEquals("/user", github.testPath)
+        assertEquals("GET", github.defaultMethod)
+    }
+
+    @Test
     fun developerAndCreativeApiPresetsUseOfficialEndpointsAndHeaders() {
         val gitLab = BuiltInConnectorPreset.GITLAB
         assertEquals("https://gitlab.com/api/v4", gitLab.defaultBaseUrl)
