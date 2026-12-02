@@ -111,6 +111,18 @@ Official API references:
 
 These are API presets, not complete OAuth integrations. Ritav does not currently run the providers' OAuth consent/refresh flows for these presets. The GitHub preset uses `GET /user` rather than the unauthenticated `/zen` endpoint so its connection test verifies that the supplied credential authenticates. Prefer a fine-grained personal access token; GitHub documents that this endpoint requires no fine-grained token permissions. A classic personal access token needs `read:user` to receive the private user response; without that scope it still authenticates but returns the public user response. The preset sends `Authorization: Bearer`, `Accept: application/vnd.github+json`, and the documented API version `2026-03-10`. For later repository, issue, workflow or pull-request operations, select only the endpoint-specific fine-grained permissions needed for those actions. For Microsoft Graph, `/me` requires a delegated user token and is not an app-only token test. The Figma `/me` check requires the token to have the provider's `current_user:read` permission. The user remains responsible for granting only the scopes needed for the intended actions.
 
+### OAuth 2.0 PKCE foundation
+
+Ritav now has a provider-neutral Authorization Code + PKCE (S256) utility for the next OAuth integration increment:
+
+- Creates fresh 256-bit random `state` and `code_verifier` values for each authorization attempt.
+- Derives the S256 `code_challenge` using SHA-256 and Base64URL without padding.
+- Builds an HTTPS authorization URL with `response_type=code`, the registered client ID, exact redirect URI, owner-selected scopes, state and PKCE parameters.
+- Validates callbacks against the exact registered redirect scheme/host/port/path and a constant-time state comparison. Duplicate state/code/error values and provider denial callbacks cannot be treated as success.
+- Redacts PKCE request material and authorization codes in their `toString()` representations.
+
+This is protocol groundwork only. It does not launch a browser, exchange an authorization code, persist tokens, refresh or revoke credentials, or claim that any provider OAuth app is configured. Provider registration, consent UI, token endpoint exchange, secure token rotation, revocation, and end-to-end tests remain required. The pending verifier must stay in memory until a validated callback is exchanged; it must never be logged or included in workspace backups.
+
 An API preset does not automate a provider's native mobile app or desktop editor. Blender, Unity, Unreal Engine, IDEs and locally installed creative tools require a separately installed, paired and permission-scoped local adapter; do not treat an HTTPS API preset as that adapter. All normal connector controls still apply: project isolation, explicit user consent, origin checks, LOCAL-ONLY blocking, Keystore storage, bounded responses and revocation.
 
 ## Desktop software quick-launch catalog
@@ -161,7 +173,7 @@ The host-side launcher allowlist is implemented in `rust-core/src/desktop_adapte
 The paired desktop host supports the `open-project` action for VS Code, Android Studio, IntelliJ IDEA, PyCharm, WebStorm, Rider, Blender, Krita, GIMP, Inkscape, Audacity, Unreal Editor and Godot. Unity Hub and Steam remain quick-launch-only. This is a project-open action, not a full editor plugin or autonomous project-editing API.
 
 - The Android controller must grant `Workspace Files`; the desktop owner must separately set `file-workspace` in `RITAV_ALLOWED_CAPABILITIES`.
-- The desktop owner must set `RITAV_ALLOWED_PROJECT_ROOTS` to existing trusted directories, separated by the platform's native path-list separator (Windows `;`, macOS/Linux `:`). The host canonicalizes both roots and the selected project path, then rejects paths outside every approved root. Symlink escapes are rejected after canonicalization.
+- The desktop owner must set `RITAV_ALLOWED_PROJECT_ROOTS` to existing trusted directories, separated by the platform's native path-list separator (Windows `; `, macOS/Linux `:`). The host canonicalizes both roots and the selected project path, then rejects paths outside every approved root. Symlink escapes are rejected after canonicalization.
 - Paths must be absolute and already exist. VS Code/Android Studio/IntelliJ/PyCharm/WebStorm/Rider accept directories; Blender accepts `.blend`; Krita accepts `.kra` or `.ora`; GIMP accepts `.xcf`; Inkscape accepts `.svg` or `.svgz`; Audacity accepts `.aup3` or `.aup`; Unreal accepts `.uproject`; Godot requires a directory containing `project.godot`. VS Code opens the selected folder in a new window; Godot is launched with `--editor --path` so it opens the editor rather than running the game.
 - The request is HMAC-signed, timestamp-checked and nonce-protected like other host controls. The host validates the exact adapter ID and uses fixed app arguments; it never invokes a shell or accepts an arbitrary executable or argument list.
 - The chosen path is included in the local metadata audit only as a SHA-256 digest, not in plaintext.
