@@ -62,6 +62,23 @@ A saved connector is a credential boundary, not merely a URL shortcut.
 - Authenticated connector credentials (including URL-path, bearer, API-key, query-param and Basic auth) are redacted from response bodies, extracted values, response-header values and transport errors. Common credential-bearing response headers are not exposed to the UI.
 
 
+## GitHub read-only shortcuts
+
+When a GitHub connector is selected in the API Console, Ritav offers fixed GET-only shortcuts:
+
+| Shortcut | Endpoint shape | Fine-grained token permission |
+|---|---|---|
+| My repositories | `GET /user/repos?sort=updated&per_page=30` | Metadata: read |
+| Repository details | `GET /repos/{owner}/{repo}` | Metadata: read |
+| Open issues | `GET /repos/{owner}/{repo}/issues?state=open&per_page=30` | Issues: read |
+| Open pull requests | `GET /repos/{owner}/{repo}/pulls?state=open&per_page=30` | Pull requests: read |
+| Recent commits | `GET /repos/{owner}/{repo}/commits?per_page=20` | Contents: read |
+
+The shortcut builder accepts only an `owner/repository` identifier made from validated path characters. It rejects extra path segments, URL encodings, query strings and fragments. Applying a shortcut locks the request to GET and its generated endpoint; the user must explicitly switch to the Advanced Console to compose a custom request. The shortcuts do not create, edit, close, merge or delete anything.
+
+GitHub's fine-grained token permission table maps repository metadata, issues, pull requests and commit-list endpoints to the read permissions shown above. Public repositories can be readable without a token; private repository access remains constrained by token repository selection and the listed permission. A read-only shortcut does not guarantee that a token has only read permissions—the owner must configure the credential with least privilege.
+
+Official permission reference: https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens
 ## Built-in API presets
 
 The following presets configure official HTTPS API endpoints. The owner must supply a credential they created or obtained from the provider; Ritav stores it in Android Keystore and never embeds it in a graph label or exported workspace.

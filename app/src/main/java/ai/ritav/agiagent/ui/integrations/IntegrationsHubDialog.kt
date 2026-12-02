@@ -64,6 +64,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import ai.ritav.agiagent.data.GitHubReadOnlyAction
+import ai.ritav.agiagent.data.GitHubReadOnlyActions
 import ai.ritav.agiagent.data.IntegrationConnectorEngine
 import ai.ritav.agiagent.data.OpenApiEndpointAction
 import ai.ritav.agiagent.data.ParsedOpenApiSpec
@@ -145,6 +147,10 @@ fun IntegrationsHubDialog(
     var consoleJsonPath by remember { mutableStateOf("") }
     var consoleRunning by remember { mutableStateOf(false) }
     var consoleResponse by remember { mutableStateOf<UniversalApiResponse?>(null) }
+    var selectedGitHubAction by remember { mutableStateOf(GitHubReadOnlyAction.MY_REPOSITORIES) }
+    var githubRepositoryInput by remember { mutableStateOf("") }
+    var githubActionError by remember { mutableStateOf<String?>(null) }
+    var githubActionApplied by remember { mutableStateOf(false) }
 
     // --- Tab 3: OpenAPI 3.x / Swagger 2.0 Importer State ---
     var openApiUrl by remember { mutableStateOf("") }
@@ -512,24 +518,129 @@ fun IntegrationsHubDialog(
                     }
 
                     1 -> {
+                        val selectedGitHubConnector = savedIntegrations.firstOrNull {
+                            it.id == consoleConnectorId &&
+                                it.preset == BuiltInConnectorPreset.GITHUB &&
+                                GitHubReadOnlyActions.isOfficialApiBaseUrl(it.baseUrl)
+                        }
+                        val githubActionLocked = githubActionApplied && selectedGitHubConnector != null
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                listOf("GET", "POST", "PUT", "PATCH", "DELETE", "GRAPHQL").forEach { m ->
-                                    FilterChip(
-                                        selected = consoleMethod == m,
-                                        onClick = { consoleMethod = m },
-                                        label = { Text(m, style = MaterialTheme.typography.labelSmall) }
-                                    )
+                            if (selectedGitHubConnector != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = ElectricCyan.copy(alpha = 0.08f),
+                                    border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.35f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(7.dp)
+                                    ) {
+                                        Text("GitHub read-only shortcuts", style = MaterialTheme.typography.labelLarge, color = ElectricCyan, fontWeight = FontWeight.Bold)
+                                        Text(
+                                            "These shortcuts issue GET requests only. They do not create, edit, close or delete repository content.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            GitHubReadOnlyAction.entries.forEach { action ->
+                                                FilterChip(
+                                                    selected = selectedGitHubAction == action,
+                                                    onClick = {
+                                                        selectedGitHubAction = action
+                                                        githubActionApplied = false
+                                                        githubActionError = null
+                                                    },
+                                                    enabled = !githubActionApplied,
+                                                    label = { Text(action.label, style = MaterialTheme.typography.labelSmall) }
+                                                )
+                                            }
+                                        }
+                                        if (selectedGitHubAction.requiresRepository) {
+                                            OutlinedTextField(
+                                                value = githubRepositoryInput,
+                                                onValueChange = {
+                                                    githubRepositoryInput = it
+                                                    githubActionError = null
+                                                    githubActionApplied = false
+                                                },
+                                                label = { Text("Repository (owner/name)") },
+                                                placeholder = { Text("octocat/Hello-World") },
+                                                singleLine = true,
+                                                enabled = !githubActionApplied,
+                                                modifier = Modifier.fillMaxWidth().testTag("github_readonly_repository_input")
+                                            )
+                                        }
+                                        Text(
+                                            "Fine-grained token permission: ${selectedGitHubAction.permissionHint}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        if (githubActionApplied) {
+                                            Text(
+                                                "Applied as a locked GET request. Switch to Advanced Console only when you intentionally need a custom API call.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = VerifiedMint
+                                            )
+                                            OutlinedButton(
+                                                onClick = { githubActionApplied = false },
+                                                modifier = Modifier.testTag("github_advanced_console_btn")
+                                            ) {
+                                                Text("Switch to Advanced Console", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        } else {
+                                            Button(
+                                                onClick = {
+                                                    GitHubReadOnlyActions.buildPath(selectedGitHubAction, githubRepositoryInput)
+                                                        .onSuccess { path ->
+                                                            consoleMethod = "GET"
+                                                            consoleUrl = path
+                                                            consoleQuery = ""
+                                                            consoleBody = ""
+                                                            consoleGqlVars = ""
+                                                            consoleJsonPath = ""
+                                                            githubActionError = null
+                                                            githubActionApplied = true
+                                                        }
+                                                        .onFailure { error ->
+                                                            githubActionError = error.message ?: "Invalid repository."
+                                                        }
+                                                },
+                                                enabled = !selectedGitHubAction.requiresRepository || githubRepositoryInput.isNotBlank(),
+                                                colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = Color.Black),
+                                                modifier = Modifier.testTag("apply_github_readonly_action_btn")
+                                            ) {
+                                                Text("Apply Read-only Action", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                        githubActionError?.let { message ->
+                                            Text(message, style = MaterialTheme.typography.labelSmall, color = BiolumCoral)
+                                        }
+                                    }
+                                }
+                            }
+                            if (githubActionLocked) {
+                                Text("GET • Read-only action locked", style = MaterialTheme.typography.labelSmall, color = VerifiedMint, fontWeight = FontWeight.Bold)
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf("GET", "POST", "PUT", "PATCH", "DELETE", "GRAPHQL").forEach { m ->
+                                        FilterChip(
+                                            selected = consoleMethod == m,
+                                            onClick = { consoleMethod = m },
+                                            label = { Text(m, style = MaterialTheme.typography.labelSmall) }
+                                        )
+                                    }
                                 }
                             }
                             if (savedIntegrations.isNotEmpty()) {
@@ -541,7 +652,11 @@ fun IntegrationsHubDialog(
                                 ) {
                                     FilterChip(
                                         selected = consoleConnectorId.isBlank(),
-                                        onClick = { consoleConnectorId = "" },
+                                        onClick = {
+                                            consoleConnectorId = ""
+                                            githubActionApplied = false
+                                            githubActionError = null
+                                        },
                                         label = { Text("Direct URL", style = MaterialTheme.typography.labelSmall) }
                                     )
                                     savedIntegrations.forEach { conn ->
@@ -552,6 +667,8 @@ fun IntegrationsHubDialog(
                                                 consoleUrl = conn.preset.testPath
                                                 consoleMethod = conn.preset.defaultMethod
                                                 if (conn.preset.sampleBody.isNotBlank()) consoleBody = conn.preset.sampleBody
+                                                githubActionApplied = false
+                                                githubActionError = null
                                             },
                                             label = { Text(conn.name, style = MaterialTheme.typography.labelSmall) }
                                         )
@@ -561,6 +678,7 @@ fun IntegrationsHubDialog(
                             OutlinedTextField(
                                 value = consoleUrl,
                                 onValueChange = { consoleUrl = it },
+                                readOnly = githubActionLocked,
                                 label = { Text(if (consoleConnectorId.isNotBlank()) "Relative Path or Full URL" else "HTTPS Endpoint URL *") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth().testTag("api_console_url_input")

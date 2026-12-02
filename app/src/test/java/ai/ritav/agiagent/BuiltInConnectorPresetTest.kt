@@ -1,8 +1,11 @@
 package ai.ritav.agiagent
 
+import ai.ritav.agiagent.data.GitHubReadOnlyAction
+import ai.ritav.agiagent.data.GitHubReadOnlyActions
 import ai.ritav.agiagent.domain.BuiltInConnectorPreset
 import ai.ritav.agiagent.domain.ConnectorAuthType
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -18,6 +21,44 @@ class BuiltInConnectorPresetTest {
         assertEquals("2026-03-10", github.defaultHeaders["X-GitHub-Api-Version"])
         assertEquals("/user", github.testPath)
         assertEquals("GET", github.defaultMethod)
+    }
+
+    @Test
+    fun githubShortcutsOnlyEnableForTheOfficialApiOrigin() {
+        assertTrue(GitHubReadOnlyActions.isOfficialApiBaseUrl("https://api.github.com"))
+        assertTrue(GitHubReadOnlyActions.isOfficialApiBaseUrl("HTTPS://API.GITHUB.COM/"))
+        assertFalse(GitHubReadOnlyActions.isOfficialApiBaseUrl("http://api.github.com"))
+        assertFalse(GitHubReadOnlyActions.isOfficialApiBaseUrl("https://api.github.com.attacker.example"))
+        assertFalse(GitHubReadOnlyActions.isOfficialApiBaseUrl("https://api.github.com/v1"))
+    }
+
+    @Test
+    fun githubReadOnlyShortcutsBuildOnlyBoundedGetPaths() {
+        assertEquals("/user/repos?sort=updated&per_page=30", GitHubReadOnlyActions.buildPath(GitHubReadOnlyAction.MY_REPOSITORIES).getOrThrow())
+        assertEquals("/repos/darshandpatel63-prog/Ritav.agi.agent", GitHubReadOnlyActions.buildPath(GitHubReadOnlyAction.REPOSITORY_DETAILS, "darshandpatel63-prog/Ritav.agi.agent").getOrThrow())
+        assertEquals("/repos/octocat/Hello-World/issues?state=open&per_page=30", GitHubReadOnlyActions.buildPath(GitHubReadOnlyAction.OPEN_ISSUES, "octocat/Hello-World").getOrThrow())
+        assertEquals("/repos/octocat/Hello-World/pulls?state=open&per_page=30", GitHubReadOnlyActions.buildPath(GitHubReadOnlyAction.OPEN_PULL_REQUESTS, "octocat/Hello-World").getOrThrow())
+        assertEquals("/repos/octocat/Hello-World/commits?per_page=20", GitHubReadOnlyActions.buildPath(GitHubReadOnlyAction.RECENT_COMMITS, "octocat/Hello-World").getOrThrow())
+    }
+
+    @Test
+    fun githubReadOnlyShortcutsRejectUntrustedRepositoryPathSegments() {
+        listOf(
+            "",
+            "octocat",
+            "octocat/Hello-World/extra",
+            "../repo",
+            "owner/../admin",
+            "owner/repo?per_page=500",
+            "owner/repo#fragment",
+            "owner/%2Fadmin",
+            "owner\\repo",
+            "owner name/repo",
+            "-owner/repo",
+            "owner/-repo"
+        ).forEach { invalid ->
+            assertTrue("Expected repository path to be rejected: $invalid", GitHubReadOnlyActions.buildPath(GitHubReadOnlyAction.REPOSITORY_DETAILS, invalid).isFailure)
+        }
     }
 
     @Test
