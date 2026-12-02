@@ -44,7 +44,7 @@ data class OAuthTokenMetadata(
 /**
  * Public-client OAuth token transport for Authorization Code + PKCE.
  *
- * This client never accepts or sends a client_secret. Native Android apps are
+ * This client never accepts or sends confidential client credentials. Native Android apps are
  * public clients and cannot keep an embedded client secret confidential.
  * Provider endpoints must come from reviewed, provider-specific configuration,
  * not model-generated URLs or agent-controlled input.
