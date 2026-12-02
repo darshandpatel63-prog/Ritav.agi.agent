@@ -115,12 +115,12 @@ An API preset does not automate a provider's native mobile app or desktop editor
 
 ## Desktop software quick-launch catalog
 
-The remote-host panel offers curated launch hints for common IDEs (VS Code, Android Studio, IntelliJ IDEA), creative applications (Blender, Krita, GIMP), game engines (Unity Hub, Unreal Editor, Godot) and the Steam launcher.
+The remote-host panel offers curated launch hints for common IDEs (VS Code, Android Studio, IntelliJ IDEA, PyCharm, WebStorm and Rider), creative applications (Blender, Krita, GIMP, Inkscape, Audacity and OBS Studio), game engines (Unity Hub, Unreal Editor, Godot) and the Steam launcher.
 
 - These are app/process identifiers, not shell commands or remote code-execution requests.
 - A preset only fills the target field. The user still presses Open App.
 - The controller checks revocation and its OPEN_APP grant; the paired host must separately advertise and grant open-app.
-- The paired Rust host accepts only the ten curated catalog targets; arbitrary executable names, paths, arguments and shell payloads are rejected.
+- The paired Rust host accepts only the sixteen curated catalog targets; arbitrary executable names, paths, arguments and shell payloads are rejected.
 - Installation detection is conservative: Windows/Linux check exact executable names on PATH; macOS checks /Applications and ~/Applications app bundles. Undetected apps are not shown as installed even if they may exist elsewhere.
 - iOS does not receive desktop-only presets.
 - The current bridge exposes generic app launch, not application-specific project editing or scene automation. Dedicated VS Code, Blender, Unity, Unreal, Godot and game adapters still require separately versioned host-side adapters with explicit file/project scopes and verification. A quick-launch hint is not an editor/game-engine plugin.
@@ -153,11 +153,11 @@ The host-side launcher allowlist is implemented in `rust-core/src/desktop_adapte
 
 ## Approved desktop project opening
 
-The paired desktop host supports the `open-project` action for VS Code, Android Studio, IntelliJ IDEA, Blender, Krita, GIMP, Unreal Editor and Godot. Unity Hub and Steam remain quick-launch-only. This is a project-open action, not a full editor plugin or autonomous project-editing API.
+The paired desktop host supports the `open-project` action for VS Code, Android Studio, IntelliJ IDEA, PyCharm, WebStorm, Rider, Blender, Krita, GIMP, Inkscape, Audacity, Unreal Editor and Godot. Unity Hub and Steam remain quick-launch-only. This is a project-open action, not a full editor plugin or autonomous project-editing API.
 
 - The Android controller must grant `Workspace Files`; the desktop owner must separately set `file-workspace` in `RITAV_ALLOWED_CAPABILITIES`.
 - The desktop owner must set `RITAV_ALLOWED_PROJECT_ROOTS` to existing trusted directories, separated by the platform's native path-list separator (Windows `;`, macOS/Linux `:`). The host canonicalizes both roots and the selected project path, then rejects paths outside every approved root. Symlink escapes are rejected after canonicalization.
-- Paths must be absolute and already exist. VS Code/Android Studio/IntelliJ accept directories; Blender accepts `.blend`; Krita accepts `.kra` or `.ora`; GIMP accepts `.xcf`; Unreal accepts `.uproject`; Godot requires a directory containing `project.godot`. VS Code opens the selected folder in a new window; Godot is launched with `--editor --path` so it opens the editor rather than running the game.
+- Paths must be absolute and already exist. VS Code/Android Studio/IntelliJ/PyCharm/WebStorm/Rider accept directories; Blender accepts `.blend`; Krita accepts `.kra` or `.ora`; GIMP accepts `.xcf`; Inkscape accepts `.svg` or `.svgz`; Audacity accepts `.aup3` or `.aup`; Unreal accepts `.uproject`; Godot requires a directory containing `project.godot`. VS Code opens the selected folder in a new window; Godot is launched with `--editor --path` so it opens the editor rather than running the game.
 - The request is HMAC-signed, timestamp-checked and nonce-protected like other host controls. The host validates the exact adapter ID and uses fixed app arguments; it never invokes a shell or accepts an arbitrary executable or argument list.
 - The chosen path is included in the local metadata audit only as a SHA-256 digest, not in plaintext.
 - Important boundary: this gate decides which project path Ritav may open. Once started, the editor runs with the desktop account's ordinary OS permissions. It is not an OS sandbox and may access other files permitted to that account. Use a separate OS account/container/VM for stronger isolation.
