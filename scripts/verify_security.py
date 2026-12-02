@@ -119,6 +119,8 @@ def verify_personal_host_security() -> list[str]:
         "project opening canonicalizes paths before containment": "fs::canonicalize(requested)" in desktop_adapters and "canonical.starts_with(root)" in desktop_adapters,
         "project opening rejects unknown adapters and extra payload fields": "object.len() != 2" in desktop_adapters and "find_by_id(adapter_id)" in desktop_adapters,
         "project opening uses fixed app arguments and no shell": "launch_project_process" in desktop_adapters and 'Command::new("sh")' not in desktop_adapters and 'Command::new("powershell")' not in desktop_adapters,
+        "Godot project launch explicitly enters editor mode": '"--editor"' in desktop_adapters and 'args.push(OsString::from("--path"))' in desktop_adapters,
+        "VS Code opens projects in a fresh window": '"--new-window"' in desktop_adapters,
         "project opening enforces app-specific project formats": "ProjectKind::UnrealProject" in desktop_adapters and "ProjectKind::GodotProject" in desktop_adapters and "BLENDER_EXTENSIONS" in desktop_adapters,
         "auto failover excludes unshipped relay": bool(auto_block) and "ENCRYPTED_RELAY" not in auto_block,
         "PersonalHostEngine sends signed nonce requests": "POST|$endpointPath|$tsMs|$nonce|$payloadJson" in personal_client and '"X-Ritav-Nonce", nonce' in personal_client,

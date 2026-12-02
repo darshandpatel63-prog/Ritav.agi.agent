@@ -5,6 +5,7 @@
 //! The launched editor retains the desktop user's OS permissions (this is not a sandbox).
 
 use std::env;
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -200,31 +201,39 @@ pub fn validate_project_path(
     Ok(canonical)
 }
 
+/// Returns fixed arguments for each supported project adapter; caller input is only a validated path.
+fn project_launch_arguments(adapter_id: &str, project: &Path) -> Vec<OsString> {
+    let mut args = Vec::new();
+    match adapter_id {
+        // Isolate the requested workspace instead of reusing an unrelated editor window.
+        "vscode" => args.push(OsString::from("--new-window")),
+        // Godot's default command opens/runs a project; --editor explicitly opens its editor UI.
+        "godot" => {
+            args.push(OsString::from("--editor"));
+            args.push(OsString::from("--path"));
+        }
+        _ => {}
+    }
+    args.push(project.as_os_str().to_os_string());
+    args
+}
+
 fn launch_project_process(adapter: &DesktopAdapterDefinition, project: &Path) -> Result<Child, std::io::Error> {
+    let args = project_launch_arguments(adapter.id, project);
     #[cfg(target_os = "windows")]
     {
-        let mut command = Command::new(adapter.windows_target);
-        if adapter.id == "godot" {
-            command.arg("--path");
-        }
-        return command.arg(project.as_os_str()).spawn();
+        return Command::new(adapter.windows_target).args(args).spawn();
     }
     #[cfg(target_os = "macos")]
     {
-        let mut command = Command::new("open");
-        command.args(["-a", adapter.macos_bundle, "--args"]);
-        if adapter.id == "godot" {
-            command.arg("--path");
-        }
-        return command.arg(project.as_os_str()).spawn();
+        return Command::new("open")
+            .args(["-a", adapter.macos_bundle, "--args"])
+            .args(args)
+            .spawn();
     }
     #[cfg(target_os = "linux")]
     {
-        let mut command = Command::new(adapter.linux_target);
-        if adapter.id == "godot" {
-            command.arg("--path");
-        }
-        return command.arg(project.as_os_str()).spawn();
+        return Command::new(adapter.linux_target).args(args).spawn();
     }
     #[allow(unreachable_code)]
     Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "Unsupported desktop OS"))
@@ -321,6 +330,22 @@ mod tests {
         assert!(find_by_target(HostPlatform::Windows, "powershell.exe").is_none());
         assert!(find_by_target(HostPlatform::MacOs, "Terminal").is_none());
         assert!(find_by_target(HostPlatform::Linux, "bash").is_none());
+    }
+
+    #[test]
+    fn project_launch_arguments_use_editor_specific_safe_flags() {
+        let path = Path::new("/safe/projects/sample");
+        let vscode = project_launch_arguments("vscode", path);
+        assert_eq!(vscode[0], OsString::from("--new-window"));
+        assert_eq!(vscode[1].as_os_str(), path.as_os_str());
+
+        let godot = project_launch_arguments("godot", path);
+        assert_eq!(godot[0], OsString::from("--editor"));
+        assert_eq!(godot[1], OsString::from("--path"));
+        assert_eq!(godot[2].as_os_str(), path.as_os_str());
+
+        let unreal = project_launch_arguments("unreal", Path::new("/safe/projects/Game.uproject"));
+        assert_eq!(unreal, vec![OsString::from("/safe/projects/Game.uproject")]);
     }
 
     #[test]
