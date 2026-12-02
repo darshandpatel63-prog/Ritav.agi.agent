@@ -115,15 +115,20 @@ An API preset does not automate a provider's native mobile app or desktop editor
 
 ## Desktop software quick-launch catalog
 
-The remote-host panel offers curated launch hints for common IDEs (VS Code, Android Studio, IntelliJ IDEA, PyCharm, WebStorm and Rider), creative applications (Blender, Krita, GIMP, Inkscape, Audacity and OBS Studio), game engines (Unity Hub, Unreal Editor, Godot) and the Steam launcher.
+The remote-host panel offers curated launch hints for common IDEs (VS Code, Android Studio, IntelliJ IDEA, PyCharm, WebStorm and Rider), creative applications (Blender, Krita, GIMP, Inkscape, Audacity and OBS Studio), API tools (Postman and Insomnia), game engines (Unity Hub, Unreal Editor, Godot) and the Steam launcher.
 
 - These are app/process identifiers, not shell commands or remote code-execution requests.
 - A preset only fills the target field. The user still presses Open App.
 - The controller checks revocation and its OPEN_APP grant; the paired host must separately advertise and grant open-app.
-- The paired Rust host accepts only the sixteen curated catalog targets; arbitrary executable names, paths, arguments and shell payloads are rejected.
+- The paired Rust host accepts only the eighteen curated catalog targets; arbitrary executable names, paths, arguments and shell payloads are rejected.
 - Installation detection is conservative: Windows/Linux check exact executable names on PATH; macOS checks /Applications and ~/Applications app bundles. Undetected apps are not shown as installed even if they may exist elsewhere.
 - iOS does not receive desktop-only presets.
 - The current bridge exposes generic app launch, not application-specific project editing or scene automation. Dedicated VS Code, Blender, Unity, Unreal, Godot and game adapters still require separately versioned host-side adapters with explicit file/project scopes and verification. A quick-launch hint is not an editor/game-engine plugin.
+
+Postman and Insomnia are API-client desktop launch targets only. Ritav does not read their local collections, environment variables, cookies or credentials, and they are not eligible for `open-project` through this catalog.
+
+- Postman desktop app platform support: https://learning.postman.com/docs/getting-started/installation/install-app/
+- Insomnia desktop app platform support: https://developer.konghq.com/insomnia/
 
 ## Optional desktop adapter discovery
 
@@ -135,14 +140,14 @@ A paired host may include an optional `adapters` array in its authenticated `/ap
   "hostname": "Design workstation",
   "capabilities": ["system-info", "open-app"],
   "adapters": [
-    {"id": "blender", "displayName": "Blender", "version": "1.1.0"},
+    {"id": "blender", "displayName": "Blender", "version": "1.2.0"},
     {"id": "vscode", "displayName": "Visual Studio Code", "version": "1.0.0"}
   ]
 }
 ```
 
-- The Rust host reports only applications found by its conservative OS-specific detection; the current catalog has at most 16 entries.
-- `version` identifies Ritav's launcher adapter implementation (currently `1.1.0`), not the installed third-party application's own version.
+- The Rust host reports only applications found by its conservative OS-specific detection; the current catalog has at most 18 entries.
+- `version` identifies Ritav's launcher adapter implementation (currently `1.2.0`), not the installed third-party application's own version.
 - Adapter IDs are allowlisted, duplicates are removed, and the Android client list is bounded to 20 entries.
 - Each entry requires a bounded display name and version; malformed or unknown IDs are ignored.
 - Missing `adapters` remains distinct from an explicit empty array so older companion hosts remain compatible.

@@ -6,7 +6,8 @@ enum class DesktopIntegrationCategory(val label: String) {
     IDE("IDEs"),
     CREATIVE("Creative apps"),
     GAME_ENGINE("Game engines"),
-    GAME_LAUNCHER("Game launchers")
+    GAME_LAUNCHER("Game launchers"),
+    API_TOOL("API tools")
 }
 
 data class DesktopIntegrationPreset(
@@ -44,6 +45,8 @@ object DesktopIntegrationCatalog {
         DesktopIntegrationPreset("inkscape", "Inkscape", DesktopIntegrationCategory.CREATIVE, "inkscape.exe", "Inkscape", "inkscape"),
         DesktopIntegrationPreset("audacity", "Audacity", DesktopIntegrationCategory.CREATIVE, "audacity.exe", "Audacity", "audacity"),
         DesktopIntegrationPreset("obs-studio", "OBS Studio", DesktopIntegrationCategory.CREATIVE, "obs64.exe", "OBS", "obs"),
+        DesktopIntegrationPreset("postman", "Postman", DesktopIntegrationCategory.API_TOOL, "Postman.exe", "Postman", "postman"),
+        DesktopIntegrationPreset("insomnia", "Insomnia", DesktopIntegrationCategory.API_TOOL, "Insomnia.exe", "Insomnia", "insomnia"),
         DesktopIntegrationPreset("unity", "Unity Hub", DesktopIntegrationCategory.GAME_ENGINE, "Unity Hub.exe", "Unity Hub", "unityhub"),
         DesktopIntegrationPreset("unreal", "Unreal Editor", DesktopIntegrationCategory.GAME_ENGINE, "UnrealEditor.exe", "Unreal Editor", "UnrealEditor"),
         DesktopIntegrationPreset("godot", "Godot", DesktopIntegrationCategory.GAME_ENGINE, "Godot.exe", "Godot", "godot"),

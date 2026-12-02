@@ -50,7 +50,7 @@ const GIMP_EXTENSIONS: &[&str] = &["xcf"];
 const INKSCAPE_EXTENSIONS: &[&str] = &["svg", "svgz"];
 const AUDACITY_EXTENSIONS: &[&str] = &["aup3", "aup"];
 
-const CATALOG: [DesktopAdapterDefinition; 16] = [
+const CATALOG: [DesktopAdapterDefinition; 18] = [
     DesktopAdapterDefinition { id: "vscode", display_name: "Visual Studio Code", windows_target: "Code.exe", macos_bundle: "Visual Studio Code", linux_target: "code", project_kind: ProjectKind::Directory },
     DesktopAdapterDefinition { id: "android-studio", display_name: "Android Studio", windows_target: "studio64.exe", macos_bundle: "Android Studio", linux_target: "android-studio", project_kind: ProjectKind::Directory },
     DesktopAdapterDefinition { id: "intellij-idea", display_name: "IntelliJ IDEA", windows_target: "idea64.exe", macos_bundle: "IntelliJ IDEA", linux_target: "idea", project_kind: ProjectKind::Directory },
@@ -63,6 +63,8 @@ const CATALOG: [DesktopAdapterDefinition; 16] = [
     DesktopAdapterDefinition { id: "inkscape", display_name: "Inkscape", windows_target: "inkscape.exe", macos_bundle: "Inkscape", linux_target: "inkscape", project_kind: ProjectKind::File(INKSCAPE_EXTENSIONS) },
     DesktopAdapterDefinition { id: "audacity", display_name: "Audacity", windows_target: "audacity.exe", macos_bundle: "Audacity", linux_target: "audacity", project_kind: ProjectKind::File(AUDACITY_EXTENSIONS) },
     DesktopAdapterDefinition { id: "obs-studio", display_name: "OBS Studio", windows_target: "obs64.exe", macos_bundle: "OBS", linux_target: "obs", project_kind: ProjectKind::Unsupported },
+    DesktopAdapterDefinition { id: "postman", display_name: "Postman", windows_target: "Postman.exe", macos_bundle: "Postman", linux_target: "postman", project_kind: ProjectKind::Unsupported },
+    DesktopAdapterDefinition { id: "insomnia", display_name: "Insomnia", windows_target: "Insomnia.exe", macos_bundle: "Insomnia", linux_target: "insomnia", project_kind: ProjectKind::Unsupported },
     DesktopAdapterDefinition { id: "unity", display_name: "Unity Hub", windows_target: "Unity Hub.exe", macos_bundle: "Unity Hub", linux_target: "unityhub", project_kind: ProjectKind::Unsupported },
     DesktopAdapterDefinition { id: "unreal", display_name: "Unreal Editor", windows_target: "UnrealEditor.exe", macos_bundle: "Unreal Editor", linux_target: "UnrealEditor", project_kind: ProjectKind::UnrealProject },
     DesktopAdapterDefinition { id: "godot", display_name: "Godot", windows_target: "Godot.exe", macos_bundle: "Godot", linux_target: "godot", project_kind: ProjectKind::GodotProject },
@@ -329,6 +331,8 @@ mod tests {
         assert_eq!(find_by_target(HostPlatform::Windows, "inkscape.exe").unwrap().id, "inkscape");
         assert_eq!(find_by_target(HostPlatform::MacOs, "Audacity").unwrap().id, "audacity");
         assert_eq!(find_by_target(HostPlatform::Linux, "obs").unwrap().id, "obs-studio");
+        assert_eq!(find_by_target(HostPlatform::Windows, "Postman.exe").unwrap().id, "postman");
+        assert_eq!(find_by_target(HostPlatform::MacOs, "Insomnia").unwrap().id, "insomnia");
     }
 
     #[test]
