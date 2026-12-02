@@ -47,14 +47,22 @@ const ADAPTER_VERSION: &str = "1.0.0";
 const BLENDER_EXTENSIONS: &[&str] = &["blend"];
 const KRITA_EXTENSIONS: &[&str] = &["kra", "ora"];
 const GIMP_EXTENSIONS: &[&str] = &["xcf"];
+const INKSCAPE_EXTENSIONS: &[&str] = &["svg", "svgz"];
+const AUDACITY_EXTENSIONS: &[&str] = &["aup3", "aup"];
 
-const CATALOG: [DesktopAdapterDefinition; 10] = [
+const CATALOG: [DesktopAdapterDefinition; 16] = [
     DesktopAdapterDefinition { id: "vscode", display_name: "Visual Studio Code", windows_target: "Code.exe", macos_bundle: "Visual Studio Code", linux_target: "code", project_kind: ProjectKind::Directory },
     DesktopAdapterDefinition { id: "android-studio", display_name: "Android Studio", windows_target: "studio64.exe", macos_bundle: "Android Studio", linux_target: "android-studio", project_kind: ProjectKind::Directory },
     DesktopAdapterDefinition { id: "intellij-idea", display_name: "IntelliJ IDEA", windows_target: "idea64.exe", macos_bundle: "IntelliJ IDEA", linux_target: "idea", project_kind: ProjectKind::Directory },
+    DesktopAdapterDefinition { id: "pycharm", display_name: "PyCharm", windows_target: "pycharm64.exe", macos_bundle: "PyCharm", linux_target: "pycharm", project_kind: ProjectKind::Directory },
+    DesktopAdapterDefinition { id: "webstorm", display_name: "WebStorm", windows_target: "webstorm64.exe", macos_bundle: "WebStorm", linux_target: "webstorm", project_kind: ProjectKind::Directory },
+    DesktopAdapterDefinition { id: "rider", display_name: "Rider", windows_target: "rider64.exe", macos_bundle: "Rider", linux_target: "rider", project_kind: ProjectKind::Directory },
     DesktopAdapterDefinition { id: "blender", display_name: "Blender", windows_target: "blender.exe", macos_bundle: "Blender", linux_target: "blender", project_kind: ProjectKind::File(BLENDER_EXTENSIONS) },
     DesktopAdapterDefinition { id: "krita", display_name: "Krita", windows_target: "krita.exe", macos_bundle: "Krita", linux_target: "krita", project_kind: ProjectKind::File(KRITA_EXTENSIONS) },
     DesktopAdapterDefinition { id: "gimp", display_name: "GIMP", windows_target: "gimp.exe", macos_bundle: "GIMP", linux_target: "gimp", project_kind: ProjectKind::File(GIMP_EXTENSIONS) },
+    DesktopAdapterDefinition { id: "inkscape", display_name: "Inkscape", windows_target: "inkscape.exe", macos_bundle: "Inkscape", linux_target: "inkscape", project_kind: ProjectKind::File(INKSCAPE_EXTENSIONS) },
+    DesktopAdapterDefinition { id: "audacity", display_name: "Audacity", windows_target: "audacity.exe", macos_bundle: "Audacity", linux_target: "audacity", project_kind: ProjectKind::File(AUDACITY_EXTENSIONS) },
+    DesktopAdapterDefinition { id: "obs-studio", display_name: "OBS Studio", windows_target: "obs64.exe", macos_bundle: "OBS", linux_target: "obs", project_kind: ProjectKind::Unsupported },
     DesktopAdapterDefinition { id: "unity", display_name: "Unity Hub", windows_target: "Unity Hub.exe", macos_bundle: "Unity Hub", linux_target: "unityhub", project_kind: ProjectKind::Unsupported },
     DesktopAdapterDefinition { id: "unreal", display_name: "Unreal Editor", windows_target: "UnrealEditor.exe", macos_bundle: "Unreal Editor", linux_target: "UnrealEditor", project_kind: ProjectKind::UnrealProject },
     DesktopAdapterDefinition { id: "godot", display_name: "Godot", windows_target: "Godot.exe", macos_bundle: "Godot", linux_target: "godot", project_kind: ProjectKind::GodotProject },
@@ -315,6 +323,12 @@ mod tests {
         assert_eq!(find_by_target(HostPlatform::Linux, "code").unwrap().id, "vscode");
         assert_eq!(find_by_target(HostPlatform::Windows, "Unity Hub.exe").unwrap().id, "unity");
         assert_eq!(find_by_target(HostPlatform::Linux, "godot").unwrap().id, "godot");
+        assert_eq!(find_by_target(HostPlatform::Windows, "pycharm64.exe").unwrap().id, "pycharm");
+        assert_eq!(find_by_target(HostPlatform::MacOs, "WebStorm").unwrap().id, "webstorm");
+        assert_eq!(find_by_target(HostPlatform::Linux, "rider").unwrap().id, "rider");
+        assert_eq!(find_by_target(HostPlatform::Windows, "inkscape.exe").unwrap().id, "inkscape");
+        assert_eq!(find_by_target(HostPlatform::MacOs, "Audacity").unwrap().id, "audacity");
+        assert_eq!(find_by_target(HostPlatform::Linux, "obs").unwrap().id, "obs-studio");
     }
 
     #[test]
@@ -372,11 +386,19 @@ mod tests {
         let root = temp_root("types");
         let valid = root.join("design.blend");
         let invalid = root.join("design.txt");
+        let svg = root.join("vector.svg");
+        let audio = root.join("session.aup3");
         fs::write(&valid, b"blend").unwrap();
         fs::write(&invalid, b"text").unwrap();
+        fs::write(&svg, b"<svg></svg>").unwrap();
+        fs::write(&audio, b"audacity").unwrap();
 
         assert!(validate_project_path("blender", valid.to_str().unwrap(), &[root.clone()]).is_ok());
         assert!(validate_project_path("blender", invalid.to_str().unwrap(), &[root.clone()]).is_err());
+        assert!(validate_project_path("inkscape", svg.to_str().unwrap(), &[root.clone()]).is_ok());
+        assert!(validate_project_path("audacity", audio.to_str().unwrap(), &[root.clone()]).is_ok());
+        assert!(validate_project_path("inkscape", invalid.to_str().unwrap(), &[root.clone()]).is_err());
+        assert!(validate_project_path("obs-studio", valid.to_str().unwrap(), &[root.clone()]).is_err());
         assert!(validate_project_path("steam", valid.to_str().unwrap(), &[root.clone()]).is_err());
         assert!(validate_project_path("missing", valid.to_str().unwrap(), &[root.clone()]).is_err());
         let _ = fs::remove_dir_all(root);
