@@ -83,6 +83,7 @@ def verify_personal_host_security() -> list[str]:
     marketplace_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/EcosystemMarketplaceEngine.kt"
     bounded_reader_path = ROOT / "app/src/main/java/ai/ritav/agiagent/security/BoundedHttpResponseReader.kt"
     viewmodel_path = ROOT / "app/src/main/java/ai/ritav/agiagent/viewmodel/RitavViewModel.kt"
+    remote_control_ui_path = ROOT / "app/src/main/java/ai/ritav/agiagent/ui/governance/MultiOsRemoteControlSection.kt"
     personal_client = personal_client_path.read_text(encoding="utf-8", errors="ignore") if personal_client_path.exists() else ""
     device_bridge = device_bridge_path.read_text(encoding="utf-8", errors="ignore") if device_bridge_path.exists() else ""
     browser_control = browser_control_path.read_text(encoding="utf-8", errors="ignore") if browser_control_path.exists() else ""
@@ -93,6 +94,7 @@ def verify_personal_host_security() -> list[str]:
     marketplace = marketplace_path.read_text(encoding="utf-8", errors="ignore") if marketplace_path.exists() else ""
     bounded_reader = bounded_reader_path.read_text(encoding="utf-8", errors="ignore") if bounded_reader_path.exists() else ""
     viewmodel = viewmodel_path.read_text(encoding="utf-8", errors="ignore") if viewmodel_path.exists() else ""
+    remote_control_ui = remote_control_ui_path.read_text(encoding="utf-8", errors="ignore") if remote_control_ui_path.exists() else ""
     auto_block = personal_client.partition("RemoteTransportMode.AUTO_FAILOVER -> {")[2].partition("            }\n        }\n        return list")[0]
     checks = {
         "loopback-only default": 'unwrap_or_else(|_| "127.0.0.1".to_string())' in source,
@@ -119,6 +121,7 @@ def verify_personal_host_security() -> list[str]:
         "project opening canonicalizes paths before containment": "fs::canonicalize(requested)" in desktop_adapters and "canonical.starts_with(root)" in desktop_adapters,
         "project opening rejects unknown adapters and extra payload fields": "object.len() != 2" in desktop_adapters and "find_by_id(adapter_id)" in desktop_adapters,
         "project opening uses fixed app arguments and no shell": "launch_project_process" in desktop_adapters and 'Command::new("sh")' not in desktop_adapters and 'Command::new("powershell")' not in desktop_adapters,
+        "project launch requires explicit trust confirmation": "showProjectTrustDialog" in remote_control_ui and "confirm_trusted_project_open" in remote_control_ui and "Continue only when you trust this project" in remote_control_ui,
         "Godot project launch explicitly enters editor mode": '"--editor"' in desktop_adapters and 'args.push(OsString::from("--path"))' in desktop_adapters,
         "VS Code opens projects in a fresh window": '"--new-window"' in desktop_adapters,
         "project opening enforces app-specific project formats": "ProjectKind::UnrealProject" in desktop_adapters and "ProjectKind::GodotProject" in desktop_adapters and "BLENDER_EXTENSIONS" in desktop_adapters,

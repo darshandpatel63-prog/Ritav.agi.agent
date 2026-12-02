@@ -160,6 +160,7 @@ private fun RemoteOsDeviceCard(
     var commandInput by remember(device.id) { mutableStateOf("") }
     var projectPathInput by remember(device.id) { mutableStateOf("") }
     var projectAdapterId by remember(device.id) { mutableStateOf("") }
+    var showProjectTrustDialog by remember(device.id) { mutableStateOf(false) }
     val detectedAdapterIds = device.hostAdapters?.map { it.id }?.toSet()
     val desktopPresets = remember(device.platform, detectedAdapterIds) {
         val catalog = DesktopIntegrationCatalog.forPlatform(device.platform)
@@ -340,17 +341,42 @@ private fun RemoteOsDeviceCard(
                         modifier = Modifier.fillMaxWidth()
                     )
                     Button(
-                        onClick = {
-                            val payload = JSONObject()
-                                .put("adapterId", projectAdapterId)
-                                .put("path", projectPathInput.trim())
-                                .toString()
-                            onExecute("open-project", payload)
-                        },
+                        onClick = { showProjectTrustDialog = true },
                         enabled = projectAdapterId.isNotBlank() && projectPathInput.isNotBlank() && canUse(HostCapabilityScope.FILE_WORKSPACE),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                     ) {
                         Text("Open Approved Project", style = MaterialTheme.typography.labelSmall)
+                    }
+                    if (showProjectTrustDialog) {
+                        AlertDialog(
+                            onDismissRequest = { showProjectTrustDialog = false },
+                            title = { Text("Open a trusted project?") },
+                            text = {
+                                Text(
+                                    "Ritav will launch the selected editor with this project. Project files may contain scripts, plugins or tasks that can execute code or access files using the desktop account's normal permissions. Continue only when you trust this project and its source. The approved-folder check is not a sandbox."
+                                )
+                            },
+                            confirmButton = {
+                                Button(
+                                    onClick = {
+                                        val payload = JSONObject()
+                                            .put("adapterId", projectAdapterId)
+                                            .put("path", projectPathInput.trim())
+                                            .toString()
+                                        showProjectTrustDialog = false
+                                        onExecute("open-project", payload)
+                                    },
+                                    modifier = Modifier.testTag("confirm_trusted_project_open")
+                                ) {
+                                    Text("I Trust This Project — Open")
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { showProjectTrustDialog = false }) {
+                                    Text("Cancel")
+                                }
+                            }
+                        )
                     }
                     Text(
                         "The paired host must set RITAV_ALLOWED_PROJECT_ROOTS. Opening an editor does not sandbox its later file access.",
