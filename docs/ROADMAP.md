@@ -71,6 +71,25 @@
 - games;
 - additional connectors.
 
+### Phase 8 — delivered scope and remaining work
+
+Phase 8 is **in progress**, not complete.
+
+Delivered increments:
+- Owner-configured API presets for GitHub, GitLab, Figma, Slack, Microsoft Graph, Linear, Notion, Telegram and Discord, with credentials held in Android Keystore.
+- GitHub fixed GET-only shortcuts for repositories, repository details, issues, pull requests, commits, workflow runs, individual run details, jobs and artifact metadata.
+- An 18-target desktop launch catalog spanning IDEs, creative software, API clients, game engines and Steam, with controller and host-side capability checks.
+- Approved desktop project opening for supported IDEs and selected creative/game-engine project formats, constrained by owner-configured project roots.
+
+Still required before Phase 8 can close:
+- Provider-native OAuth consent, token refresh and revocation flows where supported; current API presets are BYOK and are not complete OAuth integrations.
+- Versioned, app-specific adapters for editing and verifying VS Code/JetBrains projects, creative documents, engine scenes and game projects; current generic project opening is not an editor plugin.
+- Explicitly scoped, user-approved write operations and rollback/audit handling for each adapter.
+- Deeper communication-app and game integrations beyond API/webhook connectors and curated app launch.
+- End-to-end integration tests for each supported provider, desktop host OS and adapter version.
+
+Security boundary: desktop quick-launch and approved project opening do not sandbox a launched application. The application retains the desktop user's normal OS permissions. See `docs/CONNECTOR_PROTOCOL.md` for the connector and host boundaries.
+
 ## Phase 9 — Ecosystem
 - Ritav.ai interop;
 - shared model registry;
