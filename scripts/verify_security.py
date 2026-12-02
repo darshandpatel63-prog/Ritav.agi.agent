@@ -86,6 +86,7 @@ def verify_personal_host_security() -> list[str]:
     remote_control_ui_path = ROOT / "app/src/main/java/ai/ritav/agiagent/ui/governance/MultiOsRemoteControlSection.kt"
     integrations_ui_path = ROOT / "app/src/main/java/ai/ritav/agiagent/ui/integrations/IntegrationsHubDialog.kt"
     github_readonly_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/GitHubReadOnlyActions.kt"
+    oauth_pkce_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/OAuthPkce.kt"
     personal_client = personal_client_path.read_text(encoding="utf-8", errors="ignore") if personal_client_path.exists() else ""
     device_bridge = device_bridge_path.read_text(encoding="utf-8", errors="ignore") if device_bridge_path.exists() else ""
     browser_control = browser_control_path.read_text(encoding="utf-8", errors="ignore") if browser_control_path.exists() else ""
@@ -99,6 +100,7 @@ def verify_personal_host_security() -> list[str]:
     remote_control_ui = remote_control_ui_path.read_text(encoding="utf-8", errors="ignore") if remote_control_ui_path.exists() else ""
     integrations_ui = integrations_ui_path.read_text(encoding="utf-8", errors="ignore") if integrations_ui_path.exists() else ""
     github_readonly = github_readonly_path.read_text(encoding="utf-8", errors="ignore") if github_readonly_path.exists() else ""
+    oauth_pkce = oauth_pkce_path.read_text(encoding="utf-8", errors="ignore") if oauth_pkce_path.exists() else ""
     auto_block = personal_client.partition("RemoteTransportMode.AUTO_FAILOVER -> {")[2].partition("            }\n        }\n        return list")[0]
     checks = {
         "loopback-only default": 'unwrap_or_else(|_| "127.0.0.1".to_string())' in source,
@@ -128,6 +130,10 @@ def verify_personal_host_security() -> list[str]:
         "project opening rejects unknown adapters and extra payload fields": "object.len() != 2" in desktop_adapters and "find_by_id(adapter_id)" in desktop_adapters,
         "project opening uses fixed app arguments and no shell": "launch_project_process" in desktop_adapters and 'Command::new("sh")' not in desktop_adapters and 'Command::new("powershell")' not in desktop_adapters,
         "project launch requires explicit trust confirmation": "showProjectTrustDialog" in remote_control_ui and "confirm_trusted_project_open" in remote_control_ui and "Continue only when you trust this project" in remote_control_ui,
+        "OAuth authorization requests require HTTPS and S256 PKCE": all(value in oauth_pkce for value in ['endpoint.scheme == "https"', '"code_challenge_method", "S256"', "MessageDigest.getInstance(\"SHA-256\")", "codeChallengeS256"]),
+        "OAuth callbacks verify exact redirect and constant-time state": "matchesRedirect(expected, actual)" in oauth_pkce and "MessageDigest.isEqual" in oauth_pkce and "expectedState" in oauth_pkce,
+        "OAuth callbacks reject duplicate or ambiguous response parameters": "states.size != 1" in oauth_pkce and "codes.size + errors.size != 1" in oauth_pkce,
+        "OAuth PKCE verifier and callback code are redacted from string output": "codeVerifier=<redacted>" in oauth_pkce and "authorizationCode=<redacted>" in oauth_pkce,
         "GitHub shortcuts use fixed read-only API paths": all(value in github_readonly for value in ["MY_REPOSITORIES", "REPOSITORY_DETAILS", "OPEN_ISSUES", "OPEN_PULL_REQUESTS", "RECENT_COMMITS", "RECENT_WORKFLOW_RUNS", "WORKFLOW_RUN_DETAILS", "WORKFLOW_RUN_JOBS", "WORKFLOW_RUN_ARTIFACTS", "/user/repos?sort=updated&per_page=30", "/pulls?state=open&per_page=30", "/actions/runs?per_page=20", "/actions/runs/$numericRunId", "/actions/runs/$numericRunId/jobs?per_page=30", "/actions/runs/$numericRunId/artifacts?per_page=30"]),
         "GitHub shortcuts are available only for the official HTTPS API origin": "isOfficialApiBaseUrl" in github_readonly and "https://api.github.com" in github_readonly and "isOfficialApiBaseUrl(it.baseUrl)" in integrations_ui,
         "GitHub workflow runs use the read-only Actions permission": 'Actions: read' in github_readonly and "RECENT_WORKFLOW_RUNS" in github_readonly and "/actions/runs?per_page=20" in github_readonly,
