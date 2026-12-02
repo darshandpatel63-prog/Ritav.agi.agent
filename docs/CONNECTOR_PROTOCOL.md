@@ -62,6 +62,20 @@ A saved connector is a credential boundary, not merely a URL shortcut.
 - Authenticated connector credentials (including URL-path, bearer, API-key, query-param and Basic auth) are redacted from response bodies, extracted values, response-header values and transport errors. Common credential-bearing response headers are not exposed to the UI.
 
 
+## OAuth 2.0 PKCE and token handling
+
+The provider-neutral OAuth foundation includes Authorization Code + PKCE (S256), public-client token exchange, refresh-token request construction, bounded token-response parsing, and a Keystore-only token vault adapter.
+
+- Native Android OAuth clients are public clients. Ritav never accepts or sends an embedded client secret.
+- Token endpoints must be public HTTPS endpoints; HTTP, URL credentials, query/fragment parameters, private/loopback and metadata destinations are rejected by the TLS/SSRF policy.
+- Token endpoint redirects are disabled. Responses are bounded to 64 KiB before parsing, and unsuccessful HTTP response bodies are not exposed to the UI.
+- Only Bearer token responses are accepted. Access and refresh token string representations are redacted.
+- Access and refresh tokens are written through Android Keystore and immediately read back for verification. Token values are not added to Room, connector metadata or workspace exports.
+- Refresh responses may omit a replacement refresh token. Callers must retain the old Keystore value unless the provider returns a rotated token; persist a rotated token before discarding the prior one.
+- Expiry and granted scopes are returned as non-secret metadata. Local revoke removes the stored access and refresh credentials; remote provider revocation is not yet implemented.
+
+These are protocol and transport primitives, not a complete provider OAuth integration. Provider registrations, consent UI, browser launch, reviewed provider-specific endpoint definitions, wiring into connector permissions, automatic refresh scheduling, provider-specific revocation, and end-to-end tests remain required. Never let an agent or model choose or alter the token endpoint.
+
 ## GitHub read-only shortcuts
 
 When a GitHub connector is selected in the API Console, Ritav offers fixed GET-only shortcuts:
@@ -111,17 +125,11 @@ Official API references:
 
 These are API presets, not complete OAuth integrations. Ritav does not currently run the providers' OAuth consent/refresh flows for these presets. The GitHub preset uses `GET /user` rather than the unauthenticated `/zen` endpoint so its connection test verifies that the supplied credential authenticates. Prefer a fine-grained personal access token; GitHub documents that this endpoint requires no fine-grained token permissions. A classic personal access token needs `read:user` to receive the private user response; without that scope it still authenticates but returns the public user response. The preset sends `Authorization: Bearer`, `Accept: application/vnd.github+json`, and the documented API version `2026-03-10`. For later repository, issue, workflow or pull-request operations, select only the endpoint-specific fine-grained permissions needed for those actions. For Microsoft Graph, `/me` requires a delegated user token and is not an app-only token test. The Figma `/me` check requires the token to have the provider's `current_user:read` permission. The user remains responsible for granting only the scopes needed for the intended actions.
 
-### OAuth 2.0 PKCE foundation
+### OAuth integration boundary
 
-Ritav now has a provider-neutral Authorization Code + PKCE (S256) utility for the next OAuth integration increment:
+The Authorization Code + PKCE, token-exchange, refresh-request and Keystore primitives are documented above. They are not yet connected to a provider's consent screen or to the saved connector execution lifecycle.
 
-- Creates fresh 256-bit random `state` and `code_verifier` values for each authorization attempt.
-- Derives the S256 `code_challenge` using SHA-256 and Base64URL without padding.
-- Builds an HTTPS authorization URL with `response_type=code`, the registered client ID, exact redirect URI, owner-selected scopes, state and PKCE parameters.
-- Validates callbacks against the exact registered redirect scheme/host/port/path and a constant-time state comparison. Duplicate state/code/error values and provider denial callbacks cannot be treated as success.
-- Redacts PKCE request material and authorization codes in their `toString()` representations.
-
-This is protocol groundwork only. It does not launch a browser, exchange an authorization code, persist tokens, refresh or revoke credentials, or claim that any provider OAuth app is configured. Provider registration, consent UI, token endpoint exchange, secure token rotation, revocation, and end-to-end tests remain required. The pending verifier must stay in memory until a validated callback is exchanged; it must never be logged or included in workspace backups.
+The pending PKCE verifier must remain in memory until a matching callback has been validated and exchanged. It must never be logged or included in workspace backups. Browser launch, provider registration and endpoint allowlists, automatic token refresh, and provider-side revocation still require provider-specific implementation and tests.
 
 An API preset does not automate a provider's native mobile app or desktop editor. Blender, Unity, Unreal Engine, IDEs and locally installed creative tools require a separately installed, paired and permission-scoped local adapter; do not treat an HTTPS API preset as that adapter. All normal connector controls still apply: project isolation, explicit user consent, origin checks, LOCAL-ONLY blocking, Keystore storage, bounded responses and revocation.
 

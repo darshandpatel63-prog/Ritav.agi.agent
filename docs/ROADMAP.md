@@ -80,10 +80,10 @@ Delivered increments:
 - GitHub fixed GET-only shortcuts for repositories, repository details, issues, pull requests, commits, workflow runs, individual run details, jobs and artifact metadata.
 - An 18-target desktop launch catalog spanning IDEs, creative software, API clients, game engines and Steam, with controller and host-side capability checks.
 - Approved desktop project opening for supported IDEs and selected creative/game-engine project formats, constrained by owner-configured project roots.
-- Provider-neutral OAuth 2.0 Authorization Code + PKCE (S256) request generation and exact-redirect/state callback validation. This is a security foundation, not a completed provider OAuth integration.
+- OAuth 2.0 Authorization Code + PKCE (S256) generation, callback state/redirect validation, public-client token exchange, Bearer-token response parsing, refresh request construction and verified Android Keystore token storage primitives. These are not yet wired to provider consent screens.
 
 Still required before Phase 8 can close:
-- Provider-native OAuth client registration, consent UI, token exchange, secure token persistence/rotation, refresh and revocation flows where supported; current API presets remain BYOK and the PKCE utility is not wired to provider login.
+- Provider-native OAuth client registration and consent UI, browser launch, reviewed provider endpoint configuration, automatic refresh scheduling, credential rotation/recovery and provider-specific remote revocation flows.
 - Versioned, app-specific adapters for editing and verifying VS Code/JetBrains projects, creative documents, engine scenes and game projects; current generic project opening is not an editor plugin.
 - Explicitly scoped, user-approved write operations and rollback/audit handling for each adapter.
 - Deeper communication-app and game integrations beyond API/webhook connectors and curated app launch.

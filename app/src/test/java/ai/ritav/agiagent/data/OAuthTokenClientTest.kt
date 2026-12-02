@@ -1,0 +1,98 @@
+package ai.ritav.agiagent.data
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class OAuthTokenClientTest {
+
+    @Test
+    fun authorizationCodeFormUsesPkceAndNeverEmbedsClientSecret() {
+        val verifier = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-"
+        val form = OAuthTokenClient.authorizationCodeForm(
+            clientId = "ritav-mobile",
+            redirectUri = "ai.ritav.agiagent:/oauth2redirect",
+            authorizationCode = "single-use-code",
+            codeVerifier = verifier
+        )
+        val fields = (0 until form.size).associate { form.name(it) to form.value(it) }
+
+        assertEquals("authorization_code", fields["grant_type"])
+        assertEquals("ritav-mobile", fields["client_id"])
+        assertEquals("ai.ritav.agiagent:/oauth2redirect", fields["redirect_uri"])
+        assertEquals("single-use-code", fields["code"])
+        assertEquals(verifier, fields["code_verifier"])
+        assertFalse(fields.containsKey("client_secret"))
+    }
+
+    @Test
+    fun refreshFormUsesStoredRefreshTokenAndPublicClientId() {
+        val form = OAuthTokenClient.refreshTokenForm(
+            clientId = "ritav-mobile",
+            refreshToken = "refresh-token-value",
+            requestedScopes = listOf("profile", "read:projects")
+        )
+        val fields = (0 until form.size).associate { form.name(it) to form.value(it) }
+
+        assertEquals("refresh_token", fields["grant_type"])
+        assertEquals("ritav-mobile", fields["client_id"])
+        assertEquals("refresh-token-value", fields["refresh_token"])
+        assertEquals("profile read:projects", fields["scope"])
+        assertFalse(fields.containsKey("client_secret"))
+    }
+
+    @Test
+    fun parsesBearerTokenResponseWithoutExposingSecretsInStringOutput() {
+        val tokens = OAuthTokenClient.parseTokenResponse(
+            """{"access_token":"access-secret-value","refresh_token":"refresh-secret-value","token_type":"Bearer","expires_in":3600,"scope":"profile read:projects"}"""
+        ).getOrThrow()
+
+        assertEquals("Bearer", tokens.tokenType)
+        assertEquals(3600L, tokens.expiresInSeconds)
+        assertEquals(listOf("profile", "read:projects"), tokens.grantedScopes)
+        assertFalse(tokens.toString().contains("access-secret-value"))
+        assertFalse(tokens.toString().contains("refresh-secret-value"))
+    }
+
+    @Test
+    fun acceptsRefreshResponseThatOmitsRotatedRefreshToken() {
+        val tokens = OAuthTokenClient.parseTokenResponse(
+            """{"access_token":"new-access-token","token_type":"bearer","expires_in":"1800"}"""
+        ).getOrThrow()
+
+        assertEquals("Bearer", tokens.tokenType)
+        assertNull(tokens.refreshToken)
+        assertEquals(1800L, tokens.expiresInSeconds)
+    }
+
+    @Test
+    fun rejectsMissingAccessTokenUnsupportedTokenTypeAndInvalidExpiry() {
+        assertTrue(OAuthTokenClient.parseTokenResponse("""{"token_type":"Bearer"}""").isFailure)
+        assertTrue(OAuthTokenClient.parseTokenResponse("""{"access_token":"access-token","token_type":"MAC"}""").isFailure)
+        assertTrue(OAuthTokenClient.parseTokenResponse("""{"access_token":"access-token","token_type":"Bearer","expires_in":-1}""").isFailure)
+    }
+
+    @Test
+    fun tokenEndpointRequiresPublicHttpsWithoutEmbeddedCredentials() {
+        assertTrue(OAuthTokenClient.validateTokenEndpoint("https://identity.example.com/oauth/token").isSuccess)
+        assertTrue(OAuthTokenClient.validateTokenEndpoint("http://identity.example.com/token").isFailure)
+        assertTrue(OAuthTokenClient.validateTokenEndpoint("https://user:pass@identity.example.com/token").isFailure)
+        assertTrue(OAuthTokenClient.validateTokenEndpoint("https://127.0.0.1/token").isFailure)
+        assertTrue(OAuthTokenClient.validateTokenEndpoint("https://identity.example.com/token?access_token=x").isFailure)
+    }
+
+    @Test
+    fun rejectsControlCharactersAndMalformedConnectorIds() {
+        assertTrue(runCatching {
+            OAuthTokenClient.authorizationCodeForm(
+                "bad\nclient",
+                "ai.ritav.agiagent:/oauth2redirect",
+                "one-time-code",
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-"
+            )
+        }.isFailure)
+        assertTrue(runCatching { OAuthTokenVault.accessKey("../other-project") }.isFailure)
+    }
+}

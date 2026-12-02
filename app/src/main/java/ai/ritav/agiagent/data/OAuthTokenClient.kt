@@ -1,0 +1,362 @@
+package ai.ritav.agiagent.data
+
+import ai.ritav.agiagent.security.BoundedHttpResponseReader
+import ai.ritav.agiagent.security.KeystoreSecretVault
+import ai.ritav.agiagent.security.SecurityEngine
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.content
+import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.FormBody
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.IOException
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+
+/**
+ * OAuth access/refresh credentials. Never persist this value in Room, workspace
+ * exports, graph state, logs, or model memory. Prefer [toString] redaction too.
+ */
+class OAuthTokenSet internal constructor(
+    val accessToken: String,
+    val refreshToken: String?,
+    val tokenType: String,
+    val expiresInSeconds: Long?,
+    val grantedScopes: List<String>
+) {
+    override fun toString(): String =
+        "OAuthTokenSet(accessToken=<redacted>, refreshToken=<redacted>, tokenType=$tokenType, expiresInSeconds=$expiresInSeconds, grantedScopes=$grantedScopes)"
+}
+
+data class OAuthTokenMetadata(
+    val tokenType: String,
+    val expiresAtEpochMs: Long?,
+    val grantedScopes: List<String>,
+    val hasRefreshToken: Boolean
+)
+
+/**
+ * Public-client OAuth token transport for Authorization Code + PKCE.
+ *
+ * This client never accepts or sends a client_secret. Native Android apps are
+ * public clients and cannot keep an embedded client secret confidential.
+ * Provider endpoints must come from reviewed, provider-specific configuration,
+ * not model-generated URLs or agent-controlled input.
+ */
+object OAuthTokenClient {
+    private const val MAX_TOKEN_RESPONSE_BYTES = 64 * 1024
+    private const val MAX_TOKEN_LENGTH = 16 * 1024
+    private const val MAX_LIFETIME_SECONDS = 31_536_000L
+    private const val MAX_CLIENT_ID_LENGTH = 512
+    private const val MAX_REDIRECT_URI_LENGTH = 2048
+
+    private val parser = Json { ignoreUnknownKeys = true; isLenient = false }
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(12, TimeUnit.SECONDS)
+        .callTimeout(30, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
+    /**
+     * Exchanges a single-use authorization code using its original PKCE verifier.
+     * Redirects are disabled and the response is bounded before parsing.
+     */
+    suspend fun exchangeAuthorizationCode(
+        tokenEndpoint: String,
+        clientId: String,
+        redirectUri: String,
+        authorizationCode: String,
+        codeVerifier: String
+    ): Result<OAuthTokenSet> = withContext(Dispatchers.IO) {
+        try {
+            val endpoint = validateTokenEndpoint(tokenEndpoint).getOrThrow()
+            validateClientId(clientId)
+            validateRedirectUriInput(redirectUri)
+            require(isSafeSecretInput(authorizationCode, MAX_TOKEN_LENGTH)) {
+                "OAuth authorization code is invalid."
+            }
+            OAuthPkce.codeChallengeS256(codeVerifier)
+
+            val body = authorizationCodeForm(clientId, redirectUri, authorizationCode, codeVerifier)
+            executeTokenRequest(endpoint, body)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Result.failure(safeFailure(error))
+        }
+    }
+
+    /**
+     * Refreshes an access token for a public client. The caller must supply the
+     * refresh token read from Android Keystore at the moment of use. If the
+     * provider rotates it, persist the newly returned refresh token before
+     * discarding the old one.
+     */
+    suspend fun refreshAccessToken(
+        tokenEndpoint: String,
+        clientId: String,
+        refreshToken: String,
+        requestedScopes: List<String> = emptyList()
+    ): Result<OAuthTokenSet> = withContext(Dispatchers.IO) {
+        try {
+            val endpoint = validateTokenEndpoint(tokenEndpoint).getOrThrow()
+            validateClientId(clientId)
+            require(isSafeSecretInput(refreshToken, MAX_TOKEN_LENGTH)) {
+                "OAuth refresh credential is invalid."
+            }
+            require(requestedScopes.size <= 100 &&
+                requestedScopes.all { scope ->
+                    scope.isNotBlank() && scope.length <= 256 &&
+                        scope.all { it in '!'..'~' && it != '"' && it != '\\' }
+                } && requestedScopes.distinct().size == requestedScopes.size) {
+                "OAuth refresh scopes are invalid."
+            }
+
+            val body = refreshTokenForm(clientId, refreshToken, requestedScopes)
+            executeTokenRequest(endpoint, body)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Result.failure(safeFailure(error))
+        }
+    }
+
+    /** Validates HTTPS, rejects private/loopback/metadata hosts, and forbids URL credentials. */
+    fun validateTokenEndpoint(rawEndpoint: String): Result<String> = runCatching {
+        val endpoint = rawEndpoint.toHttpUrlOrNull()
+            ?: throw IllegalArgumentException("OAuth token endpoint is malformed.")
+        require(endpoint.scheme == "https" && endpoint.username.isEmpty() &&
+            endpoint.password.isEmpty() && endpoint.fragment == null &&
+            endpoint.queryParameterNames.isEmpty()) {
+            "OAuth token endpoint must be a clean HTTPS URL without credentials, query, or fragment."
+        }
+        val verdict = SecurityEngine.validateEndpointUrl(endpoint.toString(), markedAsLocalServer = false)
+        require(verdict.allowed) { "OAuth token endpoint blocked by TLS/SSRF policy." }
+        endpoint.toString()
+    }
+
+    internal fun authorizationCodeForm(
+        clientId: String,
+        redirectUri: String,
+        authorizationCode: String,
+        codeVerifier: String
+    ): FormBody {
+        validateClientId(clientId)
+        validateRedirectUriInput(redirectUri)
+        require(isSafeSecretInput(authorizationCode, MAX_TOKEN_LENGTH))
+        OAuthPkce.codeChallengeS256(codeVerifier)
+        return FormBody.Builder(StandardCharsets.UTF_8)
+            .add("grant_type", "authorization_code")
+            .add("client_id", clientId)
+            .add("redirect_uri", redirectUri)
+            .add("code", authorizationCode)
+            .add("code_verifier", codeVerifier)
+            .build()
+    }
+
+    internal fun refreshTokenForm(
+        clientId: String,
+        refreshToken: String,
+        requestedScopes: List<String>
+    ): FormBody {
+        validateClientId(clientId)
+        require(isSafeSecretInput(refreshToken, MAX_TOKEN_LENGTH))
+        require(requestedScopes.size <= 100 &&
+            requestedScopes.all { it.isNotBlank() && it.length <= 256 &&
+                it.all { c -> c in '!'..'~' && c != '"' && c != '\\' } } &&
+            requestedScopes.distinct().size == requestedScopes.size)
+        return FormBody.Builder(StandardCharsets.UTF_8)
+            .add("grant_type", "refresh_token")
+            .add("client_id", clientId)
+            .add("refresh_token", refreshToken)
+            .apply {
+                if (requestedScopes.isNotEmpty()) add("scope", requestedScopes.joinToString(" "))
+            }
+            .build()
+    }
+
+    internal fun parseTokenResponse(rawJson: String): Result<OAuthTokenSet> = runCatching {
+        require(rawJson.toByteArray(StandardCharsets.UTF_8).size <= MAX_TOKEN_RESPONSE_BYTES) {
+            "OAuth token response exceeds the configured size limit."
+        }
+        val root = parser.parseToJsonElement(rawJson) as? JsonObject
+            ?: throw IllegalArgumentException("OAuth token response is not a JSON object.")
+
+        fun stringField(name: String): String? {
+            val value = root[name] as? JsonPrimitive ?: return null
+            return value.takeIf { it.isString }?.content
+        }
+
+        val accessToken = stringField("access_token")
+            ?: throw IllegalArgumentException("OAuth token response omitted the access token.")
+        require(isSafeSecretInput(accessToken, MAX_TOKEN_LENGTH)) {
+            "OAuth access token is invalid."
+        }
+
+        val tokenType = stringField("token_type")
+            ?: throw IllegalArgumentException("OAuth token response omitted the token type.")
+        require(tokenType.equals("Bearer", ignoreCase = true)) {
+            "Only Bearer OAuth access tokens are currently supported."
+        }
+
+        val refreshToken = stringField("refresh_token")?.also {
+            require(isSafeSecretInput(it, MAX_TOKEN_LENGTH)) { "OAuth refresh token is invalid." }
+        }
+
+        val expiresPrimitive = root["expires_in"] as? JsonPrimitive
+        val expiresInSeconds = expiresPrimitive?.content?.toLongOrNull()
+        require(expiresPrimitive == null || (expiresInSeconds != null &&
+            expiresInSeconds in 1..MAX_LIFETIME_SECONDS)) {
+            "OAuth token expiry is invalid."
+        }
+
+        val scope = stringField("scope").orEmpty()
+        val scopes = if (scope.isBlank()) emptyList() else scope.split(Regex("\\s+"))
+        require(scopes.size <= 100 && scopes.all { scope -> scope.length <= 256 && scope.none { it.isISOControl() } }) {
+            "OAuth granted scopes are invalid."
+        }
+
+        OAuthTokenSet(
+            accessToken = accessToken,
+            refreshToken = refreshToken,
+            tokenType = "Bearer",
+            expiresInSeconds = expiresInSeconds,
+            grantedScopes = scopes.distinct()
+        )
+    }
+
+    private fun executeTokenRequest(endpoint: String, body: FormBody): Result<OAuthTokenSet> {
+        val request = Request.Builder()
+            .url(endpoint)
+            .header("Accept", "application/json")
+            .header("Cache-Control", "no-store")
+            .post(body)
+            .build()
+
+        return try {
+            client.newCall(request).execute().use { response ->
+                val rawBody = BoundedHttpResponseReader.readUtf8(response.body, MAX_TOKEN_RESPONSE_BYTES)
+                if (!response.isSuccessful) {
+                    Result.failure(IOException("OAuth token endpoint rejected the request (HTTP ${response.code})."))
+                } else {
+                    parseTokenResponse(rawBody)
+                }
+            }
+        } catch (error: Exception) {
+            Result.failure(safeFailure(error))
+        }
+    }
+
+    private fun validateClientId(clientId: String) {
+        require(clientId.isNotBlank() && clientId.length <= MAX_CLIENT_ID_LENGTH &&
+            clientId.none { it.isWhitespace() || it.isISOControl() }) {
+            "OAuth client ID is invalid."
+        }
+    }
+
+    private fun validateRedirectUriInput(redirectUri: String) {
+        require(redirectUri.isNotBlank() && redirectUri.length <= MAX_REDIRECT_URI_LENGTH &&
+            redirectUri.none { it.isISOControl() }) {
+            "OAuth redirect URI is invalid."
+        }
+    }
+
+    private fun isSafeSecretInput(value: String, maxLength: Int): Boolean =
+        value.isNotBlank() && value.length <= maxLength &&
+            value.none { it.isWhitespace() || it.isISOControl() }
+
+    private fun safeFailure(error: Exception): Exception =
+        when (error) {
+            is IllegalArgumentException -> IllegalArgumentException(error.message ?: "OAuth request rejected.")
+            is IOException -> IOException("OAuth token request failed; response details were not exposed.")
+            else -> IllegalStateException("OAuth token request could not be completed.")
+        }
+}
+
+/**
+ * Persists OAuth secrets only through the Android Keystore vault. The returned
+ * metadata contains no bearer credentials and may be stored in connector state.
+ */
+object OAuthTokenVault {
+    private const val MAX_CONNECTOR_ID_LENGTH = 96
+
+    fun accessKey(connectorId: String): String = "oauth_access_${validatedConnectorId(connectorId)}"
+    fun refreshKey(connectorId: String): String = "oauth_refresh_${validatedConnectorId(connectorId)}"
+
+    fun store(
+        vault: KeystoreSecretVault,
+        connectorId: String,
+        tokens: OAuthTokenSet,
+        previousRefreshToken: String? = null,
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): Result<OAuthTokenMetadata> = runCatching {
+        val accessKey = accessKey(connectorId)
+        val refreshKey = refreshKey(connectorId)
+        val nextRefresh = tokens.refreshToken ?: previousRefreshToken
+
+        try {
+            if (nextRefresh != null) {
+                storeAndVerify(vault, refreshKey, nextRefresh)
+            } else {
+                vault.wipeSecret(refreshKey)
+            }
+            storeAndVerify(vault, accessKey, tokens.accessToken)
+        } catch (error: Exception) {
+            vault.wipeSecret(accessKey)
+            if (tokens.refreshToken != null) vault.wipeSecret(refreshKey)
+            throw IllegalStateException("OAuth credential could not be verified in Android Keystore.")
+        }
+
+        val expiresAt = tokens.expiresInSeconds?.let { seconds ->
+            runCatching { Math.addExact(nowEpochMs, Math.multiplyExact(seconds, 1000L)) }.getOrNull()
+        }
+        OAuthTokenMetadata(
+            tokenType = tokens.tokenType,
+            expiresAtEpochMs = expiresAt,
+            grantedScopes = tokens.grantedScopes,
+            hasRefreshToken = nextRefresh != null
+        )
+    }
+
+    fun readAccessToken(vault: KeystoreSecretVault, connectorId: String): String? =
+        vault.readSecret(accessKey(connectorId))
+
+    fun readRefreshToken(vault: KeystoreSecretVault, connectorId: String): String? =
+        vault.readSecret(refreshKey(connectorId))
+
+    fun revokeLocal(vault: KeystoreSecretVault, connectorId: String) {
+        vault.wipeSecret(accessKey(connectorId))
+        vault.wipeSecret(refreshKey(connectorId))
+    }
+
+    private fun storeAndVerify(vault: KeystoreSecretVault, key: String, value: String) {
+        require(value.isNotBlank())
+        vault.storeSecret(key, value)
+        val readBack = vault.readSecret(key)
+        val verified = readBack != null && MessageDigest.isEqual(
+            value.toByteArray(StandardCharsets.UTF_8),
+            readBack.toByteArray(StandardCharsets.UTF_8)
+        )
+        if (!verified) {
+            vault.wipeSecret(key)
+            throw IllegalStateException("Keystore write verification failed.")
+        }
+    }
+
+    private fun validatedConnectorId(connectorId: String): String {
+        require(connectorId.length in 1..MAX_CONNECTOR_ID_LENGTH &&
+            connectorId.matches(Regex("^[A-Za-z0-9._-]+$"))) {
+            "OAuth connector ID is invalid."
+        }
+        return connectorId
+    }
+}
