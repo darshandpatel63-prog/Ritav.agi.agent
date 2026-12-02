@@ -74,8 +74,9 @@ When a GitHub connector is selected in the API Console, Ritav offers fixed GET-o
 | Open pull requests | `GET /repos/{owner}/{repo}/pulls?state=open&per_page=30` | Pull requests: read |
 | Recent commits | `GET /repos/{owner}/{repo}/commits?per_page=20` | Contents: read |
 | Recent workflow runs | `GET /repos/{owner}/{repo}/actions/runs?per_page=20` | Actions: read |
+| Workflow run details | `GET /repos/{owner}/{repo}/actions/runs/{run_id}` | Actions: read |
 
-The shortcut builder accepts only an `owner/repository` identifier made from validated path characters. It rejects extra path segments, URL encodings, query strings and fragments. Applying a shortcut locks the request to GET and its generated endpoint; the user must explicitly switch to the Advanced Console to compose a custom request. The shortcuts do not create, edit, close, merge or delete repository content. The workflow-runs shortcut returns run metadata only; it does not trigger, rerun, approve, cancel or delete workflows or runs.
+The shortcut builder accepts only an `owner/repository` identifier made from validated path characters. It rejects extra path segments, URL encodings, query strings and fragments. Applying a shortcut locks the request to GET and its generated endpoint; the user must explicitly switch to the Advanced Console to compose a custom request. The shortcuts do not create, edit, close, merge or delete repository content. Workflow-run shortcuts return run metadata only; they do not trigger, rerun, approve, cancel or delete workflows or runs. The detail shortcut accepts only a positive canonical decimal run ID that fits in a signed 64-bit integer.
 
 GitHub's fine-grained token permission table maps repository metadata, issues, pull requests, commit-list and workflow-run endpoints to the read permissions shown above. Public repositories can be readable without a token; private repository access remains constrained by token repository selection and the listed permission. A read-only shortcut does not guarantee that a token has only read permissions—the owner must configure the credential with least privilege.
 
@@ -97,6 +98,7 @@ Official API references:
 - GitHub REST authentication: https://docs.github.com/en/rest/authentication/authenticating-to-the-rest-api
 - GitHub authenticated user: https://docs.github.com/en/rest/users/users#get-the-authenticated-user
 - GitHub workflow runs: https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-repository
+- GitHub workflow run details: https://docs.github.com/en/rest/actions/workflow-runs#get-a-workflow-run
 - GitLab REST authentication: https://docs.gitlab.com/api/rest/authentication/
 - Figma REST authentication: https://developers.figma.com/docs/rest-api/authentication/
 - Slack `auth.test`: https://docs.slack.dev/reference/methods/auth.test/

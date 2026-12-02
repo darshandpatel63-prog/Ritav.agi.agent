@@ -7,14 +7,16 @@ package ai.ritav.agiagent.data
 enum class GitHubReadOnlyAction(
     val label: String,
     val permissionHint: String,
-    val requiresRepository: Boolean
+    val requiresRepository: Boolean,
+    val requiresWorkflowRunId: Boolean
 ) {
-    MY_REPOSITORIES("My repositories", "Metadata: read", false),
-    REPOSITORY_DETAILS("Repository details", "Metadata: read", true),
-    OPEN_ISSUES("Open issues", "Issues: read", true),
-    OPEN_PULL_REQUESTS("Open pull requests", "Pull requests: read", true),
-    RECENT_COMMITS("Recent commits", "Contents: read", true),
-    RECENT_WORKFLOW_RUNS("Recent workflow runs", "Actions: read", true)
+    MY_REPOSITORIES("My repositories", "Metadata: read", false, false),
+    REPOSITORY_DETAILS("Repository details", "Metadata: read", true, false),
+    OPEN_ISSUES("Open issues", "Issues: read", true, false),
+    OPEN_PULL_REQUESTS("Open pull requests", "Pull requests: read", true, false),
+    RECENT_COMMITS("Recent commits", "Contents: read", true, false),
+    RECENT_WORKFLOW_RUNS("Recent workflow runs", "Actions: read", true, false),
+    WORKFLOW_RUN_DETAILS("Workflow run details", "Actions: read", true, true)
 }
 
 object GitHubReadOnlyActions {
@@ -29,7 +31,11 @@ object GitHubReadOnlyActions {
      * Repository identifiers are validated as two plain path segments; URL fragments,
      * query strings, encoded separators, whitespace and control characters are rejected.
      */
-    fun buildPath(action: GitHubReadOnlyAction, repository: String = ""): Result<String> {
+    fun buildPath(
+        action: GitHubReadOnlyAction,
+        repository: String = "",
+        workflowRunId: String = ""
+    ): Result<String> {
         if (action == GitHubReadOnlyAction.MY_REPOSITORIES) {
             return Result.success("/user/repos?sort=updated&per_page=30")
         }
@@ -56,6 +62,13 @@ object GitHubReadOnlyActions {
             )
         }
 
+        val numericRunId = workflowRunId.trim().toLongOrNull()
+        if (action.requiresWorkflowRunId && (numericRunId == null || numericRunId <= 0L || workflowRunId.trim() != numericRunId.toString())) {
+            return Result.failure(
+                IllegalArgumentException("Enter a positive numeric GitHub workflow run ID.")
+            )
+        }
+
         val path = when (action) {
             GitHubReadOnlyAction.MY_REPOSITORIES -> "/user/repos?sort=updated&per_page=30"
             GitHubReadOnlyAction.REPOSITORY_DETAILS -> "/repos/$owner/$repo"
@@ -63,6 +76,7 @@ object GitHubReadOnlyActions {
             GitHubReadOnlyAction.OPEN_PULL_REQUESTS -> "/repos/$owner/$repo/pulls?state=open&per_page=30"
             GitHubReadOnlyAction.RECENT_COMMITS -> "/repos/$owner/$repo/commits?per_page=20"
             GitHubReadOnlyAction.RECENT_WORKFLOW_RUNS -> "/repos/$owner/$repo/actions/runs?per_page=20"
+            GitHubReadOnlyAction.WORKFLOW_RUN_DETAILS -> "/repos/$owner/$repo/actions/runs/$numericRunId"
         }
         return Result.success(path)
     }

@@ -40,6 +40,21 @@ class BuiltInConnectorPresetTest {
         assertEquals("/repos/octocat/Hello-World/pulls?state=open&per_page=30", GitHubReadOnlyActions.buildPath(GitHubReadOnlyAction.OPEN_PULL_REQUESTS, "octocat/Hello-World").getOrThrow())
         assertEquals("/repos/octocat/Hello-World/commits?per_page=20", GitHubReadOnlyActions.buildPath(GitHubReadOnlyAction.RECENT_COMMITS, "octocat/Hello-World").getOrThrow())
         assertEquals("/repos/octocat/Hello-World/actions/runs?per_page=20", GitHubReadOnlyActions.buildPath(GitHubReadOnlyAction.RECENT_WORKFLOW_RUNS, "octocat/Hello-World").getOrThrow())
+        assertEquals("/repos/octocat/Hello-World/actions/runs/1234567890", GitHubReadOnlyActions.buildPath(GitHubReadOnlyAction.WORKFLOW_RUN_DETAILS, "octocat/Hello-World", "1234567890").getOrThrow())
+    }
+
+    @Test
+    fun githubWorkflowRunDetailsRejectNonCanonicalOrOutOfRangeRunIds() {
+        listOf("", "0", "-1", "+1", "0007", "1.2", "abc", "9223372036854775808").forEach { invalid ->
+            assertTrue(
+                "Expected workflow run ID to be rejected: $invalid",
+                GitHubReadOnlyActions.buildPath(
+                    GitHubReadOnlyAction.WORKFLOW_RUN_DETAILS,
+                    "octocat/Hello-World",
+                    invalid
+                ).isFailure
+            )
+        }
     }
 
     @Test

@@ -149,6 +149,7 @@ fun IntegrationsHubDialog(
     var consoleResponse by remember { mutableStateOf<UniversalApiResponse?>(null) }
     var selectedGitHubAction by remember { mutableStateOf(GitHubReadOnlyAction.MY_REPOSITORIES) }
     var githubRepositoryInput by remember { mutableStateOf("") }
+    var githubWorkflowRunId by remember { mutableStateOf("") }
     var githubActionError by remember { mutableStateOf<String?>(null) }
     var githubActionApplied by remember { mutableStateOf(false) }
 
@@ -579,6 +580,21 @@ fun IntegrationsHubDialog(
                                                 modifier = Modifier.fillMaxWidth().testTag("github_readonly_repository_input")
                                             )
                                         }
+                                        if (selectedGitHubAction.requiresWorkflowRunId) {
+                                            OutlinedTextField(
+                                                value = githubWorkflowRunId,
+                                                onValueChange = {
+                                                    githubWorkflowRunId = it
+                                                    githubActionError = null
+                                                    githubActionApplied = false
+                                                },
+                                                label = { Text("Workflow run ID") },
+                                                placeholder = { Text("1234567890") },
+                                                singleLine = true,
+                                                enabled = !githubActionApplied,
+                                                modifier = Modifier.fillMaxWidth().testTag("github_workflow_run_id_input")
+                                            )
+                                        }
                                         Text(
                                             "Fine-grained token permission: ${selectedGitHubAction.permissionHint}",
                                             style = MaterialTheme.typography.labelSmall,
@@ -599,7 +615,7 @@ fun IntegrationsHubDialog(
                                         } else {
                                             Button(
                                                 onClick = {
-                                                    GitHubReadOnlyActions.buildPath(selectedGitHubAction, githubRepositoryInput)
+                                                    GitHubReadOnlyActions.buildPath(selectedGitHubAction, githubRepositoryInput, githubWorkflowRunId)
                                                         .onSuccess { path ->
                                                             consoleMethod = "GET"
                                                             consoleUrl = path
@@ -614,7 +630,8 @@ fun IntegrationsHubDialog(
                                                             githubActionError = error.message ?: "Invalid repository."
                                                         }
                                                 },
-                                                enabled = !selectedGitHubAction.requiresRepository || githubRepositoryInput.isNotBlank(),
+                                                enabled = (!selectedGitHubAction.requiresRepository || githubRepositoryInput.isNotBlank()) &&
+                                                    (!selectedGitHubAction.requiresWorkflowRunId || githubWorkflowRunId.isNotBlank()),
                                                 colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = Color.Black),
                                                 modifier = Modifier.testTag("apply_github_readonly_action_btn")
                                             ) {
