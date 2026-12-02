@@ -16,7 +16,9 @@ enum class GitHubReadOnlyAction(
     OPEN_PULL_REQUESTS("Open pull requests", "Pull requests: read", true, false),
     RECENT_COMMITS("Recent commits", "Contents: read", true, false),
     RECENT_WORKFLOW_RUNS("Recent workflow runs", "Actions: read", true, false),
-    WORKFLOW_RUN_DETAILS("Workflow run details", "Actions: read", true, true)
+    WORKFLOW_RUN_DETAILS("Workflow run details", "Actions: read", true, true),
+    WORKFLOW_RUN_JOBS("Workflow run jobs", "Actions: read", true, true),
+    WORKFLOW_RUN_ARTIFACTS("Workflow run artifacts", "Actions: read", true, true)
 }
 
 object GitHubReadOnlyActions {
@@ -77,6 +79,8 @@ object GitHubReadOnlyActions {
             GitHubReadOnlyAction.RECENT_COMMITS -> "/repos/$owner/$repo/commits?per_page=20"
             GitHubReadOnlyAction.RECENT_WORKFLOW_RUNS -> "/repos/$owner/$repo/actions/runs?per_page=20"
             GitHubReadOnlyAction.WORKFLOW_RUN_DETAILS -> "/repos/$owner/$repo/actions/runs/$numericRunId"
+            GitHubReadOnlyAction.WORKFLOW_RUN_JOBS -> "/repos/$owner/$repo/actions/runs/$numericRunId/jobs?per_page=30"
+            GitHubReadOnlyAction.WORKFLOW_RUN_ARTIFACTS -> "/repos/$owner/$repo/actions/runs/$numericRunId/artifacts?per_page=30"
         }
         return Result.success(path)
     }

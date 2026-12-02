@@ -41,6 +41,8 @@ class BuiltInConnectorPresetTest {
         assertEquals("/repos/octocat/Hello-World/commits?per_page=20", GitHubReadOnlyActions.buildPath(GitHubReadOnlyAction.RECENT_COMMITS, "octocat/Hello-World").getOrThrow())
         assertEquals("/repos/octocat/Hello-World/actions/runs?per_page=20", GitHubReadOnlyActions.buildPath(GitHubReadOnlyAction.RECENT_WORKFLOW_RUNS, "octocat/Hello-World").getOrThrow())
         assertEquals("/repos/octocat/Hello-World/actions/runs/1234567890", GitHubReadOnlyActions.buildPath(GitHubReadOnlyAction.WORKFLOW_RUN_DETAILS, "octocat/Hello-World", "1234567890").getOrThrow())
+        assertEquals("/repos/octocat/Hello-World/actions/runs/1234567890/jobs?per_page=30", GitHubReadOnlyActions.buildPath(GitHubReadOnlyAction.WORKFLOW_RUN_JOBS, "octocat/Hello-World", "1234567890").getOrThrow())
+        assertEquals("/repos/octocat/Hello-World/actions/runs/1234567890/artifacts?per_page=30", GitHubReadOnlyActions.buildPath(GitHubReadOnlyAction.WORKFLOW_RUN_ARTIFACTS, "octocat/Hello-World", "1234567890").getOrThrow())
     }
 
     @Test
