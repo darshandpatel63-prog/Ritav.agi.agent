@@ -94,6 +94,22 @@ Official references:
 - https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/best-practices-for-creating-an-oauth-app
 - https://docs.github.com/en/apps/oauth-apps/using-oauth-apps/reviewing-your-authorized-oauth-apps
 
+## Slack OAuth PKCE (mobile public client)
+
+Ritav supports Slack user-token OAuth through Slack's public-client PKCE flow. The owner creates and configures their own Slack app; Ritav embeds no shared client ID or confidential client secret.
+
+- In the Slack app's OAuth & Permissions settings, enable PKCE, register the exact redirect URI `ai.ritav.agiagent:/oauth/slack`, and place selected permissions under **User Token Scopes**. Enabling PKCE converts the Slack app to a public client and Slack documents this change as one-way.
+- A custom-scheme mobile redirect cannot request bot scopes. Ritav sends selected permissions only as `user_scope`.
+- Ritav creates fresh S256 PKCE state and verifier values. The browser returns to the exact registered URI; mismatched, duplicate-state, ambiguous, wrong-redirect and denied callbacks are rejected before code exchange.
+- The authorization code and verifier are exchanged against Slack's fixed `https://slack.com/api/oauth.v2.access` endpoint. No app secret is sent or saved.
+- Slack PKCE installs receive rotating tokens. Access tokens expire after 12 hours and refresh tokens after 30 days. Refresh occurs only when a Slack API request is being dispatched, is serialized per connector, and stores the newly rotated refresh token in Android Keystore before using it.
+- The resulting connector uses Slack user-token authorization, not a bot token. It cannot manage bot installation, bot scopes or server-side event subscriptions.
+
+Official references:
+- https://docs.slack.dev/authentication/using-pkce/
+- https://docs.slack.dev/authentication/using-token-rotation/
+- https://docs.slack.dev/reference/methods/oauth.v2.access/
+
 ## GitHub read-only shortcuts
 
 When a GitHub connector is selected in the API Console, Ritav offers fixed GET-only shortcuts:

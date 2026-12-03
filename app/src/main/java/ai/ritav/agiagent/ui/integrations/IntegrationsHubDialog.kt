@@ -52,6 +52,7 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -73,6 +74,12 @@ import ai.ritav.agiagent.data.GitHubDeviceAuthorization
 import ai.ritav.agiagent.data.GitHubOAuthRevocation
 import ai.ritav.agiagent.data.GitHubDeviceOAuth
 import ai.ritav.agiagent.data.GitHubOAuthScope
+import ai.ritav.agiagent.data.OAuthCallbackResult
+import ai.ritav.agiagent.data.OAuthPkce
+import ai.ritav.agiagent.data.OAuthPkceSession
+import ai.ritav.agiagent.data.SlackOAuthCallbackBus
+import ai.ritav.agiagent.data.SlackOAuthClient
+import ai.ritav.agiagent.data.SlackOAuthScope
 import ai.ritav.agiagent.data.GitHubReadOnlyActions
 import ai.ritav.agiagent.data.IntegrationConnectorEngine
 import ai.ritav.agiagent.data.OpenApiEndpointAction
@@ -118,6 +125,7 @@ fun IntegrationsHubDialog(
     onConnectGitHubDeviceAuthorization: suspend (String, GitHubDeviceAuthorization, (Long) -> Unit) -> Result<Unit>,
     onRefreshGitHubOAuth: (String) -> Unit,
     onConfirmGitHubRemoteRevocation: (String) -> Unit,
+    onConnectSlackOAuth: suspend (String, String, String, String) -> Result<Unit>,
     onExecuteConsoleRequest: suspend (UniversalApiRequest) -> UniversalApiResponse,
     onFetchOpenApiUrl: suspend (String) -> Result<ParsedOpenApiSpec>,
     onSpawnHttpNode: (
@@ -159,6 +167,15 @@ fun IntegrationsHubDialog(
     var githubRemoteRevokeConnectorId by remember { mutableStateOf<String?>(null) }
     var githubRemoteRevokeError by remember { mutableStateOf<String?>(null) }
 
+    // Slack OAuth PKCE state is memory-only. Neither verifier nor callback code is persisted.
+    var slackClientId by remember { mutableStateOf("") }
+    var slackRequestedScopes by remember { mutableStateOf(setOf(SlackOAuthScope.CHAT_WRITE)) }
+    var slackPendingAuthorization by remember { mutableStateOf<OAuthPkceSession?>(null) }
+    var slackPendingClientId by remember { mutableStateOf<String?>(null) }
+    var slackConnectBusy by remember { mutableStateOf(false) }
+    var slackConnectStatus by remember { mutableStateOf("") }
+    var slackConnectError by remember { mutableStateOf<String?>(null) }
+
     // --- Tab 2: Live REST / GraphQL Console State ---
     var consoleMethod by remember { mutableStateOf("GET") }
     var consoleConnectorId by remember { mutableStateOf("") }
@@ -184,6 +201,50 @@ fun IntegrationsHubDialog(
     var openApiLoading by remember { mutableStateOf(false) }
     var openApiError by remember { mutableStateOf<String?>(null) }
     var parsedSpec by remember { mutableStateOf<ParsedOpenApiSpec?>(null) }
+
+    LaunchedEffect(Unit) {
+        SlackOAuthCallbackBus.callbackUris.collect { callbackUri ->
+            val pending = slackPendingAuthorization ?: return@collect
+            val clientId = slackPendingClientId ?: return@collect
+            when (val callback = OAuthPkce.validateCallback(
+                callbackUri = callbackUri,
+                registeredRedirectUri = SlackOAuthClient.REDIRECT_URI,
+                expectedState = pending.state
+            )) {
+                is OAuthCallbackResult.Authorized -> {
+                    slackConnectBusy = true
+                    slackConnectError = null
+                    slackConnectStatus = "Exchanging Slack authorization securely..."
+                    onConnectSlackOAuth(
+                        clientId,
+                        SlackOAuthClient.REDIRECT_URI,
+                        callback.authorizationCode,
+                        pending.codeVerifier
+                    ).onSuccess {
+                        slackPendingAuthorization = null
+                        slackPendingClientId = null
+                        slackClientId = ""
+                        slackConnectStatus = "Slack connected. Tokens refresh before API requests."
+                        showAddForm = false
+                    }.onFailure { error ->
+                        slackConnectError = error.message ?: "Slack OAuth connection failed. Start again."
+                        slackPendingAuthorization = null
+                        slackPendingClientId = null
+                    }
+                    slackConnectBusy = false
+                }
+                is OAuthCallbackResult.Denied -> {
+                    slackConnectError = "Slack authorization was denied: ${callback.errorCode}"
+                    slackPendingAuthorization = null
+                    slackPendingClientId = null
+                    slackConnectStatus = ""
+                }
+                is OAuthCallbackResult.Rejected -> {
+                    slackConnectError = callback.reason
+                }
+            }
+        }
+    }
 
     val openApiFileLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -567,6 +628,133 @@ fun IntegrationsHubDialog(
                                             }
                                             githubDeviceError?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = BiolumCoral) }
                                         }
+                                        if (selectedPreset == BuiltInConnectorPreset.SLACK_WEB_API) {
+                                            HorizontalDivider(color = glass.dockBorder)
+                                            Text("Slack OAuth 2.0 + PKCE", style = MaterialTheme.typography.labelMedium, color = ElectricCyan, fontWeight = FontWeight.Bold)
+                                            Text(
+                                                "Use your own Slack app. Enable PKCE in OAuth & Permissions (one-way setting), register the exact redirect URI below, and configure these as User Token Scopes only. Mobile custom-scheme redirects cannot request bot scopes.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = SolarAmber
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = glass.glassTop,
+                                                border = BorderStroke(1.dp, glass.dockBorder),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                ) {
+                                                    Text(
+                                                        SlackOAuthClient.REDIRECT_URI,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontFamily = FontFamily.Monospace,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    TextButton(onClick = {
+                                                        val clipboard = context.getSystemService(ClipboardManager::class.java)
+                                                        clipboard?.setPrimaryClip(ClipData.newPlainText("Slack OAuth redirect URI", SlackOAuthClient.REDIRECT_URI))
+                                                        slackConnectStatus = "Slack redirect URI copied."
+                                                    }) { Text("Copy") }
+                                                }
+                                            }
+                                            OutlinedTextField(
+                                                value = slackClientId,
+                                                onValueChange = { slackClientId = it.trim() },
+                                                enabled = slackPendingAuthorization == null && !slackConnectBusy,
+                                                label = { Text("Slack App Client ID") },
+                                                singleLine = true,
+                                                modifier = Modifier.fillMaxWidth().testTag("slack_oauth_client_id")
+                                            )
+                                            Text("Requested user permissions", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                SlackOAuthScope.entries.chunked(2).forEach { scopeRow ->
+                                                    Row(
+                                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        scopeRow.forEach { scopeOption ->
+                                                            FilterChip(
+                                                                selected = scopeOption in slackRequestedScopes,
+                                                                enabled = slackPendingAuthorization == null && !slackConnectBusy,
+                                                                onClick = {
+                                                                    slackRequestedScopes = if (scopeOption in slackRequestedScopes) {
+                                                                        slackRequestedScopes - scopeOption
+                                                                    } else {
+                                                                        slackRequestedScopes + scopeOption
+                                                                    }
+                                                                },
+                                                                label = { Text(scopeOption.label, style = MaterialTheme.typography.labelSmall) }
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            Text(
+                                                "Selected permissions are sent as user_scope. This mobile PKCE flow never requests Slack bot scopes.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            if (isLocalOnly) {
+                                                Text("Slack OAuth is disabled because this project is LOCAL-ONLY.", style = MaterialTheme.typography.labelSmall, color = SolarAmber)
+                                            }
+                                            Button(
+                                                onClick = {
+                                                    val clientId = slackClientId.trim()
+                                                    val selectedScopes = SlackOAuthScope.entries.filter { it in slackRequestedScopes }
+                                                    SlackOAuthClient.createAuthorizationSession(clientId, selectedScopes)
+                                                        .onSuccess { session ->
+                                                            slackPendingAuthorization = session
+                                                            slackPendingClientId = clientId
+                                                            slackConnectError = null
+                                                            slackConnectStatus = "Opening Slack consent in your browser..."
+                                                            runCatching {
+                                                                context.startActivity(
+                                                                    Intent(Intent.ACTION_VIEW, Uri.parse(session.authorizationUrl))
+                                                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                                )
+                                                            }.onFailure {
+                                                                slackPendingAuthorization = null
+                                                                slackPendingClientId = null
+                                                                slackConnectError = "Could not open Slack consent. Check that a browser is installed."
+                                                            }
+                                                        }
+                                                        .onFailure { error ->
+                                                            slackConnectError = error.message ?: "Could not start Slack OAuth."
+                                                        }
+                                                },
+                                                enabled = !isLocalOnly && !slackConnectBusy &&
+                                                    slackPendingAuthorization == null && slackClientId.isNotBlank() &&
+                                                    slackRequestedScopes.isNotEmpty(),
+                                                modifier = Modifier.fillMaxWidth().testTag("slack_oauth_start")
+                                            ) {
+                                                Text("Connect Slack Account")
+                                            }
+                                            if (slackPendingAuthorization != null) {
+                                                Text(
+                                                    "Waiting for Slack consent. After approval, Slack returns to Ritav automatically. The PKCE verifier remains in memory only.",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = VerifiedMint
+                                                )
+                                                TextButton(
+                                                    onClick = {
+                                                        slackPendingAuthorization = null
+                                                        slackPendingClientId = null
+                                                        slackConnectStatus = "Slack OAuth cancelled locally."
+                                                        slackConnectError = null
+                                                    },
+                                                    enabled = !slackConnectBusy
+                                                ) { Text("Cancel Slack connection") }
+                                            }
+                                            if (slackConnectStatus.isNotBlank()) {
+                                                Text(slackConnectStatus, style = MaterialTheme.typography.labelSmall, color = VerifiedMint)
+                                            }
+                                            slackConnectError?.let {
+                                                Text(it, style = MaterialTheme.typography.labelSmall, color = BiolumCoral)
+                                            }
+                                        }
                                         OutlinedTextField(
                                             value = connHeadersRaw,
                                             onValueChange = { connHeadersRaw = it },
@@ -722,6 +910,19 @@ fun IntegrationsHubDialog(
                                                 githubRemoteRevokeError?.let { message ->
                                                     Text(message, style = MaterialTheme.typography.labelSmall, color = BiolumCoral)
                                                 }
+                                            }
+                                            if (conn.usesOAuthTokens && conn.preset == BuiltInConnectorPreset.SLACK_WEB_API) {
+                                                Text(
+                                                    text = "Slack user OAuth • ${conn.oauthGrantedScopes.joinToString().ifBlank { "Scopes not returned" }}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = ElectricCyan,
+                                                    maxLines = 2
+                                                )
+                                                Text(
+                                                    "Access tokens refresh automatically before Slack API requests. Refresh tokens expire after 30 days.",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
                                             }
                                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                 OutlinedButton(

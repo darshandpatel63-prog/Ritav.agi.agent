@@ -79,6 +79,11 @@ def verify_personal_host_security() -> list[str]:
     desktop_adapters_path = ROOT / "rust-core/src/desktop_adapters.rs"
     computer_use_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/ComputerUseAndCodingEngine.kt"
     connector_engine_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/IntegrationConnectorEngine.kt"
+    slack_oauth_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/SlackOAuthClient.kt"
+    slack_resolver_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/SlackOAuthAccessTokenResolver.kt"
+    slack_callback_bus_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/SlackOAuthCallbackBus.kt"
+    main_activity_path = ROOT / "app/src/main/java/ai/ritav/agiagent/MainActivity.kt"
+    manifest_path = ROOT / "app/src/main/AndroidManifest.xml"
     protocol_runtime_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/AgentProtocolRuntime.kt"
     marketplace_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/EcosystemMarketplaceEngine.kt"
     bounded_reader_path = ROOT / "app/src/main/java/ai/ritav/agiagent/security/BoundedHttpResponseReader.kt"
@@ -98,6 +103,11 @@ def verify_personal_host_security() -> list[str]:
     desktop_adapters = desktop_adapters_path.read_text(encoding="utf-8", errors="ignore") if desktop_adapters_path.exists() else ""
     computer_use = computer_use_path.read_text(encoding="utf-8", errors="ignore") if computer_use_path.exists() else ""
     connector_engine = connector_engine_path.read_text(encoding="utf-8", errors="ignore") if connector_engine_path.exists() else ""
+    slack_oauth = slack_oauth_path.read_text(encoding="utf-8", errors="ignore") if slack_oauth_path.exists() else ""
+    slack_resolver = slack_resolver_path.read_text(encoding="utf-8", errors="ignore") if slack_resolver_path.exists() else ""
+    slack_callback_bus = slack_callback_bus_path.read_text(encoding="utf-8", errors="ignore") if slack_callback_bus_path.exists() else ""
+    main_activity = main_activity_path.read_text(encoding="utf-8", errors="ignore") if main_activity_path.exists() else ""
+    manifest = manifest_path.read_text(encoding="utf-8", errors="ignore") if manifest_path.exists() else ""
     protocol_runtime = protocol_runtime_path.read_text(encoding="utf-8", errors="ignore") if protocol_runtime_path.exists() else ""
     marketplace = marketplace_path.read_text(encoding="utf-8", errors="ignore") if marketplace_path.exists() else ""
     bounded_reader = bounded_reader_path.read_text(encoding="utf-8", errors="ignore") if bounded_reader_path.exists() else ""
@@ -152,6 +162,9 @@ def verify_personal_host_security() -> list[str]:
         "GitHub remote revoke opens only the official client-specific authorization settings page": "https://github.com/settings/connections/applications" in github_oauth_revocation and 'Regex("^[A-Za-z0-9._-]+$")' in github_oauth_revocation and "GitHubOAuthRevocation.authorizationSettingsUrl(conn.oauthClientId)" in integrations_ui,
         "GitHub remote revoke requires explicit owner confirmation before local credential wipe": "onConfirmGitHubRemoteRevocation(connector.id)" in integrations_ui and "remoteRevocationConfirmed" in viewmodel and "User confirmed GitHub OAuth authorization was revoked in GitHub settings" in viewmodel,
         "Ordinary local deletion clearly does not claim to revoke GitHub authorization": "this action does not revoke authorization in GitHub" in viewmodel,
+        "Slack OAuth uses fixed public-client endpoints and PKCE without a client secret": "https://slack.com/oauth/v2/authorize" in slack_oauth and "https://slack.com/api/oauth.v2.access" in slack_oauth and 'scopeParameterName = "user_scope"' in slack_oauth and "code_verifier" in oauth_token,
+        "Slack OAuth callback is project-scoped and state-validated before token exchange": "SlackOAuthCallbackBus.callbackUris.collect" in integrations_ui and "OAuthPkce.validateCallback" in integrations_ui and "connectSlackOAuth" in viewmodel and 'android:path="/oauth/slack"' in manifest,
+        "Slack OAuth access tokens refresh with a per-connector lock before Web API dispatch": "lock.lock()" in slack_resolver and "lock.unlock()" in slack_resolver and "SlackOAuthClient.refreshAccessToken" in slack_resolver and "SlackOAuthAccessTokenResolver.resolveAccessToken(connector, secretVault)" in connector_engine,
         "GitHub OAuth consent requires an explicit user-approved device flow UI": "onRequestGitHubDeviceAuthorization" in integrations_ui and "onConnectGitHubDeviceAuthorization" in integrations_ui and "I've Approved on GitHub" in integrations_ui,
         "GitHub OAuth refresh UI is available and connector deletion wipes local tokens": "onRefreshGitHubOAuth(conn.id)" in integrations_ui and "existing.usesOAuthTokens" in viewmodel and "OAuthTokenVault.revokeLocal(vault, connectorId)" in viewmodel,
         "OAuth token exchange uses the authorization code and PKCE verifier for a public client": all(value in oauth_token for value in ['"grant_type", "authorization_code"', '"code_verifier"', '"client_id"']) and "client_secret" not in oauth_token,
