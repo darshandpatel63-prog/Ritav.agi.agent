@@ -1669,7 +1669,8 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                     vault = vault,
                     connectorId = connectorId,
                     tokens = refreshed,
-                    previousRefreshToken = refreshToken
+                    previousRefreshToken = refreshToken,
+                    previousRefreshExpiresAtEpochMs = connector.oauthRefreshExpiresAtEpochMs
                 ).getOrElse {
                     showBanner("GitHub token rotation could not be verified in Keystore. Previous credentials were restored where possible.")
                     return@launch

@@ -451,7 +451,21 @@ object IntegrationConnectorEngine {
         // are expanded only for this in-memory dispatch and never copied into the workspace.
         val rawSecret = if (connector != null && connector.authType != ConnectorAuthType.NONE) {
             if (connector.usesOAuthTokens) {
-                vault?.let { OAuthTokenVault.readAccessToken(it, connector.id) }?.trim().orEmpty()
+                val secretVault = vault ?: return@withContext UniversalApiResponse(
+                    success = false,
+                    errorMessage = "GitHub OAuth credentials are unavailable. Reconnect the account.",
+                    locationLabel = "OAuth Token Guard"
+                )
+                val tokenResult = GitHubOAuthAccessTokenResolver.resolveAccessToken(connector, secretVault)
+                val tokenFailure = tokenResult.exceptionOrNull()
+                if (tokenFailure != null) {
+                    return@withContext UniversalApiResponse(
+                        success = false,
+                        errorMessage = tokenFailure.message ?: "GitHub OAuth authorization needs attention.",
+                        locationLabel = "OAuth Token Guard"
+                    )
+                }
+                tokenResult.getOrNull()?.trim().orEmpty()
             } else {
                 vault?.readSecret(vaultSecretKey(connector.id))?.trim().orEmpty()
             }

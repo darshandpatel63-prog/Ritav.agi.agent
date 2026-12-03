@@ -79,6 +79,24 @@ class GitHubDeviceOAuthTest {
     }
 
     @Test
+    fun accessTokenRefreshPolicyUsesTheOneMinuteEarlyWindow() {
+        val now = 1_000_000L
+        assertFalse(GitHubOAuthAccessTokenResolver.shouldRefreshAccessToken(null, now))
+        assertFalse(GitHubOAuthAccessTokenResolver.shouldRefreshAccessToken(now + 60_001L, now))
+        assertTrue(GitHubOAuthAccessTokenResolver.shouldRefreshAccessToken(now + 60_000L, now))
+        assertTrue(GitHubOAuthAccessTokenResolver.shouldRefreshAccessToken(now - 1L, now))
+    }
+
+    @Test
+    fun expiredRefreshCredentialsAreRejectedBeforeNetworkRefresh() {
+        val now = 1_000_000L
+        assertFalse(GitHubOAuthAccessTokenResolver.isRefreshTokenExpired(null, now))
+        assertFalse(GitHubOAuthAccessTokenResolver.isRefreshTokenExpired(now + 1L, now))
+        assertTrue(GitHubOAuthAccessTokenResolver.isRefreshTokenExpired(now, now))
+        assertTrue(GitHubOAuthAccessTokenResolver.isRefreshTokenExpired(now - 1L, now))
+    }
+
+    @Test
     fun refusesEmptyDuplicateScopesAndMalformedClientIds() {
         assertTrue(runCatching { GitHubDeviceOAuth.buildDeviceCodeForm("client", emptyList()) }.isFailure)
         assertTrue(runCatching {

@@ -300,43 +300,69 @@ object OAuthTokenVault {
 
     fun accessKey(connectorId: String): String = "oauth_access_${validatedConnectorId(connectorId)}"
     fun refreshKey(connectorId: String): String = "oauth_refresh_${validatedConnectorId(connectorId)}"
+    private fun expiresKey(connectorId: String): String = "oauth_expires_${validatedConnectorId(connectorId)}"
+    private fun refreshExpiresKey(connectorId: String): String = "oauth_refresh_expires_${validatedConnectorId(connectorId)}"
 
     fun store(
         vault: KeystoreSecretVault,
         connectorId: String,
         tokens: OAuthTokenSet,
         previousRefreshToken: String? = null,
-        nowEpochMs: Long = System.currentTimeMillis()
+        nowEpochMs: Long = System.currentTimeMillis(),
+        previousRefreshExpiresAtEpochMs: Long? = null
     ): Result<OAuthTokenMetadata> = runCatching {
         val accessKey = accessKey(connectorId)
         val refreshKey = refreshKey(connectorId)
+        val expiresKey = expiresKey(connectorId)
+        val refreshExpiresKey = refreshExpiresKey(connectorId)
         val previousAccess = vault.readSecret(accessKey)
         val previousRefresh = vault.readSecret(refreshKey) ?: previousRefreshToken
+        val previousExpires = vault.readSecret(expiresKey)
+        val previousRefreshExpires = vault.readSecret(refreshExpiresKey)
+            ?: previousRefreshExpiresAtEpochMs?.toString()
         val nextRefresh = tokens.refreshToken ?: previousRefresh
-
-        try {
-            if (nextRefresh != null && nextRefresh != previousRefresh) {
-                storeAndVerify(vault, refreshKey, nextRefresh)
-            }
-            storeAndVerify(vault, accessKey, tokens.accessToken)
-        } catch (error: Exception) {
-            restoreSecret(vault, accessKey, previousAccess)
-            restoreSecret(vault, refreshKey, previousRefresh)
-            throw IllegalStateException("OAuth credential could not be verified in Android Keystore.")
-        }
 
         val expiresAt = tokens.expiresInSeconds?.let { seconds ->
             runCatching { Math.addExact(nowEpochMs, Math.multiplyExact(seconds, 1000L)) }.getOrNull()
         }
         val refreshExpiresAt = tokens.refreshTokenExpiresInSeconds?.let { seconds ->
             runCatching { Math.addExact(nowEpochMs, Math.multiplyExact(seconds, 1000L)) }.getOrNull()
+        } ?: previousRefreshExpires?.toLongOrNull()
+
+        try {
+            if (nextRefresh != null && nextRefresh != previousRefresh) {
+                storeAndVerify(vault, refreshKey, nextRefresh)
+            }
+            storeAndVerify(vault, accessKey, tokens.accessToken)
+            storeAndVerify(vault, expiresKey, expiresAt?.toString() ?: "unknown")
+            storeAndVerify(vault, refreshExpiresKey, refreshExpiresAt?.toString() ?: "unknown")
+        } catch (error: Exception) {
+            restoreSecret(vault, accessKey, previousAccess)
+            restoreSecret(vault, refreshKey, previousRefresh)
+            restoreSecret(vault, expiresKey, previousExpires)
+            restoreSecret(vault, refreshExpiresKey, previousRefreshExpires)
+            throw IllegalStateException("OAuth credentials and expiry metadata could not be verified in Android Keystore.")
         }
+
         OAuthTokenMetadata(
             tokenType = tokens.tokenType,
             expiresAtEpochMs = expiresAt,
             refreshExpiresAtEpochMs = refreshExpiresAt,
             grantedScopes = tokens.grantedScopes,
             hasRefreshToken = nextRefresh != null
+        )
+    }
+
+    fun readMetadata(
+        vault: KeystoreSecretVault,
+        connectorId: String,
+        fallback: OAuthTokenMetadata
+    ): OAuthTokenMetadata {
+        val storedExpires = vault.readSecret(expiresKey(connectorId))
+        val storedRefreshExpires = vault.readSecret(refreshExpiresKey(connectorId))
+        return fallback.copy(
+            expiresAtEpochMs = storedExpires?.toLongOrNull() ?: if (storedExpires == null) fallback.expiresAtEpochMs else null,
+            refreshExpiresAtEpochMs = storedRefreshExpires?.toLongOrNull() ?: if (storedRefreshExpires == null) fallback.refreshExpiresAtEpochMs else null
         )
     }
 
@@ -349,6 +375,8 @@ object OAuthTokenVault {
     fun revokeLocal(vault: KeystoreSecretVault, connectorId: String) {
         vault.wipeSecret(accessKey(connectorId))
         vault.wipeSecret(refreshKey(connectorId))
+        vault.wipeSecret(expiresKey(connectorId))
+        vault.wipeSecret(refreshExpiresKey(connectorId))
     }
 
     private fun restoreSecret(vault: KeystoreSecretVault, key: String, previousValue: String?) {
