@@ -1721,7 +1721,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             else ->
                 "Deleted connector '${existing.name}' and wiped its Keystore secret."
         }
-        commitWorkspace {
+        commitWorkspace { ws ->
             ws.copy(
                 savedIntegrations = ws.savedIntegrations.filterNot {
                     it.id == connectorId && it.projectId == project.id
