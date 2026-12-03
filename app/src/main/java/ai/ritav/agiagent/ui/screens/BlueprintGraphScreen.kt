@@ -1368,6 +1368,9 @@ fun BlueprintGraphScreen(
                 viewModel.connectGitHubDeviceAuthorization(clientId, authorization, onWaiting)
             },
             onRefreshGitHubOAuth = { viewModel.refreshGitHubOAuth(it) },
+            onConfirmGitHubRemoteRevocation = {
+                viewModel.deleteIntegrationConnector(it, remoteRevocationConfirmed = true)
+            },
             onExecuteConsoleRequest = { req -> viewModel.executeApiConsoleRequest(req) },
             onFetchOpenApiUrl = { url -> viewModel.fetchOpenApiSpecFromUrl(url) },
             onSpawnHttpNode = { name, sub, cfg -> viewModel.spawnHttpNodeFromIntegration(name, sub, cfg) },

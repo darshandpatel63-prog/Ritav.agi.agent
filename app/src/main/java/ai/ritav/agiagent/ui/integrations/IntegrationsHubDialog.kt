@@ -70,6 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ai.ritav.agiagent.data.GitHubReadOnlyAction
 import ai.ritav.agiagent.data.GitHubDeviceAuthorization
+import ai.ritav.agiagent.data.GitHubOAuthRevocation
 import ai.ritav.agiagent.data.GitHubDeviceOAuth
 import ai.ritav.agiagent.data.GitHubOAuthScope
 import ai.ritav.agiagent.data.GitHubReadOnlyActions
@@ -116,6 +117,7 @@ fun IntegrationsHubDialog(
     onRequestGitHubDeviceAuthorization: suspend (String, List<GitHubOAuthScope>) -> Result<GitHubDeviceAuthorization>,
     onConnectGitHubDeviceAuthorization: suspend (String, GitHubDeviceAuthorization, (Long) -> Unit) -> Result<Unit>,
     onRefreshGitHubOAuth: (String) -> Unit,
+    onConfirmGitHubRemoteRevocation: (String) -> Unit,
     onExecuteConsoleRequest: suspend (UniversalApiRequest) -> UniversalApiResponse,
     onFetchOpenApiUrl: suspend (String) -> Result<ParsedOpenApiSpec>,
     onSpawnHttpNode: (
@@ -154,6 +156,8 @@ fun IntegrationsHubDialog(
     var githubDeviceBusy by remember { mutableStateOf(false) }
     var githubDeviceStatus by remember { mutableStateOf("") }
     var githubDeviceError by remember { mutableStateOf<String?>(null) }
+    var githubRemoteRevokeConnectorId by remember { mutableStateOf<String?>(null) }
+    var githubRemoteRevokeError by remember { mutableStateOf<String?>(null) }
 
     // --- Tab 2: Live REST / GraphQL Console State ---
     var consoleMethod by remember { mutableStateOf("GET") }
@@ -650,7 +654,12 @@ fun IntegrationsHubDialog(
                                                     onClick = { onDeleteConnector(conn.id) },
                                                     modifier = Modifier.size(34.dp)
                                                 ) {
-                                                    Icon(Icons.Default.Delete, contentDescription = "Delete connector", tint = BiolumCoral, modifier = Modifier.size(18.dp))
+                                                    Icon(
+                                                        Icons.Default.Delete,
+                                                        contentDescription = if (conn.usesOAuthTokens) "Remove local connector; GitHub authorization remains active" else "Delete connector",
+                                                        tint = BiolumCoral,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
                                                 }
                                             }
                                             Text(
@@ -673,6 +682,45 @@ fun IntegrationsHubDialog(
                                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
                                                 ) {
                                                     Text(if (isTesting) "Refreshing..." else "Refresh OAuth Token", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        val settingsUrl = GitHubOAuthRevocation.authorizationSettingsUrl(conn.oauthClientId).getOrElse {
+                                                            githubRemoteRevokeError = it.message ?: "GitHub access settings URL is invalid."
+                                                            return@OutlinedButton
+                                                        }
+                                                        runCatching {
+                                                            context.startActivity(
+                                                                Intent(Intent.ACTION_VIEW, Uri.parse(settingsUrl))
+                                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                            )
+                                                        }.onSuccess {
+                                                            githubRemoteRevokeError = null
+                                                        }.onFailure {
+                                                            githubRemoteRevokeError = "Could not open GitHub. Visit the official access settings in your browser."
+                                                        }
+                                                    },
+                                                    enabled = !isTesting && conn.oauthClientId.isNotBlank(),
+                                                    modifier = Modifier.testTag("open_github_oauth_settings_${conn.id}"),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                                ) {
+                                                    Text("Open GitHub access settings", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = { githubRemoteRevokeConnectorId = conn.id },
+                                                    enabled = !isTesting,
+                                                    modifier = Modifier.testTag("confirm_github_remote_revoke_${conn.id}"),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                                ) {
+                                                    Text("I've revoked access on GitHub", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                                Text(
+                                                    "Revoke Ritav in GitHub first. This app cannot verify the remote change; confirmation below only removes saved local access.",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = SolarAmber
+                                                )
+                                                githubRemoteRevokeError?.let { message ->
+                                                    Text(message, style = MaterialTheme.typography.labelSmall, color = BiolumCoral)
                                                 }
                                             }
                                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1211,6 +1259,33 @@ fun IntegrationsHubDialog(
         confirmButton = {},
         dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
     )
+
+    githubRemoteRevokeConnectorId?.let { connectorId ->
+        savedIntegrations.firstOrNull {
+            it.id == connectorId && it.usesOAuthTokens && it.preset == BuiltInConnectorPreset.GITHUB
+        }?.let { connector ->
+            AlertDialog(
+                onDismissRequest = { githubRemoteRevokeConnectorId = null },
+                title = { Text("Confirm GitHub access revocation") },
+                text = {
+                    Text(
+                        "Only continue after GitHub Settings shows this OAuth app as revoked. Ritav cannot independently verify that change. Continuing removes this connector and wipes its local access token, refresh token and expiry metadata."
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            onConfirmGitHubRemoteRevocation(connector.id)
+                            githubRemoteRevokeConnectorId = null
+                        }
+                    ) { Text("Confirm and remove locally") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { githubRemoteRevokeConnectorId = null }) { Text("Cancel") }
+                }
+            )
+        }
+    }
 }
 
 @Composable

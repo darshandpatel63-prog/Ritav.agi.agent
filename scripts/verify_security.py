@@ -89,6 +89,7 @@ def verify_personal_host_security() -> list[str]:
     oauth_pkce_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/OAuthPkce.kt"
     oauth_token_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/OAuthTokenClient.kt"
     github_device_oauth_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/GitHubDeviceOAuth.kt"
+    github_oauth_revocation_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/GitHubOAuthRevocation.kt"
     github_oauth_resolver_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/GitHubOAuthAccessTokenResolver.kt"
     connector_model_path = ROOT / "app/src/main/java/ai/ritav/agiagent/domain/Models.kt"
     personal_client = personal_client_path.read_text(encoding="utf-8", errors="ignore") if personal_client_path.exists() else ""
@@ -107,6 +108,7 @@ def verify_personal_host_security() -> list[str]:
     oauth_pkce = oauth_pkce_path.read_text(encoding="utf-8", errors="ignore") if oauth_pkce_path.exists() else ""
     oauth_token = oauth_token_path.read_text(encoding="utf-8", errors="ignore") if oauth_token_path.exists() else ""
     github_device_oauth = github_device_oauth_path.read_text(encoding="utf-8", errors="ignore") if github_device_oauth_path.exists() else ""
+    github_oauth_revocation = github_oauth_revocation_path.read_text(encoding="utf-8", errors="ignore") if github_oauth_revocation_path.exists() else ""
     github_oauth_resolver = github_oauth_resolver_path.read_text(encoding="utf-8", errors="ignore") if github_oauth_resolver_path.exists() else ""
     connector_model_source = connector_model_path.read_text(encoding="utf-8", errors="ignore") if connector_model_path.exists() else ""
     saved_connector_model = connector_model_source.partition("data class SavedIntegrationConnector")[2].partition("enum class LocalLlmBackend")[0]
@@ -147,6 +149,9 @@ def verify_personal_host_security() -> list[str]:
         "OAuth-managed GitHub API requests resolve a fresh token through the Keystore-backed resolver": "GitHubOAuthAccessTokenResolver.resolveAccessToken(connector, secretVault)" in connector_engine and "OAuthTokenVault.readAccessToken(vault, connector.id)" in github_oauth_resolver,
         "GitHub OAuth refresh is expiry-aware, request-scoped and serialized per connector": "lock.lock()" in github_oauth_resolver and "lock.unlock()" in github_oauth_resolver and "shouldRefreshAccessToken" in github_oauth_resolver and "GitHubDeviceOAuth.refreshAccessToken" in github_oauth_resolver,
         "OAuth expiry metadata is verified in Keystore and removed on local revoke": "storeAndVerify(vault, expiresKey" in oauth_token and "storeAndVerify(vault, refreshExpiresKey" in oauth_token and "vault.wipeSecret(expiresKey(connectorId))" in oauth_token and "vault.wipeSecret(refreshExpiresKey(connectorId))" in oauth_token,
+        "GitHub remote revoke opens only the official client-specific authorization settings page": "https://github.com/settings/connections/applications" in github_oauth_revocation and 'Regex("^[A-Za-z0-9._-]+$")' in github_oauth_revocation and "GitHubOAuthRevocation.authorizationSettingsUrl(conn.oauthClientId)" in integrations_ui,
+        "GitHub remote revoke requires explicit owner confirmation before local credential wipe": "onConfirmGitHubRemoteRevocation(connector.id)" in integrations_ui and "remoteRevocationConfirmed" in viewmodel and "User confirmed GitHub OAuth authorization was revoked in GitHub settings" in viewmodel,
+        "Ordinary local deletion clearly does not claim to revoke GitHub authorization": "this action does not revoke authorization in GitHub" in viewmodel,
         "GitHub OAuth consent requires an explicit user-approved device flow UI": "onRequestGitHubDeviceAuthorization" in integrations_ui and "onConnectGitHubDeviceAuthorization" in integrations_ui and "I've Approved on GitHub" in integrations_ui,
         "GitHub OAuth refresh UI is available and connector deletion wipes local tokens": "onRefreshGitHubOAuth(conn.id)" in integrations_ui and "existing.usesOAuthTokens" in viewmodel and "OAuthTokenVault.revokeLocal(vault, connectorId)" in viewmodel,
         "OAuth token exchange uses the authorization code and PKCE verifier for a public client": all(value in oauth_token for value in ['"grant_type", "authorization_code"', '"code_verifier"', '"client_id"']) and "client_secret" not in oauth_token,

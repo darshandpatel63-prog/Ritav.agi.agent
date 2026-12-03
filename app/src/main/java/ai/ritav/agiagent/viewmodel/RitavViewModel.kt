@@ -1694,27 +1694,61 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun deleteIntegrationConnector(connectorId: String) {
+    fun deleteIntegrationConnector(
+        connectorId: String,
+        remoteRevocationConfirmed: Boolean = false
+    ) {
         val project = _uiState.value.activeProject ?: return
-        val existing = _uiState.value.workspace.savedIntegrations.firstOrNull { it.id == connectorId } ?: return
+        val existing = _uiState.value.workspace.savedIntegrations.firstOrNull {
+            it.id == connectorId && it.projectId == project.id
+        } ?: return
+        if (remoteRevocationConfirmed && (
+                !existing.usesOAuthTokens ||
+                    existing.preset != BuiltInConnectorPreset.GITHUB
+                )
+        ) {
+            showBanner("Remote GitHub revocation confirmation is only valid for a saved GitHub OAuth connector.")
+            return
+        }
+
         vault.wipeSecret(IntegrationConnectorEngine.vaultSecretKey(connectorId))
         if (existing.usesOAuthTokens) OAuthTokenVault.revokeLocal(vault, connectorId)
-        commitWorkspace { ws ->
+        val auditSummary = when {
+            remoteRevocationConfirmed ->
+                "User confirmed GitHub OAuth authorization was revoked in GitHub settings; removed the connector and wiped local OAuth credentials."
+            existing.usesOAuthTokens ->
+                "Removed local GitHub OAuth connector and wiped local credentials; this action does not revoke authorization in GitHub."
+            else ->
+                "Deleted connector '${existing.name}' and wiped its Keystore secret."
+        }
+        commitWorkspace {
             ws.copy(
-                savedIntegrations = ws.savedIntegrations.filterNot { it.id == connectorId },
+                savedIntegrations = ws.savedIntegrations.filterNot {
+                    it.id == connectorId && it.projectId == project.id
+                },
                 audits = listOf(
                     AuditEvent(
                         id = "aud_${UUID.randomUUID().toString().take(6)}",
                         projectId = project.id,
                         category = "INTEGRATION_CONNECTOR",
-                        summary = "Deleted connector '${existing.name}' and wiped its Keystore secret.",
-                        provenance = "KeystoreSecretVault",
+                        summary = auditSummary,
+                        provenance = if (remoteRevocationConfirmed) {
+                            "User-confirmed GitHub Settings + KeystoreSecretVault"
+                        } else {
+                            "KeystoreSecretVault"
+                        },
                         timestampMs = System.currentTimeMillis()
                     )
                 ) + ws.audits
             )
         }
-        showBanner("Deleted '${existing.name}' & wiped Keystore secret.")
+        showBanner(
+            if (remoteRevocationConfirmed) {
+                "GitHub authorization marked as user-revoked; local connector and tokens wiped."
+            } else {
+                "Deleted '${existing.name}' & wiped Keystore secret."
+            }
+        )
     }
 
     fun testIntegrationConnector(connectorId: String) {
