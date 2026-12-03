@@ -119,6 +119,18 @@ object GitHubDeviceOAuth {
         }
     }
 
+    /** Refreshes a GitHub Device Flow token pair without any confidential app credential. */
+    suspend fun refreshAccessToken(
+        clientId: String,
+        refreshToken: String
+    ): Result<OAuthTokenSet> =
+        OAuthTokenClient.refreshAccessToken(
+            tokenEndpoint = TOKEN_ENDPOINT,
+            clientId = clientId,
+            refreshToken = refreshToken,
+            requestedScopes = emptyList()
+        )
+
     suspend fun pollDeviceAuthorization(
         clientId: String,
         authorization: GitHubDeviceAuthorization
@@ -210,7 +222,7 @@ object GitHubDeviceOAuth {
             "authorization_pending" -> return GitHubDevicePollResult.AuthorizationPending
             "slow_down" -> return GitHubDevicePollResult.SlowDown
             "access_denied" -> return GitHubDevicePollResult.AccessDenied
-            "expired_token" -> return GitHubDevicePollResult.Expired
+            "expired_token", "token_expired" -> return GitHubDevicePollResult.Expired
             null -> Unit
             else -> {
                 val error = stringField(root, "error").orEmpty()

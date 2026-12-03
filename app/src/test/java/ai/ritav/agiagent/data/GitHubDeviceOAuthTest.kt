@@ -65,9 +65,17 @@ class GitHubDeviceOAuthTest {
         assertTrue(result is GitHubDevicePollResult.Authorized)
         val tokens = (result as GitHubDevicePollResult.Authorized).tokens
         assertEquals("Bearer", tokens.tokenType)
+        assertEquals(28800L, tokens.expiresInSeconds)
+        assertEquals(15897600L, tokens.refreshTokenExpiresInSeconds)
         assertEquals(listOf("read:user", "repo"), tokens.grantedScopes)
         assertFalse(tokens.toString().contains("access-secret-value"))
         assertFalse(tokens.toString().contains("refresh-secret-value"))
+    }
+
+    @Test
+    fun deviceFlowParserAcceptsBothDocumentedExpiryErrorSpellings() {
+        assertTrue(GitHubDeviceOAuth.parseDevicePollResponse("""{"error":"expired_token"}""") is GitHubDevicePollResult.Expired)
+        assertTrue(GitHubDeviceOAuth.parseDevicePollResponse("""{"error":"token_expired"}""") is GitHubDevicePollResult.Expired)
     }
 
     @Test

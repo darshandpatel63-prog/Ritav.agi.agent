@@ -28,15 +28,17 @@ class OAuthTokenSet internal constructor(
     val refreshToken: String?,
     val tokenType: String,
     val expiresInSeconds: Long?,
+    val refreshTokenExpiresInSeconds: Long?,
     val grantedScopes: List<String>
 ) {
     override fun toString(): String =
-        "OAuthTokenSet(accessToken=<redacted>, refreshToken=<redacted>, tokenType=$tokenType, expiresInSeconds=$expiresInSeconds, grantedScopes=$grantedScopes)"
+        "OAuthTokenSet(accessToken=<redacted>, refreshToken=<redacted>, tokenType=$tokenType, expiresInSeconds=$expiresInSeconds, refreshTokenExpiresInSeconds=$refreshTokenExpiresInSeconds, grantedScopes=$grantedScopes)"
 }
 
 data class OAuthTokenMetadata(
     val tokenType: String,
     val expiresAtEpochMs: Long?,
+    val refreshExpiresAtEpochMs: Long?,
     val grantedScopes: List<String>,
     val hasRefreshToken: Boolean
 )
@@ -218,6 +220,12 @@ object OAuthTokenClient {
             expiresInSeconds in 1..MAX_LIFETIME_SECONDS)) {
             "OAuth token expiry is invalid."
         }
+        val refreshExpiresPrimitive = root["refresh_token_expires_in"] as? JsonPrimitive
+        val refreshTokenExpiresInSeconds = refreshExpiresPrimitive?.contentOrNull?.toLongOrNull()
+        require(refreshExpiresPrimitive == null || (refreshToken != null &&
+            refreshTokenExpiresInSeconds != null && refreshTokenExpiresInSeconds in 1..MAX_LIFETIME_SECONDS)) {
+            "OAuth refresh-token expiry is invalid."
+        }
 
         val scope = stringField("scope").orEmpty()
         val scopes = if (scope.isBlank()) emptyList() else scope.split(Regex("[,\\s]+")).filter { it.isNotBlank() }
@@ -230,6 +238,7 @@ object OAuthTokenClient {
             refreshToken = refreshToken,
             tokenType = "Bearer",
             expiresInSeconds = expiresInSeconds,
+            refreshTokenExpiresInSeconds = refreshTokenExpiresInSeconds,
             grantedScopes = scopes.distinct()
         )
     }
@@ -301,27 +310,31 @@ object OAuthTokenVault {
     ): Result<OAuthTokenMetadata> = runCatching {
         val accessKey = accessKey(connectorId)
         val refreshKey = refreshKey(connectorId)
-        val nextRefresh = tokens.refreshToken ?: previousRefreshToken
+        val previousAccess = vault.readSecret(accessKey)
+        val previousRefresh = vault.readSecret(refreshKey) ?: previousRefreshToken
+        val nextRefresh = tokens.refreshToken ?: previousRefresh
 
         try {
-            if (nextRefresh != null) {
+            if (nextRefresh != null && nextRefresh != previousRefresh) {
                 storeAndVerify(vault, refreshKey, nextRefresh)
-            } else {
-                vault.wipeSecret(refreshKey)
             }
             storeAndVerify(vault, accessKey, tokens.accessToken)
         } catch (error: Exception) {
-            vault.wipeSecret(accessKey)
-            if (tokens.refreshToken != null) vault.wipeSecret(refreshKey)
+            restoreSecret(vault, accessKey, previousAccess)
+            restoreSecret(vault, refreshKey, previousRefresh)
             throw IllegalStateException("OAuth credential could not be verified in Android Keystore.")
         }
 
         val expiresAt = tokens.expiresInSeconds?.let { seconds ->
             runCatching { Math.addExact(nowEpochMs, Math.multiplyExact(seconds, 1000L)) }.getOrNull()
         }
+        val refreshExpiresAt = tokens.refreshTokenExpiresInSeconds?.let { seconds ->
+            runCatching { Math.addExact(nowEpochMs, Math.multiplyExact(seconds, 1000L)) }.getOrNull()
+        }
         OAuthTokenMetadata(
             tokenType = tokens.tokenType,
             expiresAtEpochMs = expiresAt,
+            refreshExpiresAtEpochMs = refreshExpiresAt,
             grantedScopes = tokens.grantedScopes,
             hasRefreshToken = nextRefresh != null
         )
@@ -336,6 +349,15 @@ object OAuthTokenVault {
     fun revokeLocal(vault: KeystoreSecretVault, connectorId: String) {
         vault.wipeSecret(accessKey(connectorId))
         vault.wipeSecret(refreshKey(connectorId))
+    }
+
+    private fun restoreSecret(vault: KeystoreSecretVault, key: String, previousValue: String?) {
+        if (previousValue == null) {
+            vault.wipeSecret(key)
+            return
+        }
+        runCatching { storeAndVerify(vault, key, previousValue) }
+            .onFailure { vault.wipeSecret(key) }
     }
 
     private fun storeAndVerify(vault: KeystoreSecretVault, key: String, value: String) {
