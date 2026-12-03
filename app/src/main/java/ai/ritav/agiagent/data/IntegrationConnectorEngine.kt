@@ -453,10 +453,16 @@ object IntegrationConnectorEngine {
             if (connector.usesOAuthTokens) {
                 val secretVault = vault ?: return@withContext UniversalApiResponse(
                     success = false,
-                    errorMessage = "GitHub OAuth credentials are unavailable. Reconnect the account.",
+                    errorMessage = "OAuth credentials are unavailable. Reconnect the provider account.",
                     locationLabel = "OAuth Token Guard"
                 )
-                val tokenResult = GitHubOAuthAccessTokenResolver.resolveAccessToken(connector, secretVault)
+                val tokenResult = when (connector.preset) {
+                    BuiltInConnectorPreset.GITHUB ->
+                        GitHubOAuthAccessTokenResolver.resolveAccessToken(connector, secretVault)
+                    BuiltInConnectorPreset.SLACK_WEB_API ->
+                        SlackOAuthAccessTokenResolver.resolveAccessToken(connector, secretVault)
+                    else -> Result.failure(IllegalStateException("This OAuth provider is not enabled for connector dispatch."))
+                }
                 val tokenFailure = tokenResult.exceptionOrNull()
                 if (tokenFailure != null) {
                     return@withContext UniversalApiResponse(
@@ -475,7 +481,7 @@ object IntegrationConnectorEngine {
         if (connector != null && connector.authType != ConnectorAuthType.NONE && rawSecret.isBlank()) {
             return@withContext UniversalApiResponse(
                 success = false,
-                errorMessage = if (connector?.usesOAuthTokens == true) "GitHub OAuth access token is unavailable. Reconnect or refresh the authorization." else "Connector credential is unavailable in Android Keystore. Re-enter it before retrying.",
+                errorMessage = if (connector?.usesOAuthTokens == true) "OAuth access token is unavailable. Reconnect the provider account." else "Connector credential is unavailable in Android Keystore. Re-enter it before retrying.",
                 locationLabel = "Connector Credential Guard"
             )
         }
