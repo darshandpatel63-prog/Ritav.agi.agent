@@ -58,6 +58,7 @@ object OAuthPkce {
         "client_id",
         "redirect_uri",
         "scope",
+        "user_scope",
         "state",
         "code_challenge",
         "code_challenge_method"
@@ -76,7 +77,8 @@ object OAuthPkce {
         clientId: String,
         redirectUri: String,
         scopes: List<String>,
-        random: SecureRandom = SecureRandom()
+        random: SecureRandom = SecureRandom(),
+        scopeParameterName: String = "scope"
     ): Result<OAuthPkceSession> = runCatching {
         require(clientId.isNotBlank() && clientId.length <= MAX_CLIENT_ID_LENGTH &&
             clientId.none { it.isWhitespace() || it.isISOControl() }) {
@@ -94,6 +96,9 @@ object OAuthPkce {
         }
 
         validateRegisteredRedirectUri(redirectUri)
+        require(scopeParameterName in setOf("scope", "user_scope")) {
+            "OAuth scope parameter name is not supported."
+        }
         require(scopes.size <= MAX_SCOPE_COUNT &&
             scopes.all { scope ->
                 scope.isNotBlank() && scope.length <= MAX_SCOPE_LENGTH &&
@@ -114,7 +119,7 @@ object OAuthPkce {
             .addQueryParameter("client_id", clientId)
             .addQueryParameter("redirect_uri", redirectUri)
             .apply {
-                if (scopes.isNotEmpty()) addQueryParameter("scope", scopes.joinToString(" "))
+                if (scopes.isNotEmpty()) addQueryParameter(scopeParameterName, scopes.joinToString(" "))
             }
             .addQueryParameter("state", state)
             .addQueryParameter("code_challenge", challenge)

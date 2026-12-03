@@ -206,8 +206,10 @@ object OAuthTokenClient {
 
         val tokenType = stringField("token_type")
             ?: throw IllegalArgumentException("OAuth token response omitted the token type.")
-        require(tokenType.equals("Bearer", ignoreCase = true)) {
-            "Only Bearer OAuth access tokens are currently supported."
+        val normalizedTokenType = when {
+            tokenType.equals("Bearer", ignoreCase = true) -> "Bearer"
+            tokenType.equals("user", ignoreCase = true) -> "user"
+            else -> throw IllegalArgumentException("OAuth token type is not supported.")
         }
 
         val refreshToken = stringField("refresh_token")?.also {
@@ -236,7 +238,7 @@ object OAuthTokenClient {
         OAuthTokenSet(
             accessToken = accessToken,
             refreshToken = refreshToken,
-            tokenType = "Bearer",
+            tokenType = normalizedTokenType,
             expiresInSeconds = expiresInSeconds,
             refreshTokenExpiresInSeconds = refreshTokenExpiresInSeconds,
             grantedScopes = scopes.distinct()

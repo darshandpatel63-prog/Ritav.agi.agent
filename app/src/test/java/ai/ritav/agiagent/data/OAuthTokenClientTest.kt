@@ -57,6 +57,18 @@ class OAuthTokenClientTest {
     }
 
     @Test
+    fun parsesSlackPublicClientUserTokenWithoutExposingCredentials() {
+        val tokens = OAuthTokenClient.parseTokenResponse(
+            """{"access_token":"xoxp-user-token","refresh_token":"xoxe-refresh-token","token_type":"user","expires_in":43200,"scope":"chat:write,users:read"}"""
+        ).getOrThrow()
+        assertEquals("user", tokens.tokenType)
+        assertEquals(43200L, tokens.expiresInSeconds)
+        assertEquals(listOf("chat:write", "users:read"), tokens.grantedScopes)
+        assertFalse(tokens.toString().contains("xoxp-user-token"))
+        assertFalse(tokens.toString().contains("xoxe-refresh-token"))
+    }
+
+    @Test
     fun acceptsRefreshResponseThatOmitsRotatedRefreshToken() {
         val tokens = OAuthTokenClient.parseTokenResponse(
             """{"access_token":"new-access-token","token_type":"bearer","expires_in":"1800"}"""
@@ -71,6 +83,7 @@ class OAuthTokenClientTest {
     fun rejectsMissingAccessTokenUnsupportedTokenTypeAndInvalidExpiry() {
         assertTrue(OAuthTokenClient.parseTokenResponse("""{"token_type":"Bearer"}""").isFailure)
         assertTrue(OAuthTokenClient.parseTokenResponse("""{"access_token":"access-token","token_type":"MAC"}""").isFailure)
+        assertTrue(OAuthTokenClient.parseTokenResponse("""{"access_token":"xoxb-token","token_type":"bot"}""").isFailure)
         assertTrue(OAuthTokenClient.parseTokenResponse("""{"access_token":"access-token","token_type":"Bearer","expires_in":-1}""").isFailure)
     }
 

@@ -42,6 +42,26 @@ class OAuthPkceTest {
     }
 
     @Test
+    fun supportsSlackUserScopeParameterWithoutAddingBotScope() {
+        val session = OAuthPkce.createAuthorizationSession(
+            authorizationEndpoint = "https://slack.com/oauth/v2/authorize",
+            clientId = "123.456",
+            redirectUri = "ai.ritav.agiagent:/oauth/slack",
+            scopes = listOf("chat:write", "users:read"),
+            scopeParameterName = "user_scope"
+        ).getOrThrow()
+        val url = session.authorizationUrl.toHttpUrlOrNull()!!
+        assertEquals("chat:write users:read", url.queryParameter("user_scope"))
+        assertEquals(null, url.queryParameter("scope"))
+        assertEquals("S256", url.queryParameter("code_challenge_method"))
+        assertTrue(OAuthPkce.validateCallback(
+            "ai.ritav.agiagent:/oauth/slack?code=sample&state=${session.state}",
+            "ai.ritav.agiagent:/oauth/slack",
+            session.state
+        ) is OAuthCallbackResult.Authorized)
+    }
+
+    @Test
     fun acceptsOnlyMatchingRedirectAndState() {
         val session = session()
         val callback = "$redirectUri?code=one-time-code&state=${session.state}"
