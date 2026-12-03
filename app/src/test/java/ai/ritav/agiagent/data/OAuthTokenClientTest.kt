@@ -69,6 +69,33 @@ class OAuthTokenClientTest {
     }
 
     @Test
+    fun prefersNestedSlackUserTokenOverTopLevelBotToken() {
+        val tokens = OAuthTokenClient.parseTokenResponse(
+            """{
+              "ok": true,
+              "access_token": "xoxb-bot-token",
+              "token_type": "bot",
+              "expires_in": 43200,
+              "refresh_token": "xoxe-bot-refresh",
+              "authed_user": {
+                "id": "U12345",
+                "scope": "chat:write,users:read",
+                "access_token": "xoxp-user-token",
+                "token_type": "user",
+                "expires_in": 43200,
+                "refresh_token": "xoxe-user-refresh"
+              }
+            }"""
+        ).getOrThrow()
+        assertEquals("user", tokens.tokenType)
+        assertEquals("xoxp-user-token", tokens.accessToken)
+        assertEquals("xoxe-user-refresh", tokens.refreshToken)
+        assertEquals(listOf("chat:write", "users:read"), tokens.grantedScopes)
+        assertFalse(tokens.toString().contains("xoxp-user-token"))
+        assertFalse(tokens.toString().contains("xoxb-bot-token"))
+    }
+
+    @Test
     fun acceptsRefreshResponseThatOmitsRotatedRefreshToken() {
         val tokens = OAuthTokenClient.parseTokenResponse(
             """{"access_token":"new-access-token","token_type":"bearer","expires_in":"1800"}"""

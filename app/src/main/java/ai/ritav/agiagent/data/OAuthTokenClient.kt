@@ -192,19 +192,31 @@ object OAuthTokenClient {
         }
         val root = parser.parseToJsonElement(rawJson) as? JsonObject
             ?: throw IllegalArgumentException("OAuth token response is not a JSON object.")
+        val okValue = (root["ok"] as? JsonPrimitive)?.contentOrNull
+        require(okValue != "false") { "OAuth provider rejected the authorization request." }
 
-        fun stringField(name: String): String? {
-            val value = root[name] as? JsonPrimitive ?: return null
+        fun stringField(source: JsonObject, name: String): String? {
+            val value = source[name] as? JsonPrimitive ?: return null
             return value.takeIf { it.isString }?.contentOrNull
         }
 
-        val accessToken = stringField("access_token")
+        // Slack may return a top-level bot token alongside a separate authed_user
+        // user token. Prefer that nested user credential so a bot token can never
+        // be mistaken for the public-client user token.
+        val nestedUser = root["authed_user"] as? JsonObject
+        val tokenSource = if (
+            nestedUser != null &&
+            stringField(nestedUser, "token_type").equals("user", ignoreCase = true) &&
+            !stringField(nestedUser, "access_token").isNullOrBlank()
+        ) nestedUser else root
+
+        val accessToken = stringField(tokenSource, "access_token")
             ?: throw IllegalArgumentException("OAuth token response omitted the access token.")
         require(isSafeSecretInput(accessToken, MAX_TOKEN_LENGTH)) {
             "OAuth access token is invalid."
         }
 
-        val tokenType = stringField("token_type")
+        val tokenType = stringField(tokenSource, "token_type")
             ?: throw IllegalArgumentException("OAuth token response omitted the token type.")
         val normalizedTokenType = when {
             tokenType.equals("Bearer", ignoreCase = true) -> "Bearer"
@@ -212,24 +224,24 @@ object OAuthTokenClient {
             else -> throw IllegalArgumentException("OAuth token type is not supported.")
         }
 
-        val refreshToken = stringField("refresh_token")?.also {
+        val refreshToken = stringField(tokenSource, "refresh_token")?.also {
             require(isSafeSecretInput(it, MAX_TOKEN_LENGTH)) { "OAuth refresh token is invalid." }
         }
 
-        val expiresPrimitive = root["expires_in"] as? JsonPrimitive
+        val expiresPrimitive = tokenSource["expires_in"] as? JsonPrimitive
         val expiresInSeconds = expiresPrimitive?.contentOrNull?.toLongOrNull()
         require(expiresPrimitive == null || (expiresInSeconds != null &&
             expiresInSeconds in 1..MAX_LIFETIME_SECONDS)) {
             "OAuth token expiry is invalid."
         }
-        val refreshExpiresPrimitive = root["refresh_token_expires_in"] as? JsonPrimitive
+        val refreshExpiresPrimitive = tokenSource["refresh_token_expires_in"] as? JsonPrimitive
         val refreshTokenExpiresInSeconds = refreshExpiresPrimitive?.contentOrNull?.toLongOrNull()
         require(refreshExpiresPrimitive == null || (refreshToken != null &&
             refreshTokenExpiresInSeconds != null && refreshTokenExpiresInSeconds in 1..MAX_LIFETIME_SECONDS)) {
             "OAuth refresh-token expiry is invalid."
         }
 
-        val scope = stringField("scope").orEmpty()
+        val scope = stringField(tokenSource, "scope").orEmpty()
         val scopes = if (scope.isBlank()) emptyList() else scope.split(Regex("[,\\s]+")).filter { it.isNotBlank() }
         require(scopes.size <= 100 && scopes.all { scope -> scope.length <= 256 && scope.none { it.isISOControl() } }) {
             "OAuth granted scopes are invalid."
