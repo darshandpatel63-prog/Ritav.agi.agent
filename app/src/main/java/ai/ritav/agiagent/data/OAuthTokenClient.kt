@@ -8,7 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.content
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -193,7 +193,7 @@ object OAuthTokenClient {
 
         fun stringField(name: String): String? {
             val value = root[name] as? JsonPrimitive ?: return null
-            return value.takeIf { it.isString }?.content
+            return value.takeIf { it.isString }?.contentOrNull
         }
 
         val accessToken = stringField("access_token")
@@ -213,7 +213,7 @@ object OAuthTokenClient {
         }
 
         val expiresPrimitive = root["expires_in"] as? JsonPrimitive
-        val expiresInSeconds = expiresPrimitive?.content?.toLongOrNull()
+        val expiresInSeconds = expiresPrimitive?.contentOrNull?.toLongOrNull()
         require(expiresPrimitive == null || (expiresInSeconds != null &&
             expiresInSeconds in 1..MAX_LIFETIME_SECONDS)) {
             "OAuth token expiry is invalid."
