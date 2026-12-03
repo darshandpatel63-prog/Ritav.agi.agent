@@ -80,7 +80,7 @@ Delivered increments:
 - GitHub fixed GET-only shortcuts for repositories, repository details, issues, pull requests, commits, workflow runs, individual run details, jobs and artifact metadata.
 - An 18-target desktop launch catalog spanning IDEs, creative software, API clients, game engines and Steam, with controller and host-side capability checks.
 - Approved desktop project opening for supported IDEs and selected creative/game-engine project formats, constrained by owner-configured project roots.
-- OAuth 2.0 Authorization Code + PKCE (S256) generation, callback state/redirect validation, public-client token exchange, Bearer-token response parsing, refresh request construction, verified Android Keystore token storage, and GitHub Device Flow request/poll protocol primitives. These are not yet wired to provider consent screens or saved connector execution.
+- OAuth 2.0 Authorization Code + PKCE (S256) generation, callback state/redirect validation, public-client token exchange, Bearer-token response parsing, refresh request construction, verified Android Keystore token storage, and GitHub Device Flow request/poll and refresh-token rotation/expiry primitives. These are not yet wired to provider consent screens or saved connector execution.
 
 Still required before Phase 8 can close:
 - Provider consent UI and browser/verification flow wiring (including owner-registered GitHub Device Flow client IDs), provider-specific token refresh scheduling/rotation/recovery and provider-side revocation where supported.

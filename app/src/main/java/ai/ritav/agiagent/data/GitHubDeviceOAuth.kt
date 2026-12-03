@@ -142,7 +142,7 @@ object GitHubDeviceOAuth {
                 .header("Cache-Control", "no-store")
                 .post(buildDeviceTokenForm(clientId, authorization.deviceCode))
                 .build()
-            executeJsonRequest(request).mapCatching(::parseDevicePollResponse)
+            executeJsonRequest(request, acceptProviderErrorResponse = true).mapCatching(::parseDevicePollResponse)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -157,13 +157,17 @@ object GitHubDeviceOAuth {
         onWaiting: (nextIntervalSeconds: Long) -> Unit = {}
     ): Result<OAuthTokenSet> {
         var interval = authorization.intervalSeconds
-        val deadline = System.currentTimeMillis() + authorization.expiresInSeconds * 1000L
+        val deadlineNanos = System.nanoTime() + authorization.expiresInSeconds * 1_000_000_000L
         while (true) {
-            val remainingMs = deadline - System.currentTimeMillis()
-            if (remainingMs <= 0L) {
+            val remainingNanos = deadlineNanos - System.nanoTime()
+            if (remainingNanos <= 0L) {
                 return Result.failure(IllegalStateException("GitHub device authorization expired. Start again."))
             }
-            delay(minOf(interval * 1000L, remainingMs))
+            val waitMs = minOf(interval * 1000L, (remainingNanos / 1_000_000L).coerceAtLeast(1L))
+            delay(waitMs)
+            if (System.nanoTime() >= deadlineNanos) {
+                return Result.failure(IllegalStateException("GitHub device authorization expired. Start again."))
+            }
             when (val result = pollDeviceAuthorization(clientId, authorization).getOrElse {
                 return Result.failure(it)
             }) {
@@ -235,10 +239,13 @@ object GitHubDeviceOAuth {
         return GitHubDevicePollResult.Authorized(tokens)
     }
 
-    private fun executeJsonRequest(request: Request): Result<String> = runCatching {
+    private fun executeJsonRequest(
+        request: Request,
+        acceptProviderErrorResponse: Boolean = false
+    ): Result<String> = runCatching {
         http.newCall(request).execute().use { response ->
             val body = BoundedHttpResponseReader.readUtf8(response.body, MAX_RESPONSE_BYTES)
-            if (!response.isSuccessful) {
+            if (!response.isSuccessful && !acceptProviderErrorResponse) {
                 throw IOException("GitHub OAuth endpoint rejected the request (HTTP ${response.code}).")
             }
             body
