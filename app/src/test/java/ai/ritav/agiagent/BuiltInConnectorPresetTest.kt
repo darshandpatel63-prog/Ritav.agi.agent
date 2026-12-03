@@ -4,6 +4,7 @@ import ai.ritav.agiagent.data.GitHubReadOnlyAction
 import ai.ritav.agiagent.data.GitHubReadOnlyActions
 import ai.ritav.agiagent.domain.BuiltInConnectorPreset
 import ai.ritav.agiagent.domain.ConnectorAuthType
+import ai.ritav.agiagent.domain.SavedIntegrationConnector
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -21,6 +22,38 @@ class BuiltInConnectorPresetTest {
         assertEquals("2026-03-10", github.defaultHeaders["X-GitHub-Api-Version"])
         assertEquals("/user", github.testPath)
         assertEquals("GET", github.defaultMethod)
+    }
+
+    @Test
+    fun savedGitHubOAuthConnectorStoresOnlyPublicMetadataAndDefaultsOffForExistingConnectors() {
+        val legacy = SavedIntegrationConnector(
+            id = "conn_legacy",
+            projectId = "project",
+            name = "GitHub PAT",
+            baseUrl = BuiltInConnectorPreset.GITHUB.defaultBaseUrl
+        )
+        assertFalse(legacy.usesOAuthTokens)
+        assertFalse(legacy.oauthHasRefreshToken)
+
+        val oauth = SavedIntegrationConnector(
+            id = "oauth_github_test",
+            projectId = "project",
+            name = "GitHub OAuth",
+            preset = BuiltInConnectorPreset.GITHUB,
+            baseUrl = BuiltInConnectorPreset.GITHUB.defaultBaseUrl,
+            authType = ConnectorAuthType.BEARER_TOKEN,
+            usesOAuthTokens = true,
+            oauthClientId = "public-client-id",
+            oauthExpiresAtEpochMs = 1_900_000_000_000L,
+            oauthRefreshExpiresAtEpochMs = 2_000_000_000_000L,
+            oauthGrantedScopes = listOf("read:user", "offline_access")
+        )
+        assertTrue(oauth.usesOAuthTokens)
+        assertTrue(oauth.oauthHasRefreshToken)
+        assertEquals("public-client-id", oauth.oauthClientId)
+        assertEquals(listOf("read:user", "offline_access"), oauth.oauthGrantedScopes)
+        assertFalse(oauth.toString().contains("access_token"))
+        assertFalse(oauth.toString().contains("refresh_token"))
     }
 
     @Test

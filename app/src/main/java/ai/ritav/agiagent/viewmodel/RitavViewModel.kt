@@ -20,6 +20,9 @@ import ai.ritav.agiagent.data.DeviceTelemetryProvider
 import ai.ritav.agiagent.data.DocumentIngestOutcome
 import ai.ritav.agiagent.data.EcosystemMarketplaceEngine
 import ai.ritav.agiagent.data.IntegrationConnectorEngine
+import ai.ritav.agiagent.data.GitHubDeviceAuthorization
+import ai.ritav.agiagent.data.GitHubDeviceOAuth
+import ai.ritav.agiagent.data.OAuthTokenVault
 import ai.ritav.agiagent.data.KeyTestOutcome
 import ai.ritav.agiagent.data.KnowledgeRagEngine
 import ai.ritav.agiagent.data.LocalAndByokIntelligenceRepository
@@ -1569,10 +1572,132 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
         showBanner("Saved connector '${connector.name}' (credentials encrypted in Android Keystore).")
     }
 
+    suspend fun connectGitHubDeviceAuthorization(
+        clientId: String,
+        authorization: GitHubDeviceAuthorization,
+        onWaiting: (Long) -> Unit
+    ): Result<Unit> {
+        val initialState = _uiState.value
+        val project = initialState.activeProject
+            ?: return Result.failure(IllegalStateException("Select a project before connecting GitHub."))
+        if (project.isLocalOnly) {
+            return Result.failure(IllegalStateException("GitHub OAuth is blocked while this project is LOCAL-ONLY."))
+        }
+        if (clientId.isBlank()) {
+            return Result.failure(IllegalArgumentException("Enter your registered GitHub OAuth App Client ID."))
+        }
+
+        val tokens = GitHubDeviceOAuth.awaitAuthorization(clientId.trim(), authorization, onWaiting)
+            .getOrElse { return Result.failure(it) }
+
+        val currentProject = _uiState.value.activeProject
+        if (currentProject == null || currentProject.id != project.id || currentProject.isLocalOnly) {
+            return Result.failure(IllegalStateException("Active project changed during GitHub authorization. Nothing was saved."))
+        }
+
+        val connectorId = "oauth_github_${UUID.randomUUID().toString().take(8)}"
+        val metadata = OAuthTokenVault.store(vault, connectorId, tokens).getOrElse {
+            return Result.failure(IllegalStateException("GitHub credentials could not be verified in Android Keystore."))
+        }
+        val connector = SavedIntegrationConnector(
+            id = connectorId,
+            projectId = project.id,
+            name = "GitHub (${project.name})",
+            preset = BuiltInConnectorPreset.GITHUB,
+            baseUrl = BuiltInConnectorPreset.GITHUB.defaultBaseUrl,
+            authType = ConnectorAuthType.BEARER_TOKEN,
+            authHeaderName = "Authorization",
+            maskedSecretTail = "",
+            defaultHeaders = BuiltInConnectorPreset.GITHUB.defaultHeaders,
+            usesOAuthTokens = true,
+            oauthClientId = clientId.trim(),
+            oauthExpiresAtEpochMs = metadata.expiresAtEpochMs,
+            oauthRefreshExpiresAtEpochMs = metadata.refreshExpiresAtEpochMs,
+            oauthGrantedScopes = metadata.grantedScopes,
+            oauthHasRefreshToken = metadata.hasRefreshToken,
+            lastTestStatus = "OAuth connected"
+        )
+        commitWorkspace(recordUndo = false) { ws ->
+            if (ws.activeProjectId != project.id) ws else ws.copy(
+                savedIntegrations = listOf(connector) + ws.savedIntegrations,
+                audits = listOf(
+                    AuditEvent(
+                        id = "aud_${UUID.randomUUID().toString().take(6)}",
+                        projectId = project.id,
+                        category = "INTEGRATION_CONNECTOR",
+                        summary = "Connected GitHub OAuth Device Flow with ${metadata.grantedScopes.size} granted scope(s).",
+                        provenance = "GitHub OAuth + KeystoreSecretVault",
+                        timestampMs = System.currentTimeMillis()
+                    )
+                ) + ws.audits
+            )
+        }
+        if (_uiState.value.workspace.savedIntegrations.none { it.id == connectorId }) {
+            OAuthTokenVault.revokeLocal(vault, connectorId)
+            return Result.failure(IllegalStateException("Project changed before the GitHub connector could be saved."))
+        }
+        showBanner("GitHub connected securely. Access and refresh tokens are stored in Android Keystore.")
+        return Result.success(Unit)
+    }
+
+    fun refreshGitHubOAuth(connectorId: String) {
+        val state = _uiState.value
+        val project = state.activeProject ?: return
+        val connector = state.workspace.savedIntegrations.firstOrNull {
+            it.id == connectorId && it.projectId == project.id && it.usesOAuthTokens &&
+                it.preset == BuiltInConnectorPreset.GITHUB && it.enabled
+        } ?: return
+        if (project.isLocalOnly) {
+            showBanner("GitHub OAuth refresh is blocked for LOCAL-ONLY projects.")
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(testingConnectorId = connectorId) }
+            try {
+                val refreshToken = OAuthTokenVault.readRefreshToken(vault, connectorId)
+                if (refreshToken.isNullOrBlank()) {
+                    showBanner("No GitHub refresh token is available. Reconnect the account.")
+                    return@launch
+                }
+                val refreshed = GitHubDeviceOAuth.refreshAccessToken(connector.oauthClientId, refreshToken)
+                    .getOrElse {
+                        showBanner(it.message ?: "GitHub OAuth refresh failed.")
+                        return@launch
+                    }
+                val metadata = OAuthTokenVault.store(
+                    vault = vault,
+                    connectorId = connectorId,
+                    tokens = refreshed,
+                    previousRefreshToken = refreshToken
+                ).getOrElse {
+                    showBanner("GitHub token rotation could not be verified in Keystore. Previous credentials were restored where possible.")
+                    return@launch
+                }
+                commitWorkspace(recordUndo = false) { ws ->
+                    ws.copy(savedIntegrations = ws.savedIntegrations.map { current ->
+                        if (current.id == connectorId && current.projectId == project.id) current.copy(
+                            oauthExpiresAtEpochMs = metadata.expiresAtEpochMs,
+                            oauthRefreshExpiresAtEpochMs = metadata.refreshExpiresAtEpochMs ?: current.oauthRefreshExpiresAtEpochMs,
+                            oauthGrantedScopes = metadata.grantedScopes.ifEmpty { current.oauthGrantedScopes },
+                            oauthHasRefreshToken = metadata.hasRefreshToken,
+                            lastTestStatus = "OAuth refreshed",
+                            lastTestedAtMs = System.currentTimeMillis()
+                        ) else current
+                    })
+                }
+                showBanner("GitHub OAuth token refreshed and Keystore credentials verified.")
+            } finally {
+                _uiState.update { if (it.testingConnectorId == connectorId) it.copy(testingConnectorId = null) else it }
+            }
+        }
+    }
+
     fun deleteIntegrationConnector(connectorId: String) {
         val project = _uiState.value.activeProject ?: return
         val existing = _uiState.value.workspace.savedIntegrations.firstOrNull { it.id == connectorId } ?: return
         vault.wipeSecret(IntegrationConnectorEngine.vaultSecretKey(connectorId))
+        if (existing.usesOAuthTokens) OAuthTokenVault.revokeLocal(vault, connectorId)
         commitWorkspace { ws ->
             ws.copy(
                 savedIntegrations = ws.savedIntegrations.filterNot { it.id == connectorId },

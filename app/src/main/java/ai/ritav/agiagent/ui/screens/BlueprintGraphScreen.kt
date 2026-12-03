@@ -122,6 +122,7 @@ import ai.ritav.agiagent.ui.graph.WorkflowPortabilityDialog
 import ai.ritav.agiagent.ui.knowledge.KnowledgeHubAndTeamDialog
 import ai.ritav.agiagent.ui.graph.WorkflowRunTriggerDialog
 import ai.ritav.agiagent.ui.integrations.IntegrationsHubDialog
+import ai.ritav.agiagent.data.GitHubDeviceOAuth
 import ai.ritav.agiagent.ui.models.ModelRegistryAndBudgetsDialog
 import ai.ritav.agiagent.ui.theme.BiolumCoral
 import ai.ritav.agiagent.ui.theme.ElectricCyan
@@ -1360,6 +1361,13 @@ fun BlueprintGraphScreen(
             },
             onTestConnector = { viewModel.testIntegrationConnector(it) },
             onDeleteConnector = { viewModel.deleteIntegrationConnector(it) },
+            onRequestGitHubDeviceAuthorization = { clientId, scopes ->
+                GitHubDeviceOAuth.requestDeviceAuthorization(clientId, scopes)
+            },
+            onConnectGitHubDeviceAuthorization = { clientId, authorization, onWaiting ->
+                viewModel.connectGitHubDeviceAuthorization(clientId, authorization, onWaiting)
+            },
+            onRefreshGitHubOAuth = { viewModel.refreshGitHubOAuth(it) },
             onExecuteConsoleRequest = { req -> viewModel.executeApiConsoleRequest(req) },
             onFetchOpenApiUrl = { url -> viewModel.fetchOpenApiSpecFromUrl(url) },
             onSpawnHttpNode = { name, sub, cfg -> viewModel.spawnHttpNodeFromIntegration(name, sub, cfg) },

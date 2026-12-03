@@ -1,5 +1,9 @@
 package ai.ritav.agiagent.ui.integrations
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -65,6 +69,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ai.ritav.agiagent.data.GitHubReadOnlyAction
+import ai.ritav.agiagent.data.GitHubDeviceAuthorization
+import ai.ritav.agiagent.data.GitHubDeviceOAuth
+import ai.ritav.agiagent.data.GitHubOAuthScope
 import ai.ritav.agiagent.data.GitHubReadOnlyActions
 import ai.ritav.agiagent.data.IntegrationConnectorEngine
 import ai.ritav.agiagent.data.OpenApiEndpointAction
@@ -106,6 +113,9 @@ fun IntegrationsHubDialog(
     ) -> Unit,
     onTestConnector: (String) -> Unit,
     onDeleteConnector: (String) -> Unit,
+    onRequestGitHubDeviceAuthorization: suspend (String, List<GitHubOAuthScope>) -> Result<GitHubDeviceAuthorization>,
+    onConnectGitHubDeviceAuthorization: suspend (String, GitHubDeviceAuthorization, (Long) -> Unit) -> Result<Unit>,
+    onRefreshGitHubOAuth: (String) -> Unit,
     onExecuteConsoleRequest: suspend (UniversalApiRequest) -> UniversalApiResponse,
     onFetchOpenApiUrl: suspend (String) -> Result<ParsedOpenApiSpec>,
     onSpawnHttpNode: (
@@ -135,6 +145,15 @@ fun IntegrationsHubDialog(
         )
     }
     var connIsLocalServer by remember { mutableStateOf(false) }
+
+    // GitHub Device Flow state is ephemeral and never saved to workspace.
+    var githubClientId by remember { mutableStateOf("") }
+    var githubPendingClientId by remember { mutableStateOf<String?>(null) }
+    var githubRequestedScopes by remember { mutableStateOf(GitHubDeviceOAuth.defaultScopes().toSet()) }
+    var githubDeviceAuthorization by remember { mutableStateOf<GitHubDeviceAuthorization?>(null) }
+    var githubDeviceBusy by remember { mutableStateOf(false) }
+    var githubDeviceStatus by remember { mutableStateOf("") }
+    var githubDeviceError by remember { mutableStateOf<String?>(null) }
 
     // --- Tab 2: Live REST / GraphQL Console State ---
     var consoleMethod by remember { mutableStateOf("GET") }
@@ -379,6 +398,171 @@ fun IntegrationsHubDialog(
                                                 modifier = Modifier.fillMaxWidth().testTag("connector_secret_input")
                                             )
                                         }
+                                        if (selectedPreset == BuiltInConnectorPreset.GITHUB) {
+                                            HorizontalDivider(color = glass.dockBorder)
+                                            Text("GitHub OAuth Device Flow", style = MaterialTheme.typography.labelMedium, color = ElectricCyan, fontWeight = FontWeight.Bold)
+                                            Text(
+                                                "Use your own GitHub OAuth App. Enable Device Flow in its settings, then enter its public Client ID. No app secret is used.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            OutlinedTextField(
+                                                value = githubClientId,
+                                                onValueChange = { githubClientId = it.trim() },
+                                                enabled = githubDeviceAuthorization == null && !githubDeviceBusy,
+                                                label = { Text("GitHub OAuth App Client ID") },
+                                                singleLine = true,
+                                                modifier = Modifier.fillMaxWidth().testTag("github_oauth_client_id")
+                                            )
+                                            Text("Requested permissions", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                GitHubOAuthScope.entries.chunked(2).forEach { scopeRow ->
+                                                    Row(
+                                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        scopeRow.forEach { scopeOption ->
+                                                            FilterChip(
+                                                                selected = scopeOption in githubRequestedScopes,
+                                                                enabled = githubDeviceAuthorization == null && !githubDeviceBusy,
+                                                                onClick = {
+                                                                    githubRequestedScopes = if (scopeOption in githubRequestedScopes) {
+                                                                        githubRequestedScopes - scopeOption
+                                                                    } else {
+                                                                        githubRequestedScopes + scopeOption
+                                                                    }
+                                                                },
+                                                                label = { Text(scopeOption.label, style = MaterialTheme.typography.labelSmall) }
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            Text(
+                                                "Private repositories (repo) is broad access. Select only the permissions needed. The default is profile read + offline access.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = SolarAmber
+                                            )
+                                            if (isLocalOnly) {
+                                                Text("GitHub OAuth is disabled because this project is LOCAL-ONLY.", style = MaterialTheme.typography.labelSmall, color = SolarAmber)
+                                            }
+                                            Button(
+                                                onClick = {
+                                                    scope.launch {
+                                                        githubDeviceBusy = true
+                                                        githubDeviceError = null
+                                                        githubDeviceStatus = "Requesting a GitHub device code..."
+                                                        githubDeviceAuthorization = null
+                                                        githubPendingClientId = null
+                                                        val requestClientId = githubClientId.trim()
+                                                        val requestScopes = GitHubOAuthScope.entries.filter { it in githubRequestedScopes }
+                                                        onRequestGitHubDeviceAuthorization(requestClientId, requestScopes)
+                                                            .onSuccess { authorization ->
+                                                                githubPendingClientId = requestClientId
+                                                                githubDeviceAuthorization = authorization
+                                                                githubDeviceStatus = "Enter this code at GitHub. Return here after approval."
+                                                            }
+                                                            .onFailure { error ->
+                                                                githubDeviceError = error.message ?: "Could not start GitHub authorization."
+                                                                githubDeviceStatus = ""
+                                                            }
+                                                        githubDeviceBusy = false
+                                                    }
+                                                },
+                                                enabled = !isLocalOnly && !githubDeviceBusy && githubDeviceAuthorization == null && githubClientId.isNotBlank() && githubRequestedScopes.isNotEmpty(),
+                                                modifier = Modifier.fillMaxWidth().testTag("github_device_request")
+                                            ) {
+                                                if (githubDeviceBusy && githubDeviceAuthorization == null) {
+                                                    CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                }
+                                                Text("Request GitHub Verification Code")
+                                            }
+                                            githubDeviceAuthorization?.let { authorization ->
+                                                Surface(
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    color = SolarAmber.copy(alpha = 0.12f),
+                                                    border = BorderStroke(1.dp, SolarAmber.copy(alpha = 0.45f)),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Column(
+                                                        modifier = Modifier.padding(10.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        Text("Your one-time GitHub code", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                        Text(authorization.userCode, style = MaterialTheme.typography.headlineSmall, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                                                        Text("Expires in ${authorization.expiresInSeconds / 60} minutes • Device code stays private in memory.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                            OutlinedButton(
+                                                                onClick = {
+                                                                    val clipboard = context.getSystemService(ClipboardManager::class.java)
+                                                                    clipboard?.setPrimaryClip(ClipData.newPlainText("GitHub verification code", authorization.userCode))
+                                                                    githubDeviceStatus = if (clipboard != null) "Verification code copied." else "Clipboard is unavailable."
+                                                                },
+                                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                                            ) { Text("Copy code", style = MaterialTheme.typography.labelSmall) }
+                                                            Button(
+                                                                onClick = {
+                                                                    runCatching {
+                                                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authorization.verificationUri)))
+                                                                    }.onFailure {
+                                                                        githubDeviceError = "Could not open GitHub. Visit ${authorization.verificationUri} manually."
+                                                                    }
+                                                                },
+                                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                                                colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = Color.Black)
+                                                            ) { Text("Open GitHub", style = MaterialTheme.typography.labelSmall) }
+                                                        }
+                                                        Button(
+                                                            onClick = {
+                                                                scope.launch {
+                                                                    githubDeviceBusy = true
+                                                                    githubDeviceError = null
+                                                                    githubDeviceStatus = "Waiting for GitHub approval..."
+                                                                    onConnectGitHubDeviceAuthorization(
+                                                                        githubPendingClientId.orEmpty(),
+                                                                        authorization
+                                                                    ) { interval ->
+                                                                        githubDeviceStatus = "Waiting for approval • next check in ${interval}s"
+                                                                    }.onSuccess {
+                                                                        githubDeviceAuthorization = null
+                                                                        githubPendingClientId = null
+                                                                        githubClientId = ""
+                                                                        connSecret = ""
+                                                                        githubDeviceStatus = "GitHub connected successfully."
+                                                                        showAddForm = false
+                                                                    }.onFailure { error ->
+                                                                        githubDeviceError = error.message ?: "GitHub connection failed."
+                                                                    }
+                                                                    githubDeviceBusy = false
+                                                                }
+                                                            },
+                                                            enabled = !githubDeviceBusy,
+                                                            modifier = Modifier.fillMaxWidth().testTag("github_device_finish")
+                                                        ) {
+                                                            if (githubDeviceBusy) {
+                                                                CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
+                                                                Spacer(modifier = Modifier.width(6.dp))
+                                                            }
+                                                            Text("I've Approved on GitHub — Connect")
+                                                        }
+                                                        TextButton(
+                                                            onClick = {
+                                                                githubDeviceAuthorization = null
+                                                                githubPendingClientId = null
+                                                                githubDeviceStatus = "Device authorization cancelled locally."
+                                                                githubDeviceError = null
+                                                            },
+                                                            enabled = !githubDeviceBusy
+                                                        ) { Text("Cancel device flow") }
+                                                    }
+                                                }
+                                            }
+                                            if (githubDeviceStatus.isNotBlank()) {
+                                                Text(githubDeviceStatus, style = MaterialTheme.typography.labelSmall, color = VerifiedMint)
+                                            }
+                                            githubDeviceError?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = BiolumCoral) }
+                                        }
                                         OutlinedTextField(
                                             value = connHeadersRaw,
                                             onValueChange = { connHeadersRaw = it },
@@ -475,6 +659,22 @@ fun IntegrationsHubDialog(
                                                 color = if (conn.lastTestStatus.startsWith("OK")) VerifiedMint else MaterialTheme.colorScheme.onSurfaceVariant,
                                                 maxLines = 2
                                             )
+                                            if (conn.usesOAuthTokens) {
+                                                Text(
+                                                    text = "GitHub OAuth • ${conn.oauthGrantedScopes.joinToString().ifBlank { "Scopes not returned" }} • ${if (conn.oauthHasRefreshToken) "Refresh available" else "Reconnect for refresh"}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = ElectricCyan,
+                                                    maxLines = 2
+                                                )
+                                                OutlinedButton(
+                                                    onClick = { onRefreshGitHubOAuth(conn.id) },
+                                                    enabled = !isTesting && conn.oauthHasRefreshToken,
+                                                    modifier = Modifier.testTag("refresh_github_oauth_${conn.id}"),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                                ) {
+                                                    Text(if (isTesting) "Refreshing..." else "Refresh OAuth Token", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                            }
                                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                 OutlinedButton(
                                                     onClick = { onTestConnector(conn.id) },

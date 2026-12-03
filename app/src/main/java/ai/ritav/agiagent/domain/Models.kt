@@ -871,7 +871,14 @@ data class SavedIntegrationConnector(
     val isLocalServer: Boolean = false,
     val lastTestStatus: String = "Untested",
     val lastTestedAtMs: Long = 0L,
-    val enabled: Boolean = true
+    val enabled: Boolean = true,
+    /** OAuth credentials are Keystore-only; only non-secret metadata is stored here. */
+    val usesOAuthTokens: Boolean = false,
+    val oauthClientId: String = "",
+    val oauthExpiresAtEpochMs: Long? = null,
+    val oauthRefreshExpiresAtEpochMs: Long? = null,
+    val oauthGrantedScopes: List<String> = emptyList(),
+    val oauthHasRefreshToken: Boolean = false
 )
 
 @Serializable

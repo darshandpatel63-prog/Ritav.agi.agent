@@ -450,14 +450,18 @@ object IntegrationConnectorEngine {
         // Read secret strictly at dispatch time from Android Keystore. URL-path credentials
         // are expanded only for this in-memory dispatch and never copied into the workspace.
         val rawSecret = if (connector != null && connector.authType != ConnectorAuthType.NONE) {
-            vault?.readSecret(vaultSecretKey(connector.id))?.trim().orEmpty()
+            if (connector.usesOAuthTokens) {
+                vault?.let { OAuthTokenVault.readAccessToken(it, connector.id) }?.trim().orEmpty()
+            } else {
+                vault?.readSecret(vaultSecretKey(connector.id))?.trim().orEmpty()
+            }
         } else {
             ""
         }
         if (connector != null && connector.authType != ConnectorAuthType.NONE && rawSecret.isBlank()) {
             return@withContext UniversalApiResponse(
                 success = false,
-                errorMessage = "Connector credential is unavailable in Android Keystore. Re-enter it before retrying.",
+                errorMessage = if (connector?.usesOAuthTokens == true) "GitHub OAuth access token is unavailable. Reconnect or refresh the authorization." else "Connector credential is unavailable in Android Keystore. Re-enter it before retrying.",
                 locationLabel = "Connector Credential Guard"
             )
         }

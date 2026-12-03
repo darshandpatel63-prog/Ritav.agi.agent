@@ -89,6 +89,7 @@ def verify_personal_host_security() -> list[str]:
     oauth_pkce_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/OAuthPkce.kt"
     oauth_token_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/OAuthTokenClient.kt"
     github_device_oauth_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/GitHubDeviceOAuth.kt"
+    connector_model_path = ROOT / "app/src/main/java/ai/ritav/agiagent/domain/Models.kt"
     personal_client = personal_client_path.read_text(encoding="utf-8", errors="ignore") if personal_client_path.exists() else ""
     device_bridge = device_bridge_path.read_text(encoding="utf-8", errors="ignore") if device_bridge_path.exists() else ""
     browser_control = browser_control_path.read_text(encoding="utf-8", errors="ignore") if browser_control_path.exists() else ""
@@ -105,6 +106,8 @@ def verify_personal_host_security() -> list[str]:
     oauth_pkce = oauth_pkce_path.read_text(encoding="utf-8", errors="ignore") if oauth_pkce_path.exists() else ""
     oauth_token = oauth_token_path.read_text(encoding="utf-8", errors="ignore") if oauth_token_path.exists() else ""
     github_device_oauth = github_device_oauth_path.read_text(encoding="utf-8", errors="ignore") if github_device_oauth_path.exists() else ""
+    connector_model_source = connector_model_path.read_text(encoding="utf-8", errors="ignore") if connector_model_path.exists() else ""
+    saved_connector_model = connector_model_source.partition("data class SavedIntegrationConnector")[2].partition("enum class LocalLlmBackend")[0]
     auto_block = personal_client.partition("RemoteTransportMode.AUTO_FAILOVER -> {")[2].partition("            }\n        }\n        return list")[0]
     checks = {
         "loopback-only default": 'unwrap_or_else(|_| "127.0.0.1".to_string())' in source,
@@ -138,11 +141,15 @@ def verify_personal_host_security() -> list[str]:
         "OAuth callbacks verify exact redirect and constant-time state": "matchesRedirect(expected, actual)" in oauth_pkce and "MessageDigest.isEqual" in oauth_pkce and "expectedState" in oauth_pkce,
         "OAuth callbacks reject duplicate or ambiguous response parameters": "states.size != 1" in oauth_pkce and "codes.size + errors.size != 1" in oauth_pkce,
         "OAuth PKCE verifier and callback code are redacted from string output": "codeVerifier=<redacted>" in oauth_pkce and "authorizationCode=<redacted>" in oauth_pkce,
+        "OAuth connector workspace metadata contains no raw token fields": "usesOAuthTokens" in saved_connector_model and "oauthClientId" in saved_connector_model and "oauthGrantedScopes" in saved_connector_model and "oauthHasRefreshToken" in saved_connector_model and "val accessToken:" not in saved_connector_model and "val refreshToken:" not in saved_connector_model,
+        "OAuth-managed GitHub API requests resolve the access token from the dedicated Keystore vault": "if (connector.usesOAuthTokens)" in connector_engine and "OAuthTokenVault.readAccessToken(it, connector.id)" in connector_engine,
+        "GitHub OAuth consent requires an explicit user-approved device flow UI": "onRequestGitHubDeviceAuthorization" in integrations_ui and "onConnectGitHubDeviceAuthorization" in integrations_ui and "I've Approved on GitHub" in integrations_ui,
+        "GitHub OAuth refresh UI is available and connector deletion wipes local tokens": "onRefreshGitHubOAuth(conn.id)" in integrations_ui and "existing.usesOAuthTokens" in viewmodel and "OAuthTokenVault.revokeLocal(vault, connectorId)" in viewmodel,
         "OAuth token exchange uses the authorization code and PKCE verifier for a public client": all(value in oauth_token for value in ['"grant_type", "authorization_code"', '"code_verifier"', '"client_id"']) and "client_secret" not in oauth_token,
         "OAuth token endpoint transport enforces HTTPS SSRF policy and disables redirects": "SecurityEngine.validateEndpointUrl" in oauth_token and "followRedirects(false)" in oauth_token and "followSslRedirects(false)" in oauth_token,
         "OAuth token response is bounded and Bearer-only": "MAX_TOKEN_RESPONSE_BYTES" in oauth_token and "BoundedHttpResponseReader.readUtf8" in oauth_token and 'tokenType.equals("Bearer", ignoreCase = true)' in oauth_token,
         "OAuth token storage verifies Android Keystore read-back": "vault.storeSecret(key, value)" in oauth_token and "vault.readSecret(key)" in oauth_token and "MessageDigest.isEqual" in oauth_token,
-        "OAuth token vault supports local credential deletion": "fun revokeLocal" in oauth_token and "vault.wipeSecret(accessKey)" in oauth_token and "vault.wipeSecret(refreshKey)" in oauth_token,
+        "OAuth token vault supports local credential deletion": "fun revokeLocal" in oauth_token and "vault.wipeSecret(accessKey(connectorId))" in oauth_token and "vault.wipeSecret(refreshKey(connectorId))" in oauth_token,
         "OAuth token DTOs redact credentials from string output": "accessToken=<redacted>" in oauth_token and "refreshToken=<redacted>" in oauth_token,
         "GitHub Device Flow uses only fixed official endpoints": all(value in github_device_oauth for value in ["https://github.com/login/device/code", "https://github.com/login/oauth/access_token", "https://github.com/login/device"]),
         "GitHub Device Flow does not embed confidential application credentials": "device_code" in github_device_oauth and "client_id" in github_device_oauth and "client_secret" not in github_device_oauth,
