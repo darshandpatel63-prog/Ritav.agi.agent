@@ -46,7 +46,8 @@ class BuiltInConnectorPresetTest {
             oauthClientId = "public-client-id",
             oauthExpiresAtEpochMs = 1_900_000_000_000L,
             oauthRefreshExpiresAtEpochMs = 2_000_000_000_000L,
-            oauthGrantedScopes = listOf("read:user", "offline_access")
+            oauthGrantedScopes = listOf("read:user", "offline_access"),
+            oauthHasRefreshToken = true
         )
         assertTrue(oauth.usesOAuthTokens)
         assertTrue(oauth.oauthHasRefreshToken)
