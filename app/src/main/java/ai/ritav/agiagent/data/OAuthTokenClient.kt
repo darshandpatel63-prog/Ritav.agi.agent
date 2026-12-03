@@ -220,7 +220,7 @@ object OAuthTokenClient {
         }
 
         val scope = stringField("scope").orEmpty()
-        val scopes = if (scope.isBlank()) emptyList() else scope.split(Regex("\\s+"))
+        val scopes = if (scope.isBlank()) emptyList() else scope.split(Regex("[,\\s]+")).filter { it.isNotBlank() }
         require(scopes.size <= 100 && scopes.all { scope -> scope.length <= 256 && scope.none { it.isISOControl() } }) {
             "OAuth granted scopes are invalid."
         }

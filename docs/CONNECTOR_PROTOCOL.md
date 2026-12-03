@@ -76,6 +76,23 @@ The provider-neutral OAuth foundation includes Authorization Code + PKCE (S256),
 
 These are protocol and transport primitives, not a complete provider OAuth integration. Provider registrations, consent UI, browser launch, reviewed provider-specific endpoint definitions, wiring into connector permissions, automatic refresh scheduling, provider-specific revocation, and end-to-end tests remain required. Never let an agent or model choose or alter the token endpoint.
 
+## GitHub OAuth Device Flow
+
+Ritav includes transport and protocol-state handling for GitHub's OAuth Device Authorization Grant.
+
+- The owner must register their own GitHub OAuth App and enable Device Flow in its settings. Ritav does not ship a shared client ID.
+- The owner enters the public client ID. The fixed endpoints are `https://github.com/login/device/code`, `https://github.com/login/oauth/access_token`, and the only accepted verification URL is `https://github.com/login/device`.
+- The initial scope selection is limited to `read:user` and `offline_access`. Additional scopes are explicit owner selections; `repo` is broad private-repository access and should not be requested unless required.
+- Device codes are kept only in the authorization worker and are redacted from diagnostic string output. User codes are intended for the owner to enter at GitHub's official verification page.
+- Polling respects GitHub's server interval and increases the interval after `slow_down`; cancellation, denial and expiry stop the flow.
+- The access-token response is parsed through the bounded token parser, and granted scope parsing accepts GitHub's comma-separated scope format.
+
+Device Flow has a user-code phishing risk and is not the default recommendation for applications with a suitable Authorization Code + PKCE redirect. The user must see the GitHub brand, official verification URL and exact requested scopes before authorization. The current increment is protocol/transport groundwork; browser launch, consent UI, saved-connector binding and end-to-end GitHub tests are still required.
+
+Official references:
+- https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps
+- https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/best-practices-for-creating-an-oauth-app
+
 ## GitHub read-only shortcuts
 
 When a GitHub connector is selected in the API Console, Ritav offers fixed GET-only shortcuts:

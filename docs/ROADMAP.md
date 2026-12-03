@@ -80,10 +80,10 @@ Delivered increments:
 - GitHub fixed GET-only shortcuts for repositories, repository details, issues, pull requests, commits, workflow runs, individual run details, jobs and artifact metadata.
 - An 18-target desktop launch catalog spanning IDEs, creative software, API clients, game engines and Steam, with controller and host-side capability checks.
 - Approved desktop project opening for supported IDEs and selected creative/game-engine project formats, constrained by owner-configured project roots.
-- OAuth 2.0 Authorization Code + PKCE (S256) generation, callback state/redirect validation, public-client token exchange, Bearer-token response parsing, refresh request construction and verified Android Keystore token storage primitives. These are not yet wired to provider consent screens.
+- OAuth 2.0 Authorization Code + PKCE (S256) generation, callback state/redirect validation, public-client token exchange, Bearer-token response parsing, refresh request construction, verified Android Keystore token storage, and GitHub Device Flow request/poll protocol primitives. These are not yet wired to provider consent screens or saved connector execution.
 
 Still required before Phase 8 can close:
-- Provider-native OAuth client registration and consent UI, browser launch, reviewed provider endpoint configuration, automatic refresh scheduling, credential rotation/recovery and provider-specific remote revocation flows.
+- Provider consent UI and browser/verification flow wiring (including owner-registered GitHub Device Flow client IDs), provider-specific token refresh scheduling/rotation/recovery and provider-side revocation where supported.
 - Versioned, app-specific adapters for editing and verifying VS Code/JetBrains projects, creative documents, engine scenes and game projects; current generic project opening is not an editor plugin.
 - Explicitly scoped, user-approved write operations and rollback/audit handling for each adapter.
 - Deeper communication-app and game integrations beyond API/webhook connectors and curated app launch.

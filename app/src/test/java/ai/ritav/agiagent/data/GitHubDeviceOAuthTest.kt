@@ -1,0 +1,86 @@
+package ai.ritav.agiagent.data
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class GitHubDeviceOAuthTest {
+
+    @Test
+    fun defaultScopesAreLeastPrivilegeAndRequestHasNoConfidentialCredentialField() {
+        val scopes = GitHubDeviceOAuth.defaultScopes()
+        assertEquals(listOf("read:user", "offline_access"), scopes.map { it.wireValue })
+        val form = GitHubDeviceOAuth.buildDeviceCodeForm("ritav-public-client", scopes)
+        val fields = (0 until form.size).associate { form.name(it) to form.value(it) }
+        assertEquals("ritav-public-client", fields["client_id"])
+        assertEquals("read:user offline_access", fields["scope"])
+        assertFalse(fields.keys.any { it.contains("secret", ignoreCase = true) })
+    }
+
+    @Test
+    fun deviceTokenFormUsesOfficialGrantType() {
+        val deviceCode = "1234567890123456789012345678901234567890"
+        val form = GitHubDeviceOAuth.buildDeviceTokenForm("ritav-public-client", deviceCode)
+        val fields = (0 until form.size).associate { form.name(it) to form.value(it) }
+        assertEquals("ritav-public-client", fields["client_id"])
+        assertEquals(deviceCode, fields["device_code"])
+        assertEquals("urn:ietf:params:oauth:grant-type:device_code", fields["grant_type"])
+    }
+
+    @Test
+    fun parsesValidDeviceCodeAndRedactsDeviceCredentialFromToString() {
+        val deviceCode = "1234567890123456789012345678901234567890"
+        val authorization = GitHubDeviceOAuth.parseDeviceAuthorization(
+            """{"device_code":"$deviceCode","user_code":"WDJB-MJHT","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}"""
+        )
+        assertEquals("WDJB-MJHT", authorization.userCode)
+        assertEquals(GitHubDeviceOAuth.VERIFICATION_URI, authorization.verificationUri)
+        assertEquals(900L, authorization.expiresInSeconds)
+        assertEquals(5L, authorization.intervalSeconds)
+        assertFalse(authorization.toString().contains(deviceCode))
+    }
+
+    @Test
+    fun rejectsUntrustedVerificationUrlsAndInvalidPollingMetadata() {
+        val unsafe = """{"device_code":"1234567890123456789012345678901234567890","user_code":"WDJB-MJHT","verification_uri":"https://attacker.example","expires_in":900,"interval":5}"""
+        val invalidInterval = """{"device_code":"1234567890123456789012345678901234567890","user_code":"WDJB-MJHT","verification_uri":"https://github.com/login/device","expires_in":900,"interval":0}"""
+        assertTrue(runCatching { GitHubDeviceOAuth.parseDeviceAuthorization(unsafe) }.isFailure)
+        assertTrue(runCatching { GitHubDeviceOAuth.parseDeviceAuthorization(invalidInterval) }.isFailure)
+    }
+
+    @Test
+    fun mapsPendingSlowDownDeniedAndExpiredStates() {
+        assertTrue(GitHubDeviceOAuth.parseDevicePollResponse("""{"error":"authorization_pending"}""") is GitHubDevicePollResult.AuthorizationPending)
+        assertTrue(GitHubDeviceOAuth.parseDevicePollResponse("""{"error":"slow_down"}""") is GitHubDevicePollResult.SlowDown)
+        assertTrue(GitHubDeviceOAuth.parseDevicePollResponse("""{"error":"access_denied"}""") is GitHubDevicePollResult.AccessDenied)
+        assertTrue(GitHubDeviceOAuth.parseDevicePollResponse("""{"error":"expired_token"}""") is GitHubDevicePollResult.Expired)
+    }
+
+    @Test
+    fun mapsSuccessfulDevicePollToRedactedBearerTokens() {
+        val result = GitHubDeviceOAuth.parseDevicePollResponse(
+            """{"access_token":"access-secret-value","refresh_token":"refresh-secret-value","token_type":"bearer","expires_in":28800,"refresh_token_expires_in":15897600,"scope":"read:user,repo"}"""
+        )
+        assertTrue(result is GitHubDevicePollResult.Authorized)
+        val tokens = (result as GitHubDevicePollResult.Authorized).tokens
+        assertEquals("Bearer", tokens.tokenType)
+        assertEquals(listOf("read:user", "repo"), tokens.grantedScopes)
+        assertFalse(tokens.toString().contains("access-secret-value"))
+        assertFalse(tokens.toString().contains("refresh-secret-value"))
+    }
+
+    @Test
+    fun refusesEmptyDuplicateScopesAndMalformedClientIds() {
+        assertTrue(runCatching { GitHubDeviceOAuth.buildDeviceCodeForm("client", emptyList()) }.isFailure)
+        assertTrue(runCatching {
+            GitHubDeviceOAuth.buildDeviceCodeForm(
+                "client",
+                listOf(GitHubOAuthScope.READ_USER, GitHubOAuthScope.READ_USER)
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            GitHubDeviceOAuth.buildDeviceCodeForm("bad\nclient", GitHubDeviceOAuth.defaultScopes())
+        }.isFailure)
+    }
+}

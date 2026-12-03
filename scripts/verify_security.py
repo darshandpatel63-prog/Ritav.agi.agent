@@ -88,6 +88,7 @@ def verify_personal_host_security() -> list[str]:
     github_readonly_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/GitHubReadOnlyActions.kt"
     oauth_pkce_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/OAuthPkce.kt"
     oauth_token_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/OAuthTokenClient.kt"
+    github_device_oauth_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/GitHubDeviceOAuth.kt"
     personal_client = personal_client_path.read_text(encoding="utf-8", errors="ignore") if personal_client_path.exists() else ""
     device_bridge = device_bridge_path.read_text(encoding="utf-8", errors="ignore") if device_bridge_path.exists() else ""
     browser_control = browser_control_path.read_text(encoding="utf-8", errors="ignore") if browser_control_path.exists() else ""
@@ -103,6 +104,7 @@ def verify_personal_host_security() -> list[str]:
     github_readonly = github_readonly_path.read_text(encoding="utf-8", errors="ignore") if github_readonly_path.exists() else ""
     oauth_pkce = oauth_pkce_path.read_text(encoding="utf-8", errors="ignore") if oauth_pkce_path.exists() else ""
     oauth_token = oauth_token_path.read_text(encoding="utf-8", errors="ignore") if oauth_token_path.exists() else ""
+    github_device_oauth = github_device_oauth_path.read_text(encoding="utf-8", errors="ignore") if github_device_oauth_path.exists() else ""
     auto_block = personal_client.partition("RemoteTransportMode.AUTO_FAILOVER -> {")[2].partition("            }\n        }\n        return list")[0]
     checks = {
         "loopback-only default": 'unwrap_or_else(|_| "127.0.0.1".to_string())' in source,
@@ -142,6 +144,11 @@ def verify_personal_host_security() -> list[str]:
         "OAuth token storage verifies Android Keystore read-back": "vault.storeSecret(key, value)" in oauth_token and "vault.readSecret(key)" in oauth_token and "MessageDigest.isEqual" in oauth_token,
         "OAuth token vault supports local credential deletion": "fun revokeLocal" in oauth_token and "vault.wipeSecret(accessKey)" in oauth_token and "vault.wipeSecret(refreshKey)" in oauth_token,
         "OAuth token DTOs redact credentials from string output": "accessToken=<redacted>" in oauth_token and "refreshToken=<redacted>" in oauth_token,
+        "GitHub Device Flow uses only fixed official endpoints": all(value in github_device_oauth for value in ["https://github.com/login/device/code", "https://github.com/login/oauth/access_token", "https://github.com/login/device"]),
+        "GitHub Device Flow does not embed confidential application credentials": "device_code" in github_device_oauth and "client_id" in github_device_oauth and "client_secret" not in github_device_oauth,
+        "GitHub Device Flow bounds responses and disables redirects": "BoundedHttpResponseReader.readUtf8" in github_device_oauth and "followRedirects(false)" in github_device_oauth and "MAX_RESPONSE_BYTES" in github_device_oauth,
+        "GitHub Device Flow validates official verification URL and user-code format": "verificationUri == VERIFICATION_URI" in github_device_oauth and "^[A-Z0-9]{4,8}-[A-Z0-9]{4,8}$" in github_device_oauth,
+        "GitHub Device Flow honors interval and slow-down responses": "GitHubDevicePollResult.SlowDown" in github_device_oauth and "SLOW_DOWN_INCREMENT_SECONDS" in github_device_oauth and "delay(" in github_device_oauth,
         "GitHub shortcuts use fixed read-only API paths": all(value in github_readonly for value in ["MY_REPOSITORIES", "REPOSITORY_DETAILS", "OPEN_ISSUES", "OPEN_PULL_REQUESTS", "RECENT_COMMITS", "RECENT_WORKFLOW_RUNS", "WORKFLOW_RUN_DETAILS", "WORKFLOW_RUN_JOBS", "WORKFLOW_RUN_ARTIFACTS", "/user/repos?sort=updated&per_page=30", "/pulls?state=open&per_page=30", "/actions/runs?per_page=20", "/actions/runs/$numericRunId", "/actions/runs/$numericRunId/jobs?per_page=30", "/actions/runs/$numericRunId/artifacts?per_page=30"]),
         "GitHub shortcuts are available only for the official HTTPS API origin": "isOfficialApiBaseUrl" in github_readonly and "https://api.github.com" in github_readonly and "isOfficialApiBaseUrl(it.baseUrl)" in integrations_ui,
         "GitHub workflow runs use the read-only Actions permission": 'Actions: read' in github_readonly and "RECENT_WORKFLOW_RUNS" in github_readonly and "/actions/runs?per_page=20" in github_readonly,
