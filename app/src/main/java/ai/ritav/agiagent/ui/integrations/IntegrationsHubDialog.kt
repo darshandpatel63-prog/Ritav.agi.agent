@@ -84,6 +84,8 @@ import ai.ritav.agiagent.data.GitLabOAuthCallbackBus
 import ai.ritav.agiagent.data.GitLabOAuthClient
 import ai.ritav.agiagent.data.GitLabOAuthScope
 import ai.ritav.agiagent.data.GitHubReadOnlyActions
+import ai.ritav.agiagent.data.GitLabReadOnlyAction
+import ai.ritav.agiagent.data.GitLabReadOnlyActions
 import ai.ritav.agiagent.data.IntegrationConnectorEngine
 import ai.ritav.agiagent.data.OpenApiEndpointAction
 import ai.ritav.agiagent.data.ParsedOpenApiSpec
@@ -207,6 +209,10 @@ fun IntegrationsHubDialog(
     var githubWorkflowRunId by remember { mutableStateOf("") }
     var githubActionError by remember { mutableStateOf<String?>(null) }
     var githubActionApplied by remember { mutableStateOf(false) }
+    var selectedGitLabAction by remember { mutableStateOf(GitLabReadOnlyAction.MY_PROJECTS) }
+    var gitLabProjectId by remember { mutableStateOf("") }
+    var gitLabActionError by remember { mutableStateOf<String?>(null) }
+    var gitLabActionApplied by remember { mutableStateOf(false) }
 
     // --- Tab 3: OpenAPI 3.x / Swagger 2.0 Importer State ---
     var openApiUrl by remember { mutableStateOf("") }
@@ -1189,6 +1195,13 @@ fun IntegrationsHubDialog(
                                 GitHubReadOnlyActions.isOfficialApiBaseUrl(it.baseUrl)
                         }
                         val githubActionLocked = githubActionApplied && selectedGitHubConnector != null
+                        val selectedGitLabConnector = savedIntegrations.firstOrNull {
+                            it.id == consoleConnectorId &&
+                                it.preset == BuiltInConnectorPreset.GITLAB &&
+                                GitLabReadOnlyActions.isOfficialApiBaseUrl(it.baseUrl)
+                        }
+                        val gitLabActionLocked = gitLabActionApplied && selectedGitLabConnector != null
+                        val readOnlyActionLocked = githubActionLocked || gitLabActionLocked
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1308,8 +1321,105 @@ fun IntegrationsHubDialog(
                                     }
                                 }
                             }
-                            if (githubActionLocked) {
-                                Text("GET • Read-only action locked", style = MaterialTheme.typography.labelSmall, color = VerifiedMint, fontWeight = FontWeight.Bold)
+                            if (selectedGitLabConnector != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = ElectricCyan.copy(alpha = 0.08f),
+                                    border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.35f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(7.dp)
+                                    ) {
+                                        Text("GitLab read-only shortcuts", style = MaterialTheme.typography.labelLarge, color = ElectricCyan, fontWeight = FontWeight.Bold)
+                                        Text(
+                                            "These shortcuts issue fixed GET requests only. They do not create or edit issues, merge requests, projects, or pipelines.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            GitLabReadOnlyAction.entries.forEach { action ->
+                                                FilterChip(
+                                                    selected = selectedGitLabAction == action,
+                                                    onClick = {
+                                                        selectedGitLabAction = action
+                                                        gitLabActionApplied = false
+                                                        gitLabActionError = null
+                                                    },
+                                                    enabled = !gitLabActionApplied,
+                                                    label = { Text(action.label, style = MaterialTheme.typography.labelSmall) }
+                                                )
+                                            }
+                                        }
+                                        if (selectedGitLabAction.requiresProjectId) {
+                                            OutlinedTextField(
+                                                value = gitLabProjectId,
+                                                onValueChange = {
+                                                    gitLabProjectId = it
+                                                    gitLabActionError = null
+                                                    gitLabActionApplied = false
+                                                },
+                                                label = { Text("Numeric GitLab project ID") },
+                                                placeholder = { Text("120") },
+                                                singleLine = true,
+                                                enabled = !gitLabActionApplied,
+                                                modifier = Modifier.fillMaxWidth().testTag("gitlab_readonly_project_id_input")
+                                            )
+                                        }
+                                        Text(
+                                            "OAuth/PAT permission: read_api (GET-only shortcuts)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        if (gitLabActionApplied) {
+                                            Text(
+                                                "Applied as a locked GET request. Switch to Advanced Console only when you intentionally need a custom API call.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = VerifiedMint
+                                            )
+                                            OutlinedButton(
+                                                onClick = { gitLabActionApplied = false },
+                                                modifier = Modifier.testTag("gitlab_advanced_console_btn")
+                                            ) {
+                                                Text("Switch to Advanced Console", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        } else {
+                                            Button(
+                                                onClick = {
+                                                    GitLabReadOnlyActions.buildPath(selectedGitLabAction, gitLabProjectId)
+                                                        .onSuccess { path ->
+                                                            consoleMethod = "GET"
+                                                            consoleUrl = path
+                                                            consoleQuery = ""
+                                                            consoleBody = ""
+                                                            consoleGqlVars = ""
+                                                            consoleJsonPath = ""
+                                                            gitLabActionError = null
+                                                            gitLabActionApplied = true
+                                                        }
+                                                        .onFailure { error ->
+                                                            gitLabActionError = error.message ?: "Invalid GitLab project ID."
+                                                        }
+                                                },
+                                                enabled = !selectedGitLabAction.requiresProjectId || gitLabProjectId.isNotBlank(),
+                                                colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = Color.Black),
+                                                modifier = Modifier.testTag("apply_gitlab_readonly_action_btn")
+                                            ) {
+                                                Text("Apply Read-only Action", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                        gitLabActionError?.let { message ->
+                                            Text(message, style = MaterialTheme.typography.labelSmall, color = BiolumCoral)
+                                        }
+                                    }
+                                }
+                            }
+                            if (readOnlyActionLocked) {
+                                Text("GET • Read-only shortcut locked", style = MaterialTheme.typography.labelSmall, color = VerifiedMint, fontWeight = FontWeight.Bold)
                             } else {
                                 Row(
                                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -1337,6 +1447,8 @@ fun IntegrationsHubDialog(
                                             consoleConnectorId = ""
                                             githubActionApplied = false
                                             githubActionError = null
+                                            gitLabActionApplied = false
+                                            gitLabActionError = null
                                         },
                                         label = { Text("Direct URL", style = MaterialTheme.typography.labelSmall) }
                                     )
@@ -1350,6 +1462,8 @@ fun IntegrationsHubDialog(
                                                 if (conn.preset.sampleBody.isNotBlank()) consoleBody = conn.preset.sampleBody
                                                 githubActionApplied = false
                                                 githubActionError = null
+                                                gitLabActionApplied = false
+                                                gitLabActionError = null
                                             },
                                             label = { Text(conn.name, style = MaterialTheme.typography.labelSmall) }
                                         )
@@ -1359,7 +1473,7 @@ fun IntegrationsHubDialog(
                             OutlinedTextField(
                                 value = consoleUrl,
                                 onValueChange = { consoleUrl = it },
-                                readOnly = githubActionLocked,
+                                readOnly = readOnlyActionLocked,
                                 label = { Text(if (consoleConnectorId.isNotBlank()) "Relative Path or Full URL" else "HTTPS Endpoint URL *") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth().testTag("api_console_url_input")

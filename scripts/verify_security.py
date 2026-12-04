@@ -94,6 +94,8 @@ def verify_personal_host_security() -> list[str]:
     remote_control_ui_path = ROOT / "app/src/main/java/ai/ritav/agiagent/ui/governance/MultiOsRemoteControlSection.kt"
     integrations_ui_path = ROOT / "app/src/main/java/ai/ritav/agiagent/ui/integrations/IntegrationsHubDialog.kt"
     github_readonly_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/GitHubReadOnlyActions.kt"
+    gitlab_readonly_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/GitLabReadOnlyActions.kt"
+    gitlab_readonly_test_path = ROOT / "app/src/test/java/ai/ritav/agiagent/data/GitLabReadOnlyActionsTest.kt"
     oauth_pkce_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/OAuthPkce.kt"
     oauth_token_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/OAuthTokenClient.kt"
     github_device_oauth_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/GitHubDeviceOAuth.kt"
@@ -122,6 +124,8 @@ def verify_personal_host_security() -> list[str]:
     remote_control_ui = remote_control_ui_path.read_text(encoding="utf-8", errors="ignore") if remote_control_ui_path.exists() else ""
     integrations_ui = integrations_ui_path.read_text(encoding="utf-8", errors="ignore") if integrations_ui_path.exists() else ""
     github_readonly = github_readonly_path.read_text(encoding="utf-8", errors="ignore") if github_readonly_path.exists() else ""
+    gitlab_readonly = gitlab_readonly_path.read_text(encoding="utf-8", errors="ignore") if gitlab_readonly_path.exists() else ""
+    gitlab_readonly_test = gitlab_readonly_test_path.read_text(encoding="utf-8", errors="ignore") if gitlab_readonly_test_path.exists() else ""
     oauth_pkce = oauth_pkce_path.read_text(encoding="utf-8", errors="ignore") if oauth_pkce_path.exists() else ""
     oauth_token = oauth_token_path.read_text(encoding="utf-8", errors="ignore") if oauth_token_path.exists() else ""
     github_device_oauth = github_device_oauth_path.read_text(encoding="utf-8", errors="ignore") if github_device_oauth_path.exists() else ""
@@ -200,6 +204,10 @@ def verify_personal_host_security() -> list[str]:
         "GitHub Device Flow honors interval and slow-down responses": "GitHubDevicePollResult.SlowDown" in github_device_oauth and "SLOW_DOWN_INCREMENT_SECONDS" in github_device_oauth and "delay(" in github_device_oauth,
         "GitHub Device Flow refresh uses fixed token endpoint and rotation metadata": "OAuthTokenClient.refreshAccessToken" in github_device_oauth and "TOKEN_ENDPOINT" in github_device_oauth and "refresh_token_expires_in" in oauth_token and "restoreSecret(vault, refreshKey, previousRefresh)" in oauth_token,
         "GitHub shortcuts use fixed read-only API paths": all(value in github_readonly for value in ["MY_REPOSITORIES", "REPOSITORY_DETAILS", "OPEN_ISSUES", "OPEN_PULL_REQUESTS", "RECENT_COMMITS", "RECENT_WORKFLOW_RUNS", "WORKFLOW_RUN_DETAILS", "WORKFLOW_RUN_JOBS", "WORKFLOW_RUN_ARTIFACTS", "/user/repos?sort=updated&per_page=30", "/pulls?state=open&per_page=30", "/actions/runs?per_page=20", "/actions/runs/$numericRunId", "/actions/runs/$numericRunId/jobs?per_page=30", "/actions/runs/$numericRunId/artifacts?per_page=30"]),
+        "GitLab shortcuts use fixed GET-only paths and canonical numeric project IDs": all(value in gitlab_readonly for value in ["MY_PROJECTS", "MY_OPEN_ISSUES", "ASSIGNED_OPEN_ISSUES", "MY_OPEN_MERGE_REQUESTS", "ASSIGNED_MERGE_REQUESTS", "REVIEW_REQUESTS", "PROJECT_DETAILS", "PROJECT_OPEN_ISSUES", "PROJECT_OPEN_MERGE_REQUESTS", "PROJECT_PIPELINES", "/projects?membership=true", "/issues?scope=created_by_me", "/issues?scope=assigned_to_me", "/merge_requests?scope=reviews_for_me", "/projects/$numericProjectId/pipelines?per_page=20", "projectId != numericProjectId.toString()"]),
+        "GitLab shortcuts bind only to the official GitLab.com API origin": "isOfficialApiBaseUrl" in gitlab_readonly and "https://gitlab.com/api/v4" in gitlab_readonly and "GitLabReadOnlyActions.isOfficialApiBaseUrl(it.baseUrl)" in integrations_ui,
+        "GitLab UI locks approved shortcuts to GET with explicit advanced unlock": "gitLabActionApplied" in integrations_ui and 'consoleMethod = "GET"' in integrations_ui and "readOnly = readOnlyActionLocked" in integrations_ui and "gitlab_advanced_console_btn" in integrations_ui,
+        "GitLab shortcut tests reject malformed and non-canonical project IDs": "GitLabReadOnlyActionsTest" in gitlab_readonly_test and '"01"' in gitlab_readonly_test and '"%2F"' in gitlab_readonly_test and '"9223372036854775808"' in gitlab_readonly_test,
         "GitHub shortcuts are available only for the official HTTPS API origin": "isOfficialApiBaseUrl" in github_readonly and "https://api.github.com" in github_readonly and "isOfficialApiBaseUrl(it.baseUrl)" in integrations_ui,
         "GitHub workflow runs use the read-only Actions permission": 'Actions: read' in github_readonly and "RECENT_WORKFLOW_RUNS" in github_readonly and "/actions/runs?per_page=20" in github_readonly,
         "GitHub workflow run details validate positive numeric IDs": "WORKFLOW_RUN_DETAILS" in github_readonly and "workflowRunId.trim().toLongOrNull()" in github_readonly and "numericRunId <= 0L" in github_readonly and "/actions/runs/$numericRunId" in github_readonly,

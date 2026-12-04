@@ -152,6 +152,32 @@ The shortcut builder accepts only an `owner/repository` identifier made from val
 GitHub's fine-grained token permission table maps repository metadata, issues, pull requests, commit-list and workflow-run endpoints to the read permissions shown above. Public repositories can be readable without a token; private repository access remains constrained by token repository selection and the listed permission. A read-only shortcut does not guarantee that a token has only read permissions—the owner must configure the credential with least privilege.
 
 Official permission reference: https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens
+## GitLab read-only shortcuts
+
+When an official GitLab.com connector is selected in the API Console, Ritav offers fixed GET-only shortcuts. They require the GitLab API's `read_api` scope/permission and use only `https://gitlab.com/api/v4`.
+
+| Shortcut | Endpoint shape |
+|---|---|
+| My projects | `GET /projects?membership=true&order_by=last_activity_at&sort=desc&per_page=30` |
+| Issues I created | `GET /issues?scope=created_by_me&state=opened&per_page=30` |
+| Issues assigned to me | `GET /issues?scope=assigned_to_me&state=opened&per_page=30` |
+| Merge requests I created | `GET /merge_requests?scope=created_by_me&state=opened&per_page=30` |
+| Merge requests assigned to me | `GET /merge_requests?scope=assigned_to_me&state=opened&per_page=30` |
+| Merge requests for my review | `GET /merge_requests?scope=reviews_for_me&state=opened&per_page=30` |
+| Project details | `GET /projects/{project_id}` |
+| Project open issues | `GET /projects/{project_id}/issues?state=opened&per_page=30` |
+| Project open merge requests | `GET /projects/{project_id}/merge_requests?state=opened&per_page=30` |
+| Project pipelines | `GET /projects/{project_id}/pipelines?per_page=20` |
+
+Project-specific shortcuts accept only canonical positive decimal numeric IDs; they reject project path names, URL encodings, signs, leading zeroes, query strings, fragments, extra path segments and overflow. The builder returns only a fixed relative path, never a caller-supplied verb or full URL. Applying a shortcut locks the console to GET until the owner explicitly selects Advanced Console. These shortcuts do not create or edit projects, issues, merge requests or pipelines, do not approve or merge merge requests, and do not trigger or cancel pipelines.
+
+Official references:
+- https://docs.gitlab.com/api/projects/
+- https://docs.gitlab.com/api/issues/
+- https://docs.gitlab.com/api/merge_requests/
+- https://docs.gitlab.com/api/pipelines/
+- https://docs.gitlab.com/api/rest/authentication/
+
 ## Built-in API presets
 
 The following presets configure official HTTPS API endpoints. The owner must supply a credential they created or obtained from the provider; Ritav stores it in Android Keystore and never embeds it in a graph label or exported workspace.
