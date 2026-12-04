@@ -107,7 +107,8 @@ object OAuthTokenClient {
         tokenEndpoint: String,
         clientId: String,
         refreshToken: String,
-        requestedScopes: List<String> = emptyList()
+        requestedScopes: List<String> = emptyList(),
+        redirectUri: String? = null
     ): Result<OAuthTokenSet> = withContext(Dispatchers.IO) {
         try {
             val endpoint = validateTokenEndpoint(tokenEndpoint).getOrThrow()
@@ -123,7 +124,7 @@ object OAuthTokenClient {
                 "OAuth refresh scopes are invalid."
             }
 
-            val body = refreshTokenForm(clientId, refreshToken, requestedScopes)
+            val body = refreshTokenForm(clientId, refreshToken, requestedScopes, redirectUri)
             executeTokenRequest(endpoint, body)
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -168,7 +169,8 @@ object OAuthTokenClient {
     internal fun refreshTokenForm(
         clientId: String,
         refreshToken: String,
-        requestedScopes: List<String>
+        requestedScopes: List<String>,
+        redirectUri: String? = null
     ): FormBody {
         validateClientId(clientId)
         require(isSafeSecretInput(refreshToken, MAX_TOKEN_LENGTH))
@@ -182,6 +184,10 @@ object OAuthTokenClient {
             .add("refresh_token", refreshToken)
             .apply {
                 if (requestedScopes.isNotEmpty()) add("scope", requestedScopes.joinToString(" "))
+                if (redirectUri != null) {
+                    validateRedirectUriInput(redirectUri)
+                    add("redirect_uri", redirectUri)
+                }
             }
             .build()
     }

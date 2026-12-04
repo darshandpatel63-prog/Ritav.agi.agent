@@ -56,6 +56,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import ai.ritav.agiagent.data.AppThemeMode
 import ai.ritav.agiagent.data.SlackOAuthCallbackBus
+import ai.ritav.agiagent.data.GitLabOAuthCallbackBus
 import ai.ritav.agiagent.i18n.LocalAppStrings
 import ai.ritav.agiagent.i18n.LocalizedStrings
 import ai.ritav.agiagent.i18n.WorldLanguages
@@ -91,12 +92,14 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         SlackOAuthCallbackBus.publish(intent.data?.toString())
+        GitLabOAuthCallbackBus.publish(intent.data?.toString())
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         SlackOAuthCallbackBus.publish(intent?.data?.toString())
+        GitLabOAuthCallbackBus.publish(intent?.data?.toString())
         setContent {
             val viewModel: RitavViewModel = viewModel()
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()

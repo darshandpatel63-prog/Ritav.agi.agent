@@ -80,6 +80,9 @@ import ai.ritav.agiagent.data.OAuthPkceSession
 import ai.ritav.agiagent.data.SlackOAuthCallbackBus
 import ai.ritav.agiagent.data.SlackOAuthClient
 import ai.ritav.agiagent.data.SlackOAuthScope
+import ai.ritav.agiagent.data.GitLabOAuthCallbackBus
+import ai.ritav.agiagent.data.GitLabOAuthClient
+import ai.ritav.agiagent.data.GitLabOAuthScope
 import ai.ritav.agiagent.data.GitHubReadOnlyActions
 import ai.ritav.agiagent.data.IntegrationConnectorEngine
 import ai.ritav.agiagent.data.OpenApiEndpointAction
@@ -126,6 +129,7 @@ fun IntegrationsHubDialog(
     onRefreshGitHubOAuth: (String) -> Unit,
     onConfirmGitHubRemoteRevocation: (String) -> Unit,
     onConnectSlackOAuth: suspend (String, String, String, String) -> Result<Unit>,
+    onConnectGitLabOAuth: suspend (String, String, String, String) -> Result<Unit>,
     onConfirmSlackAccessTokenRevocation: (String) -> Unit,
     onExecuteConsoleRequest: suspend (UniversalApiRequest) -> UniversalApiResponse,
     onFetchOpenApiUrl: suspend (String) -> Result<ParsedOpenApiSpec>,
@@ -177,6 +181,15 @@ fun IntegrationsHubDialog(
     var slackConnectStatus by remember { mutableStateOf("") }
     var slackConnectError by remember { mutableStateOf<String?>(null) }
     var slackAccessRevokeConnectorId by remember { mutableStateOf<String?>(null) }
+
+    // GitLab PKCE state remains memory-only until a validated callback is exchanged.
+    var gitLabClientId by remember { mutableStateOf("") }
+    var gitLabRequestedScopes by remember { mutableStateOf(GitLabOAuthClient.defaultScopes().toSet()) }
+    var gitLabPendingAuthorization by remember { mutableStateOf<OAuthPkceSession?>(null) }
+    var gitLabPendingClientId by remember { mutableStateOf<String?>(null) }
+    var gitLabConnectBusy by remember { mutableStateOf(false) }
+    var gitLabConnectStatus by remember { mutableStateOf("") }
+    var gitLabConnectError by remember { mutableStateOf<String?>(null) }
 
     // --- Tab 2: Live REST / GraphQL Console State ---
     var consoleMethod by remember { mutableStateOf("GET") }
@@ -243,6 +256,50 @@ fun IntegrationsHubDialog(
                 }
                 is OAuthCallbackResult.Rejected -> {
                     slackConnectError = callback.reason
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        GitLabOAuthCallbackBus.callbackUris.collect { callbackUri ->
+            val pending = gitLabPendingAuthorization ?: return@collect
+            val clientId = gitLabPendingClientId ?: return@collect
+            when (val callback = OAuthPkce.validateCallback(
+                callbackUri = callbackUri,
+                registeredRedirectUri = GitLabOAuthClient.REDIRECT_URI,
+                expectedState = pending.state
+            )) {
+                is OAuthCallbackResult.Authorized -> {
+                    gitLabConnectBusy = true
+                    gitLabConnectError = null
+                    gitLabConnectStatus = "Exchanging GitLab authorization securely..."
+                    onConnectGitLabOAuth(
+                        clientId,
+                        GitLabOAuthClient.REDIRECT_URI,
+                        callback.authorizationCode,
+                        pending.codeVerifier
+                    ).onSuccess {
+                        gitLabPendingAuthorization = null
+                        gitLabPendingClientId = null
+                        gitLabClientId = ""
+                        gitLabConnectStatus = "GitLab connected. Tokens refresh before expiry when GitLab issued a refresh token."
+                        showAddForm = false
+                    }.onFailure { error ->
+                        gitLabConnectError = error.message ?: "GitLab OAuth connection failed. Start again."
+                        gitLabPendingAuthorization = null
+                        gitLabPendingClientId = null
+                    }
+                    gitLabConnectBusy = false
+                }
+                is OAuthCallbackResult.Denied -> {
+                    gitLabConnectError = "GitLab authorization was denied: ${callback.errorCode}"
+                    gitLabPendingAuthorization = null
+                    gitLabPendingClientId = null
+                    gitLabConnectStatus = ""
+                }
+                is OAuthCallbackResult.Rejected -> {
+                    gitLabConnectError = callback.reason
                 }
             }
         }
@@ -630,6 +687,131 @@ fun IntegrationsHubDialog(
                                             }
                                             githubDeviceError?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = BiolumCoral) }
                                         }
+                                        if (selectedPreset == BuiltInConnectorPreset.GITLAB) {
+                                            HorizontalDivider(color = glass.dockBorder)
+                                            Text("GitLab OAuth 2.0 + PKCE", style = MaterialTheme.typography.labelMedium, color = ElectricCyan, fontWeight = FontWeight.Bold)
+                                            Text(
+                                                "Use your own GitLab.com OAuth application. Register the exact redirect URI below and enable only the scopes you need. Ritav is a public mobile client and never sends a client secret.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = SolarAmber
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = glass.glassTop,
+                                                border = BorderStroke(1.dp, glass.dockBorder),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                ) {
+                                                    Text(
+                                                        GitLabOAuthClient.REDIRECT_URI,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontFamily = FontFamily.Monospace,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    TextButton(onClick = {
+                                                        val clipboard = context.getSystemService(ClipboardManager::class.java)
+                                                        clipboard?.setPrimaryClip(ClipData.newPlainText("GitLab OAuth redirect URI", GitLabOAuthClient.REDIRECT_URI))
+                                                        gitLabConnectStatus = "GitLab redirect URI copied."
+                                                    }) { Text("Copy") }
+                                                }
+                                            }
+                                            OutlinedTextField(
+                                                value = gitLabClientId,
+                                                onValueChange = { gitLabClientId = it.trim() },
+                                                enabled = gitLabPendingAuthorization == null && !gitLabConnectBusy,
+                                                label = { Text("GitLab OAuth Application ID") },
+                                                singleLine = true,
+                                                modifier = Modifier.fillMaxWidth().testTag("gitlab_oauth_client_id")
+                                            )
+                                            Text("Requested permissions", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                GitLabOAuthScope.entries.chunked(2).forEach { scopeRow ->
+                                                    Row(
+                                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        scopeRow.forEach { scopeOption ->
+                                                            FilterChip(
+                                                                selected = scopeOption in gitLabRequestedScopes,
+                                                                enabled = gitLabPendingAuthorization == null && !gitLabConnectBusy,
+                                                                onClick = {
+                                                                    gitLabRequestedScopes = if (scopeOption in gitLabRequestedScopes) {
+                                                                        gitLabRequestedScopes - scopeOption
+                                                                    } else {
+                                                                        gitLabRequestedScopes + scopeOption
+                                                                    }
+                                                                },
+                                                                label = { Text(scopeOption.label, style = MaterialTheme.typography.labelSmall) }
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            Text(
+                                                "Default: read_user + read_api. These are read-only scopes. read_repository is optional for repository file access; Ritav never requests the broad read/write api scope.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            if (isLocalOnly) {
+                                                Text("GitLab OAuth is disabled because this project is LOCAL-ONLY.", style = MaterialTheme.typography.labelSmall, color = SolarAmber)
+                                            }
+                                            Button(
+                                                onClick = {
+                                                    val clientId = gitLabClientId.trim()
+                                                    val selectedScopes = GitLabOAuthScope.entries.filter { it in gitLabRequestedScopes }
+                                                    GitLabOAuthClient.createAuthorizationSession(clientId, selectedScopes)
+                                                        .onSuccess { session ->
+                                                            gitLabPendingAuthorization = session
+                                                            gitLabPendingClientId = clientId
+                                                            gitLabConnectError = null
+                                                            gitLabConnectStatus = "Opening GitLab consent in your browser..."
+                                                            runCatching {
+                                                                context.startActivity(
+                                                                    Intent(Intent.ACTION_VIEW, Uri.parse(session.authorizationUrl))
+                                                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                                )
+                                                            }.onFailure {
+                                                                gitLabPendingAuthorization = null
+                                                                gitLabPendingClientId = null
+                                                                gitLabConnectError = "Could not open GitLab consent. Check that a browser is installed."
+                                                            }
+                                                        }
+                                                        .onFailure { error ->
+                                                            gitLabConnectError = error.message ?: "Could not start GitLab OAuth."
+                                                        }
+                                                },
+                                                enabled = !isLocalOnly && !gitLabConnectBusy &&
+                                                    gitLabPendingAuthorization == null && gitLabClientId.isNotBlank() &&
+                                                    gitLabRequestedScopes.isNotEmpty(),
+                                                modifier = Modifier.fillMaxWidth().testTag("gitlab_oauth_start")
+                                            ) { Text("Connect GitLab Account") }
+                                            if (gitLabPendingAuthorization != null) {
+                                                Text(
+                                                    "Waiting for GitLab consent. After approval, GitLab returns to Ritav automatically. PKCE verifier and callback code remain in memory only.",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = VerifiedMint
+                                                )
+                                                TextButton(
+                                                    onClick = {
+                                                        gitLabPendingAuthorization = null
+                                                        gitLabPendingClientId = null
+                                                        gitLabConnectStatus = "GitLab OAuth cancelled locally."
+                                                        gitLabConnectError = null
+                                                    },
+                                                    enabled = !gitLabConnectBusy
+                                                ) { Text("Cancel GitLab connection") }
+                                            }
+                                            if (gitLabConnectStatus.isNotBlank()) {
+                                                Text(gitLabConnectStatus, style = MaterialTheme.typography.labelSmall, color = VerifiedMint)
+                                            }
+                                            gitLabConnectError?.let {
+                                                Text(it, style = MaterialTheme.typography.labelSmall, color = BiolumCoral)
+                                            }
+                                        }
                                         if (selectedPreset == BuiltInConnectorPreset.SLACK_WEB_API) {
                                             HorizontalDivider(color = glass.dockBorder)
                                             Text("Slack OAuth 2.0 + PKCE", style = MaterialTheme.typography.labelMedium, color = ElectricCyan, fontWeight = FontWeight.Bold)
@@ -912,6 +1094,24 @@ fun IntegrationsHubDialog(
                                                 githubRemoteRevokeError?.let { message ->
                                                     Text(message, style = MaterialTheme.typography.labelSmall, color = BiolumCoral)
                                                 }
+                                            }
+                                            if (conn.usesOAuthTokens && conn.preset == BuiltInConnectorPreset.GITLAB) {
+                                                Text(
+                                                    text = "GitLab OAuth • ${conn.oauthGrantedScopes.joinToString().ifBlank { "Scopes not returned" }}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = ElectricCyan,
+                                                    maxLines = 2
+                                                )
+                                                Text(
+                                                    "Access tokens refresh before expiry when GitLab provides a refresh token. Rotated tokens are verified in Android Keystore.",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                Text(
+                                                    "Deleting this connector removes local credentials only. Revoke the Ritav application separately in GitLab Settings > Applications.",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = SolarAmber
+                                                )
                                             }
                                             if (conn.usesOAuthTokens && conn.preset == BuiltInConnectorPreset.SLACK_WEB_API) {
                                                 Text(

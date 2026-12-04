@@ -88,6 +88,12 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="ai.ritav.agiagent" android:path="/oauth/slack" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="ai.ritav.agiagent" android:path="/oauth/gitlab" />
+            </intent-filter>
         </activity>
     </application>
 

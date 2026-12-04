@@ -23,6 +23,7 @@ import ai.ritav.agiagent.data.IntegrationConnectorEngine
 import ai.ritav.agiagent.data.GitHubDeviceAuthorization
 import ai.ritav.agiagent.data.GitHubDeviceOAuth
 import ai.ritav.agiagent.data.SlackOAuthClient
+import ai.ritav.agiagent.data.GitLabOAuthClient
 import ai.ritav.agiagent.data.OAuthTokenVault
 import ai.ritav.agiagent.data.KeyTestOutcome
 import ai.ritav.agiagent.data.KnowledgeRagEngine
@@ -1708,6 +1709,74 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             return Result.failure(IllegalStateException("Project changed before the Slack connector could be saved."))
         }
         showBanner("Slack connected securely. Rotating user tokens are stored in Android Keystore.")
+        return Result.success(Unit)
+    }
+
+
+    suspend fun connectGitLabOAuth(
+        clientId: String,
+        redirectUri: String,
+        authorizationCode: String,
+        codeVerifier: String
+    ): Result<Unit> {
+        val project = _uiState.value.activeProject
+            ?: return Result.failure(IllegalStateException("Select a project before connecting GitLab."))
+        if (project.isLocalOnly) {
+            return Result.failure(IllegalStateException("GitLab OAuth is blocked while this project is LOCAL-ONLY."))
+        }
+        val tokens = GitLabOAuthClient.exchangeAuthorizationCode(
+            clientId = clientId.trim(),
+            redirectUri = redirectUri,
+            authorizationCode = authorizationCode,
+            codeVerifier = codeVerifier
+        ).getOrElse { return Result.failure(it) }
+        val currentProject = _uiState.value.activeProject
+        if (currentProject == null || currentProject.id != project.id || currentProject.isLocalOnly) {
+            return Result.failure(IllegalStateException("Active project changed during GitLab authorization. Nothing was saved."))
+        }
+
+        val connectorId = "oauth_gitlab_${UUID.randomUUID().toString().take(8)}"
+        val metadata = OAuthTokenVault.store(vault, connectorId, tokens).getOrElse {
+            return Result.failure(IllegalStateException("GitLab credentials could not be verified in Android Keystore."))
+        }
+        val connector = SavedIntegrationConnector(
+            id = connectorId,
+            projectId = project.id,
+            name = "GitLab (${project.name})",
+            preset = BuiltInConnectorPreset.GITLAB,
+            baseUrl = BuiltInConnectorPreset.GITLAB.defaultBaseUrl,
+            authType = ConnectorAuthType.BEARER_TOKEN,
+            authHeaderName = "Authorization",
+            maskedSecretTail = "",
+            defaultHeaders = BuiltInConnectorPreset.GITLAB.defaultHeaders,
+            usesOAuthTokens = true,
+            oauthClientId = clientId.trim(),
+            oauthExpiresAtEpochMs = metadata.expiresAtEpochMs,
+            oauthRefreshExpiresAtEpochMs = metadata.refreshExpiresAtEpochMs,
+            oauthGrantedScopes = metadata.grantedScopes,
+            oauthHasRefreshToken = metadata.hasRefreshToken,
+            lastTestStatus = "OAuth connected"
+        )
+        commitWorkspace(recordUndo = false) { ws ->
+            if (ws.activeProjectId != project.id) ws else ws.copy(
+                savedIntegrations = listOf(connector) + ws.savedIntegrations,
+                audits = listOf(
+                    AuditEvent(
+                        id = "aud_${UUID.randomUUID().toString().take(6)}",
+                        projectId = project.id,
+                        category = "INTEGRATION_CONNECTOR",
+                        summary = "Connected GitLab OAuth PKCE with ${metadata.grantedScopes.size} granted scope(s).",
+                        provenance = "GitLab OAuth PKCE + KeystoreSecretVault",
+                        timestampMs = System.currentTimeMillis()
+                    )
+                ) + ws.audits
+            )
+        }
+        if (_uiState.value.workspace.savedIntegrations.none { it.id == connectorId }) {
+            OAuthTokenVault.revokeLocal(vault, connectorId)
+            return Result.failure(IllegalStateException("Project changed before the GitLab connector could be saved."))
+        }
+        showBanner("GitLab connected securely. OAuth tokens are stored in Android Keystore and refreshed before expiry when available.")
         return Result.success(Unit)
     }
 

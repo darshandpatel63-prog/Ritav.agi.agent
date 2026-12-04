@@ -1374,6 +1374,9 @@ fun BlueprintGraphScreen(
             onConnectSlackOAuth = { clientId, redirectUri, code, verifier ->
                 viewModel.connectSlackOAuth(clientId, redirectUri, code, verifier)
             },
+            onConnectGitLabOAuth = { clientId, redirectUri, code, verifier ->
+                viewModel.connectGitLabOAuth(clientId, redirectUri, code, verifier)
+            },
             onConfirmSlackAccessTokenRevocation = {
                 viewModel.revokeSlackOAuthAccessToken(it)
             },

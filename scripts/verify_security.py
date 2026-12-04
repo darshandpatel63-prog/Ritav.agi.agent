@@ -82,6 +82,9 @@ def verify_personal_host_security() -> list[str]:
     slack_oauth_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/SlackOAuthClient.kt"
     slack_resolver_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/SlackOAuthAccessTokenResolver.kt"
     slack_callback_bus_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/SlackOAuthCallbackBus.kt"
+    gitlab_oauth_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/GitLabOAuthClient.kt"
+    gitlab_resolver_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/GitLabOAuthAccessTokenResolver.kt"
+    gitlab_callback_bus_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/GitLabOAuthCallbackBus.kt"
     main_activity_path = ROOT / "app/src/main/java/ai/ritav/agiagent/MainActivity.kt"
     manifest_path = ROOT / "app/src/main/AndroidManifest.xml"
     protocol_runtime_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/AgentProtocolRuntime.kt"
@@ -106,6 +109,9 @@ def verify_personal_host_security() -> list[str]:
     slack_oauth = slack_oauth_path.read_text(encoding="utf-8", errors="ignore") if slack_oauth_path.exists() else ""
     slack_resolver = slack_resolver_path.read_text(encoding="utf-8", errors="ignore") if slack_resolver_path.exists() else ""
     slack_callback_bus = slack_callback_bus_path.read_text(encoding="utf-8", errors="ignore") if slack_callback_bus_path.exists() else ""
+    gitlab_oauth = gitlab_oauth_path.read_text(encoding="utf-8", errors="ignore") if gitlab_oauth_path.exists() else ""
+    gitlab_resolver = gitlab_resolver_path.read_text(encoding="utf-8", errors="ignore") if gitlab_resolver_path.exists() else ""
+    gitlab_callback_bus = gitlab_callback_bus_path.read_text(encoding="utf-8", errors="ignore") if gitlab_callback_bus_path.exists() else ""
     main_activity = main_activity_path.read_text(encoding="utf-8", errors="ignore") if main_activity_path.exists() else ""
     manifest = manifest_path.read_text(encoding="utf-8", errors="ignore") if manifest_path.exists() else ""
     protocol_runtime = protocol_runtime_path.read_text(encoding="utf-8", errors="ignore") if protocol_runtime_path.exists() else ""
@@ -168,6 +174,11 @@ def verify_personal_host_security() -> list[str]:
         "Slack access-token revocation uses the pinned API path and requires ok plus revoked": 'url = "/auth.revoke"' in viewmodel and "SlackOAuthClient.parseAccessTokenRevocationResponse(response.responseBody)" in viewmodel and 'response["ok"]' in slack_oauth and 'response["revoked"]' in slack_oauth,
         "Slack revoke UI warns that the workspace installation remains installed": "Revoke Slack access token" in integrations_ui and "workspace app installation remains" in integrations_ui and "Slack may still allow the installation to generate new tokens" in integrations_ui,
         "Slack local rotating credentials are wiped only after confirmed provider revocation": "deleteIntegrationConnector(connectorId, slackAccessTokenRevoked = true)" in viewmodel and "slackAccessTokenRevoked" in viewmodel and "local access/refresh credentials" in viewmodel,
+        "GitLab mobile OAuth uses fixed GitLab.com endpoints and PKCE without a client secret": "https://gitlab.com/oauth/authorize" in gitlab_oauth and "https://gitlab.com/oauth/token" in gitlab_oauth and 'scopeParameterName = "scope"' in gitlab_oauth and "client_secret" not in gitlab_oauth,
+        "GitLab OAuth callback validates exact custom redirect and state before exchange": "GitLabOAuthCallbackBus.callbackUris.collect" in integrations_ui and "OAuthPkce.validateCallback" in integrations_ui and "connectGitLabOAuth" in viewmodel and 'android:path="/oauth/gitlab"' in manifest and "GitLabOAuthCallbackBus.publish" in main_activity,
+        "GitLab API calls use a Keystore-backed expiry-aware rotating-token resolver": "GitLabOAuthAccessTokenResolver.resolveAccessToken(connector, secretVault)" in connector_engine and "OAuthTokenVault.readAccessToken(vault, connector.id)" in gitlab_resolver and "lock.lock()" in gitlab_resolver and "GitLabOAuthClient.refreshAccessToken" in gitlab_resolver,
+        "GitLab PKCE refresh request binds the original registered redirect URI": "redirectUri: String? = null" in oauth_token and 'add("redirect_uri", redirectUri)' in oauth_token and "redirectUri = REDIRECT_URI" in gitlab_oauth,
+        "GitLab OAuth does not request the broad read-write API scope": "READ_API" in gitlab_oauth and '"read_api"' in gitlab_oauth and '"api"' not in gitlab_oauth,
         "GitHub OAuth consent requires an explicit user-approved device flow UI": "onRequestGitHubDeviceAuthorization" in integrations_ui and "onConnectGitHubDeviceAuthorization" in integrations_ui and "I've Approved on GitHub" in integrations_ui,
         "GitHub OAuth refresh UI is available and connector deletion wipes local tokens": "onRefreshGitHubOAuth(conn.id)" in integrations_ui and "existing.usesOAuthTokens" in viewmodel and "OAuthTokenVault.revokeLocal(vault, connectorId)" in viewmodel,
         "OAuth token exchange uses the authorization code and PKCE verifier for a public client": all(value in oauth_token for value in ['"grant_type", "authorization_code"', '"code_verifier"', '"client_id"']) and "client_secret" not in oauth_token,

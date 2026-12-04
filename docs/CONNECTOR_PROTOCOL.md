@@ -72,7 +72,7 @@ The provider-neutral OAuth foundation includes Authorization Code + PKCE (S256),
 - Only Bearer token responses are accepted. Access and refresh token string representations are redacted.
 - Access and refresh tokens are written through Android Keystore and immediately read back for verification. Token values are not added to Room, connector metadata or workspace exports.
 - Refresh responses may omit a replacement refresh token. Callers must retain the old Keystore value unless the provider returns a rotated token; persist a rotated token before discarding the prior one.
-- Expiry and granted scopes are returned as non-secret metadata. Local revoke removes the stored access and refresh credentials; remote provider revocation is not yet implemented.
+- Expiry and granted scopes are returned as non-secret metadata. Local deletion removes the stored access and refresh credentials; remote provider revocation is provider-specific and must never claim success without verified or explicitly user-confirmed action.
 
 These are protocol and transport primitives, not a complete provider OAuth integration. Provider registrations, consent UI, browser launch, reviewed provider-specific endpoint definitions, wiring into connector permissions, automatic refresh scheduling, provider-specific revocation, and end-to-end tests remain required. Never let an agent or model choose or alter the token endpoint.
 
@@ -112,6 +112,24 @@ Official references:
 - https://docs.slack.dev/authentication/using-token-rotation/
 - https://docs.slack.dev/reference/methods/oauth.v2.access/
 - https://docs.slack.dev/reference/methods/auth.revoke/
+
+## GitLab OAuth PKCE (mobile public client)
+
+Ritav supports GitLab.com OAuth through Authorization Code + PKCE (S256), which GitLab recommends for client applications. The owner registers an OAuth application in GitLab and supplies its public Application ID; Ritav never requests or embeds the client secret.
+
+- Register the exact redirect URI `ai.ritav.agiagent:/oauth/gitlab` in the GitLab OAuth application.
+- Authorization uses the fixed GitLab.com endpoint `https://gitlab.com/oauth/authorize`; token exchange and refresh use `https://gitlab.com/oauth/token`.
+- Ritav sends only owner-selected `scope` values. The default is `read_user read_api`; `read_repository` is optional. This flow never requests the broad read/write `api` scope.
+- PKCE S256 state and verifier values are generated for each consent. The exact custom-scheme callback, state, code/error uniqueness and registered redirect are validated before the code is exchanged.
+- Access and refresh tokens are written only to Android Keystore and read back for verification. Refresh is demand-driven before expiry, serialized per connector, includes the original registered redirect URI, and persists a rotated refresh token before it replaces the previous value.
+- The saved connector uses the GitLab REST API's Bearer authorization header. API calls remain constrained by the connector's configured HTTPS origin, project binding, enabled state and the LOCAL-ONLY guard.
+- Ordinary local connector deletion wipes local access/refresh tokens but does not revoke the GitLab application grant. GitLab's `/oauth/revoke` endpoint requires the confidential client secret, so Ritav's Android public client does not call it. The owner must revoke the app under GitLab Settings > Applications.
+- Token exchange, refresh and scope grants still require provider-level end-to-end verification with an OAuth application owned by the user.
+
+Official references:
+- https://docs.gitlab.com/api/oauth2/
+- https://docs.gitlab.com/api/rest/authentication/
+- https://docs.gitlab.com/integration/oauth_provider/
 
 ## GitHub read-only shortcuts
 
