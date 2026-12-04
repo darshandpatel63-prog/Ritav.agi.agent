@@ -1295,6 +1295,7 @@ fun IntegrationsHubDialog(
                                                     GitHubReadOnlyActions.buildPath(selectedGitHubAction, githubRepositoryInput, githubWorkflowRunId)
                                                         .onSuccess { path ->
                                                             consoleMethod = "GET"
+                                                            consoleHeaders = "Accept: application/json"
                                                             consoleUrl = path
                                                             consoleQuery = ""
                                                             consoleBody = ""
@@ -1393,6 +1394,7 @@ fun IntegrationsHubDialog(
                                                     GitLabReadOnlyActions.buildPath(selectedGitLabAction, gitLabProjectId)
                                                         .onSuccess { path ->
                                                             consoleMethod = "GET"
+                                                            consoleHeaders = "Accept: application/json"
                                                             consoleUrl = path
                                                             consoleQuery = ""
                                                             consoleBody = ""
@@ -1481,6 +1483,7 @@ fun IntegrationsHubDialog(
                             OutlinedTextField(
                                 value = consoleHeaders,
                                 onValueChange = { consoleHeaders = it },
+                                readOnly = readOnlyActionLocked,
                                 label = { Text("Headers (Key: Value per line)") },
                                 minLines = 2,
                                 modifier = Modifier.fillMaxWidth()
@@ -1488,6 +1491,7 @@ fun IntegrationsHubDialog(
                             OutlinedTextField(
                                 value = consoleQuery,
                                 onValueChange = { consoleQuery = it },
+                                readOnly = readOnlyActionLocked,
                                 label = { Text("Query Params (key=value)") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
