@@ -691,7 +691,7 @@ fun IntegrationsHubDialog(
                                             HorizontalDivider(color = glass.dockBorder)
                                             Text("GitLab OAuth 2.0 + PKCE", style = MaterialTheme.typography.labelMedium, color = ElectricCyan, fontWeight = FontWeight.Bold)
                                             Text(
-                                                "Use your own GitLab.com OAuth application. Register the exact redirect URI below and enable only the scopes you need. Ritav is a public mobile client and never sends a client secret.",
+                                                "Use your own GitLab.com OAuth application and set it as a public (non-confidential) client. Register the exact redirect URI below and enable only the scopes you need. Ritav never sends a client secret.",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = SolarAmber
                                             )
