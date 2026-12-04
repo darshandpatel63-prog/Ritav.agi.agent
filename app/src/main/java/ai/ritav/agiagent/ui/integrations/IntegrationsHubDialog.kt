@@ -126,6 +126,7 @@ fun IntegrationsHubDialog(
     onRefreshGitHubOAuth: (String) -> Unit,
     onConfirmGitHubRemoteRevocation: (String) -> Unit,
     onConnectSlackOAuth: suspend (String, String, String, String) -> Result<Unit>,
+    onConfirmSlackAccessTokenRevocation: (String) -> Unit,
     onExecuteConsoleRequest: suspend (UniversalApiRequest) -> UniversalApiResponse,
     onFetchOpenApiUrl: suspend (String) -> Result<ParsedOpenApiSpec>,
     onSpawnHttpNode: (
@@ -175,6 +176,7 @@ fun IntegrationsHubDialog(
     var slackConnectBusy by remember { mutableStateOf(false) }
     var slackConnectStatus by remember { mutableStateOf("") }
     var slackConnectError by remember { mutableStateOf<String?>(null) }
+    var slackAccessRevokeConnectorId by remember { mutableStateOf<String?>(null) }
 
     // --- Tab 2: Live REST / GraphQL Console State ---
     var consoleMethod by remember { mutableStateOf("GET") }
@@ -844,7 +846,7 @@ fun IntegrationsHubDialog(
                                                 ) {
                                                     Icon(
                                                         Icons.Default.Delete,
-                                                        contentDescription = if (conn.usesOAuthTokens) "Remove local connector; GitHub authorization remains active" else "Delete connector",
+                                                        contentDescription = if (conn.usesOAuthTokens) "Remove local OAuth connector; provider authorization may remain active" else "Delete connector",
                                                         tint = BiolumCoral,
                                                         modifier = Modifier.size(18.dp)
                                                     )
@@ -856,7 +858,7 @@ fun IntegrationsHubDialog(
                                                 color = if (conn.lastTestStatus.startsWith("OK")) VerifiedMint else MaterialTheme.colorScheme.onSurfaceVariant,
                                                 maxLines = 2
                                             )
-                                            if (conn.usesOAuthTokens) {
+                                            if (conn.usesOAuthTokens && conn.preset == BuiltInConnectorPreset.GITHUB) {
                                                 Text(
                                                     text = "GitHub OAuth • ${conn.oauthGrantedScopes.joinToString().ifBlank { "Scopes not returned" }} • ${if (conn.oauthHasRefreshToken) "Refresh available" else "Reconnect for refresh"}",
                                                     style = MaterialTheme.typography.labelSmall,
@@ -922,6 +924,19 @@ fun IntegrationsHubDialog(
                                                     "Access tokens refresh automatically before Slack API requests. Refresh tokens expire after 30 days.",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                OutlinedButton(
+                                                    onClick = { slackAccessRevokeConnectorId = conn.id },
+                                                    enabled = !isTesting,
+                                                    modifier = Modifier.testTag("revoke_slack_access_token_${conn.id}"),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                                ) {
+                                                    Text("Revoke Slack access token", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                                Text(
+                                                    "Slack revokes one access token only. The workspace app installation remains; Ritav also wipes its local access and refresh credentials after Slack confirms.",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = SolarAmber
                                                 )
                                             }
                                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1483,6 +1498,34 @@ fun IntegrationsHubDialog(
                 },
                 dismissButton = {
                     TextButton(onClick = { githubRemoteRevokeConnectorId = null }) { Text("Cancel") }
+                }
+            )
+        }
+    }
+
+    slackAccessRevokeConnectorId?.let { connectorId ->
+        savedIntegrations.firstOrNull {
+            it.id == connectorId && it.usesOAuthTokens &&
+                it.preset == BuiltInConnectorPreset.SLACK_WEB_API
+        }?.let { connector ->
+            AlertDialog(
+                onDismissRequest = { slackAccessRevokeConnectorId = null },
+                title = { Text("Revoke Slack access token?") },
+                text = {
+                    Text(
+                        "Ritav will call Slack auth.revoke for the current access token. This revokes one token only; it does not uninstall the Slack app from the workspace, and Slack may still allow the installation to generate new tokens. After Slack confirms success, Ritav wipes its locally stored access token, refresh token and expiry metadata. For full removal, remove the app from the Slack workspace."
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            onConfirmSlackAccessTokenRevocation(connector.id)
+                            slackAccessRevokeConnectorId = null
+                        }
+                    ) { Text("Revoke token and wipe locally") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { slackAccessRevokeConnectorId = null }) { Text("Cancel") }
                 }
             )
         }

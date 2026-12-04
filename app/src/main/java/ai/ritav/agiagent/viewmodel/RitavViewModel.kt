@@ -1765,9 +1765,55 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun revokeSlackOAuthAccessToken(connectorId: String) {
+        val state = _uiState.value
+        val project = state.activeProject ?: return
+        val connector = state.workspace.savedIntegrations.firstOrNull {
+            it.id == connectorId &&
+                it.projectId == project.id &&
+                it.enabled &&
+                it.usesOAuthTokens &&
+                it.preset == BuiltInConnectorPreset.SLACK_WEB_API
+        } ?: return
+        if (project.isLocalOnly) {
+            showBanner("Slack token revocation is blocked for LOCAL-ONLY projects.")
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(testingConnectorId = connectorId) }
+            try {
+                val response = IntegrationConnectorEngine.executeUniversalRequest(
+                    request = UniversalApiRequest(
+                        url = "/auth.revoke",
+                        method = "GET",
+                        connector = connector,
+                        isLocalOnlyProject = project.isLocalOnly
+                    ),
+                    vault = vault,
+                    expectedProjectId = project.id
+                )
+                if (!response.success) {
+                    showBanner(response.errorMessage ?: "Slack access-token revocation request failed. Local credentials were kept.")
+                    return@launch
+                }
+                SlackOAuthClient.parseAccessTokenRevocationResponse(response.responseBody).getOrElse { error ->
+                    showBanner(error.message ?: "Slack did not confirm access-token revocation. Local credentials were kept.")
+                    return@launch
+                }
+                deleteIntegrationConnector(connectorId, slackAccessTokenRevoked = true)
+            } finally {
+                _uiState.update {
+                    if (it.testingConnectorId == connectorId) it.copy(testingConnectorId = null) else it
+                }
+            }
+        }
+    }
+
     fun deleteIntegrationConnector(
         connectorId: String,
-        remoteRevocationConfirmed: Boolean = false
+        remoteRevocationConfirmed: Boolean = false,
+        slackAccessTokenRevoked: Boolean = false
     ) {
         val project = _uiState.value.activeProject ?: return
         val existing = _uiState.value.workspace.savedIntegrations.firstOrNull {
@@ -1782,13 +1828,28 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
+        if (slackAccessTokenRevoked && (
+                !existing.usesOAuthTokens ||
+                    existing.preset != BuiltInConnectorPreset.SLACK_WEB_API
+                )
+        ) {
+            showBanner("Slack token-revocation confirmation is only valid for a saved Slack OAuth connector.")
+            return
+        }
+        if (remoteRevocationConfirmed && slackAccessTokenRevoked) {
+            showBanner("Choose only one provider-specific revocation confirmation.")
+            return
+        }
+
         vault.wipeSecret(IntegrationConnectorEngine.vaultSecretKey(connectorId))
         if (existing.usesOAuthTokens) OAuthTokenVault.revokeLocal(vault, connectorId)
         val auditSummary = when {
             remoteRevocationConfirmed ->
                 "User confirmed GitHub OAuth authorization was revoked in GitHub settings; removed the connector and wiped local OAuth credentials."
+            slackAccessTokenRevoked ->
+                "Slack auth.revoke confirmed revocation of one current access token; removed the local connector and wiped local access/refresh credentials. The Slack workspace app installation remains installed."
             existing.usesOAuthTokens ->
-                "Removed local GitHub OAuth connector and wiped local credentials; this action does not revoke authorization in GitHub."
+                "Removed local OAuth connector and wiped local credentials; this action does not revoke provider authorization."
             else ->
                 "Deleted connector '${existing.name}' and wiped its Keystore secret."
         }
@@ -1803,10 +1864,10 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                         projectId = project.id,
                         category = "INTEGRATION_CONNECTOR",
                         summary = auditSummary,
-                        provenance = if (remoteRevocationConfirmed) {
-                            "User-confirmed GitHub Settings + KeystoreSecretVault"
-                        } else {
-                            "KeystoreSecretVault"
+                        provenance = when {
+                            remoteRevocationConfirmed -> "User-confirmed GitHub Settings + KeystoreSecretVault"
+                            slackAccessTokenRevoked -> "Slack auth.revoke + KeystoreSecretVault"
+                            else -> "KeystoreSecretVault"
                         },
                         timestampMs = System.currentTimeMillis()
                     )
@@ -1814,10 +1875,13 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         showBanner(
-            if (remoteRevocationConfirmed) {
-                "GitHub authorization marked as user-revoked; local connector and tokens wiped."
-            } else {
-                "Deleted '${existing.name}' & wiped Keystore secret."
+            when {
+                remoteRevocationConfirmed ->
+                    "GitHub authorization marked as user-revoked; local connector and tokens wiped."
+                slackAccessTokenRevoked ->
+                    "Slack confirmed the current access token was revoked. Local access/refresh tokens removed; workspace app remains installed."
+                else ->
+                    "Deleted '${existing.name}' & wiped Keystore secret."
             }
         )
     }

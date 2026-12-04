@@ -32,6 +32,34 @@ class SlackOAuthClientTest {
     }
 
     @Test
+    fun acceptsOnlySlackConfirmationThatTheAccessTokenWasActuallyRevoked() {
+        assertTrue(
+            SlackOAuthClient.parseAccessTokenRevocationResponse(
+                """{"ok":true,"revoked":true}"""
+            ).isSuccess
+        )
+        assertTrue(
+            SlackOAuthClient.parseAccessTokenRevocationResponse(
+                """{"ok":true,"revoked":false}"""
+            ).isFailure
+        )
+        assertTrue(
+            SlackOAuthClient.parseAccessTokenRevocationResponse(
+                """{"ok":false,"error":"invalid_auth"}"""
+            ).isFailure
+        )
+        assertTrue(SlackOAuthClient.parseAccessTokenRevocationResponse("{}").isFailure)
+        assertTrue(SlackOAuthClient.parseAccessTokenRevocationResponse("not-json").isFailure)
+    }
+
+    @Test
+    fun rejectsOversizedSlackRevocationResponses() {
+        assertTrue(
+            SlackOAuthClient.parseAccessTokenRevocationResponse(" ".repeat(16 * 1024 + 1)).isFailure
+        )
+    }
+
+    @Test
     fun recordsSlackThirtyDayRefreshTokenLifetime() {
         assertEquals(2_592_000L, SlackOAuthClient.REFRESH_TOKEN_LIFETIME_SECONDS)
     }

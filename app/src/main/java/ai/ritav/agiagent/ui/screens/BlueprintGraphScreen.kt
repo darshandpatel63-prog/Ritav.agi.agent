@@ -1374,6 +1374,9 @@ fun BlueprintGraphScreen(
             onConnectSlackOAuth = { clientId, redirectUri, code, verifier ->
                 viewModel.connectSlackOAuth(clientId, redirectUri, code, verifier)
             },
+            onConfirmSlackAccessTokenRevocation = {
+                viewModel.revokeSlackOAuthAccessToken(it)
+            },
             onExecuteConsoleRequest = { req -> viewModel.executeApiConsoleRequest(req) },
             onFetchOpenApiUrl = { url -> viewModel.fetchOpenApiSpecFromUrl(url) },
             onSpawnHttpNode = { name, sub, cfg -> viewModel.spawnHttpNodeFromIntegration(name, sub, cfg) },

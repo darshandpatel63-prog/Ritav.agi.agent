@@ -1,5 +1,11 @@
 package ai.ritav.agiagent.data
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import java.nio.charset.StandardCharsets
+
 enum class SlackOAuthScope(val wireValue: String, val label: String) {
     CHAT_WRITE("chat:write", "Send messages"),
     USERS_READ("users:read", "Read member profiles"),
@@ -58,6 +64,23 @@ object SlackOAuthClient {
         ).mapCatching(::requireRotatingUserToken)
 
     fun validateRedirectUri(rawUri: String): Boolean = rawUri == REDIRECT_URI
+
+    /**
+     * Slack auth.revoke revokes one access token, not the workspace app installation.
+     * Require both response flags before Ritav removes the local rotating credentials.
+     */
+    internal fun parseAccessTokenRevocationResponse(rawJson: String): Result<Unit> = runCatching {
+        require(rawJson.toByteArray(StandardCharsets.UTF_8).size <= 16 * 1024) {
+            "Slack revocation response exceeds the configured size limit."
+        }
+        val response = Json.parseToJsonElement(rawJson) as? JsonObject
+            ?: throw IllegalArgumentException("Slack revocation response is not a JSON object.")
+        val ok = response["ok"]?.jsonPrimitive?.booleanOrNull == true
+        val revoked = response["revoked"]?.jsonPrimitive?.booleanOrNull == true
+        require(ok && revoked) {
+            "Slack did not confirm revocation of the current access token. Local credentials were kept."
+        }
+    }
 
     private fun requireRotatingUserToken(tokens: OAuthTokenSet): OAuthTokenSet {
         require(tokens.tokenType == "user") {

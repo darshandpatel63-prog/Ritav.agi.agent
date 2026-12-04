@@ -104,11 +104,14 @@ Ritav supports Slack user-token OAuth through Slack's public-client PKCE flow. T
 - The authorization code and verifier are exchanged against Slack's fixed `https://slack.com/api/oauth.v2.access` endpoint. No app secret is sent or saved.
 - Slack PKCE installs receive rotating tokens. Access tokens expire after 12 hours and refresh tokens after 30 days. Refresh occurs only when a Slack API request is being dispatched, is serialized per connector, and stores the newly rotated refresh token in Android Keystore before using it.
 - The resulting connector uses Slack user-token authorization, not a bot token. It cannot manage bot installation, bot scopes or server-side event subscriptions.
+- The Integrations Hub can call Slack's fixed `auth.revoke` method for the currently resolved access token. Ritav requires Slack's JSON response to contain both `ok: true` and `revoked: true` before it removes the connector and wipes its local access token, refresh token and expiry metadata.
+- Slack documents `auth.revoke` under token rotation as revoking a single token without uninstalling the workspace app; the installation remains, and new tokens may still be generated in Slack. The Ritav action is therefore not a full Slack-app uninstall and does not claim to revoke all installation credentials. For complete removal, the owner must remove the app from the Slack workspace. Ordinary local connector deletion does not call Slack's revoke API.
 
 Official references:
 - https://docs.slack.dev/authentication/using-pkce/
 - https://docs.slack.dev/authentication/using-token-rotation/
 - https://docs.slack.dev/reference/methods/oauth.v2.access/
+- https://docs.slack.dev/reference/methods/auth.revoke/
 
 ## GitHub read-only shortcuts
 
