@@ -162,6 +162,9 @@ private fun RemoteOsDeviceCard(
     var projectAdapterId by remember(device.id) { mutableStateOf("") }
     var showProjectTrustDialog by remember(device.id) { mutableStateOf(false) }
     val detectedAdapterIds = device.hostAdapters?.map { it.id }?.toSet()
+    val supportsVscodeWorkspaceInspection = device.hostAdapters?.any {
+        it.id == "vscode" && it.version == "1.3.0"
+    } == true
     val desktopPresets = remember(device.platform, detectedAdapterIds) {
         val catalog = DesktopIntegrationCatalog.forPlatform(device.platform)
         if (detectedAdapterIds == null) catalog else catalog.filter { it.id in detectedAdapterIds }
@@ -340,12 +343,44 @@ private fun RemoteOsDeviceCard(
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Button(
-                        onClick = { showProjectTrustDialog = true },
-                        enabled = projectAdapterId.isNotBlank() && projectPathInput.isNotBlank() && canUse(HostCapabilityScope.FILE_WORKSPACE),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Text("Open Approved Project", style = MaterialTheme.typography.labelSmall)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Button(
+                            onClick = { showProjectTrustDialog = true },
+                            enabled = projectAdapterId.isNotBlank() && projectPathInput.isNotBlank() && canUse(HostCapabilityScope.FILE_WORKSPACE),
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text("Open Approved Project", style = MaterialTheme.typography.labelSmall)
+                        }
+                        if (projectAdapterId == "vscode") {
+                            OutlinedButton(
+                                onClick = {
+                                    val payload = JSONObject()
+                                        .put("adapterId", "vscode")
+                                        .put("path", projectPathInput.trim())
+                                        .toString()
+                                    onExecute("inspect-project", payload)
+                                },
+                                enabled = projectPathInput.isNotBlank() &&
+                                    supportsVscodeWorkspaceInspection &&
+                                    canUse(HostCapabilityScope.FILE_WORKSPACE),
+                                modifier = Modifier.fillMaxWidth().testTag("inspect_vscode_workspace_readonly"),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text("Inspect VS Code (read-only)", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                    if (projectAdapterId == "vscode") {
+                        Text(
+                            if (supportsVscodeWorkspaceInspection) {
+                                "Read-only inspection lists up to 60 source/config paths and sizes. It does not read file contents or change files; hidden, dependency, build and likely credential paths are skipped."
+                            } else {
+                                "Read-only inspection requires a paired desktop host with VS Code adapter v1.3.0. Update the desktop host to enable it."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                     if (showProjectTrustDialog) {
                         AlertDialog(

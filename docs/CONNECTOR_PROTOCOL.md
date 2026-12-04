@@ -231,6 +231,19 @@ A paired host may include an optional `adapters` array in its authenticated `/ap
 
 The host-side launcher allowlist is implemented in `rust-core/src/desktop_adapters.rs`. It starts no shell and supplies no caller-controlled arguments. App-launch permission still requires both controller and host-owner grants; discovery metadata alone is not authorization. App-specific project editing, file access, scene automation and game control remain unimplemented and require separate audited adapters.
 
+## VS Code workspace inspection (read-only, adapter v1.3.0)
+
+The paired desktop host provides an explicit VS Code workspace inspection action. It is separate from opening a project and is available only when the host reports VS Code adapter version `1.3.0`.
+
+- The controller must grant **Workspace Files** and the desktop owner must grant `file-workspace` in `RITAV_ALLOWED_CAPABILITIES`.
+- The workspace path must already exist inside one of the desktop owner's canonical `RITAV_ALLOWED_PROJECT_ROOTS`. The request accepts only `adapterId` and `path`, and only `adapterId: "vscode"`.
+- The scanner returns at most 60 relative source/config file paths and byte sizes. It uses metadata only: it does not open, read, upload, parse or modify file contents.
+- Traversal is bounded by depth, directory count, scan-step count, file size and output size. Symlinks are skipped, as are hidden directories, common dependency/build/cache folders and likely credential filenames such as `.env`, key stores and credential/secret files.
+- The action is read-only. It does not edit, save, execute, launch tasks, run extensions, or invoke the VS Code process. The separate `open-project` action still requires its trust confirmation.
+- Audit records contain only a SHA-256 digest of the signed request target, never the absolute project path or returned file listing.
+
+This is the first app-specific workspace adapter slice. File-content reads, edits, explicit diff approval, verification and rollback are not included; they require a separate permission-scoped write protocol and user confirmation before any modification.
+
 ## Approved desktop project opening
 
 The paired desktop host supports the `open-project` action for VS Code, Android Studio, IntelliJ IDEA, PyCharm, WebStorm, Rider, Blender, Krita, GIMP, Inkscape, Audacity, Unreal Editor and Godot. Unity Hub and Steam remain quick-launch-only. This is a project-open action, not a full editor plugin or autonomous project-editing API.

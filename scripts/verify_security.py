@@ -104,6 +104,7 @@ def verify_personal_host_security() -> list[str]:
     device_bridge = device_bridge_path.read_text(encoding="utf-8", errors="ignore") if device_bridge_path.exists() else ""
     browser_control = browser_control_path.read_text(encoding="utf-8", errors="ignore") if browser_control_path.exists() else ""
     desktop_adapters = desktop_adapters_path.read_text(encoding="utf-8", errors="ignore") if desktop_adapters_path.exists() else ""
+    vscode_inspector = desktop_adapters.partition("const MAX_VSCODE_INSPECTION_FILES")[2].partition("/// Opens a structured")[0]
     computer_use = computer_use_path.read_text(encoding="utf-8", errors="ignore") if computer_use_path.exists() else ""
     connector_engine = connector_engine_path.read_text(encoding="utf-8", errors="ignore") if connector_engine_path.exists() else ""
     slack_oauth = slack_oauth_path.read_text(encoding="utf-8", errors="ignore") if slack_oauth_path.exists() else ""
@@ -147,16 +148,21 @@ def verify_personal_host_security() -> list[str]:
         "desktop host records metadata-only audit": "append_host_audit" in source and "target_sha256" in source and "audit.jsonl" in source,
         "health reports host capabilities and no bundled relay": '"capabilities": configured_host_capabilities()' in source and '"relay_supported": false' in source,
         "desktop adapter discovery is host-reported": '"adapters": desktop_adapters::detect_installed_adapters()' in source and "detect_installed_adapters" in desktop_adapters,
-        "desktop adapter catalog version reflects the expanded manifest": 'const ADAPTER_VERSION: &str = "1.2.0";' in desktop_adapters,
+        "desktop adapter catalog version reflects the versioned VS Code workspace adapter": 'const ADAPTER_VERSION: &str = "1.3.0";' in desktop_adapters,
+        "VS Code inspection route is guarded by the existing file-workspace host capability": '"/api/control/inspect-project" => Some("file-workspace")' in source and '"/api/control/inspect-project" => desktop_adapters::inspect_vscode_workspace(target)' in source,
         "desktop app launch uses the curated identifier catalog": "desktop_adapters::launch(app_name)" in source and "find_by_target" in desktop_adapters,
         "expanded desktop adapter catalog remains bounded and synchronized": "CATALOG: [DesktopAdapterDefinition; 18]" in desktop_adapters and all(f'id: "{app_id}"' in desktop_adapters and f'DesktopIntegrationPreset("{app_id}"' in (ROOT / "app/src/main/java/ai/ritav/agiagent/data/DesktopIntegrationCatalog.kt").read_text(encoding="utf-8") for app_id in ["pycharm", "webstorm", "rider", "inkscape", "audacity", "obs-studio", "postman", "insomnia"]),
-        "file-workspace route has an independent host capability gate": '"/api/control/open-project" => Some("file-workspace")' in source,
+        "file-workspace route has an independent host capability gate": '"/api/control/open-project" => Some("file-workspace")' in source and '"/api/control/inspect-project" => Some("file-workspace")' in source,
         "project opening requires configured owner roots": '"RITAV_ALLOWED_PROJECT_ROOTS"' in desktop_adapters and "validate_project_path" in desktop_adapters,
         "Android dispatch history redacts project paths": "open-project" in personal_client and "[PROJECT PATH REDACTED]" in personal_client and "safeDispatchLogTarget(action, target)" in personal_client,
         "project opening canonicalizes paths before containment": "fs::canonicalize(requested)" in desktop_adapters and "canonical.starts_with(root)" in desktop_adapters,
         "project opening rejects unknown adapters and extra payload fields": "object.len() != 2" in desktop_adapters and "find_by_id(adapter_id)" in desktop_adapters,
         "project opening uses fixed app arguments and no shell": "launch_project_process" in desktop_adapters and 'Command::new("sh")' not in desktop_adapters and 'Command::new("powershell")' not in desktop_adapters,
         "project launch requires explicit trust confirmation": "showProjectTrustDialog" in remote_control_ui and "confirm_trusted_project_open" in remote_control_ui and "Continue only when you trust this project" in remote_control_ui,
+        "VS Code workspace inspection is bounded metadata-only and never reads contents": "collect_vscode_workspace_metadata" in desktop_adapters and "fs::read_dir" in vscode_inspector and "MAX_VSCODE_INSPECTION_FILES: usize = 60" in vscode_inspector and "MAX_VSCODE_INSPECTION_STEPS" in vscode_inspector and "metadata.len()" in vscode_inspector and "File::open(" not in vscode_inspector and "read_to_string(" not in vscode_inspector and "read_to_end(" not in vscode_inspector,
+        "VS Code inspection skips symlinks, generated/dependency folders and likely credentials": "kind.is_symlink()" in desktop_adapters and "skip_vscode_inspection_directory" in desktop_adapters and "include_vscode_inspection_file" in desktop_adapters and "lower.starts_with('.')" in desktop_adapters and "MAX_VSCODE_INSPECTION_FILE_BYTES" in desktop_adapters,
+        "VS Code inspection is enabled only for the reported v1.3.0 host adapter and explicit user tap": 'it.id == "vscode" && it.version == "1.3.0"' in remote_control_ui and "inspect_vscode_workspace_readonly" in remote_control_ui and "onExecute(\"inspect-project\", payload)" in remote_control_ui,
+        "Android inspect-project dispatch uses the file-workspace grant and redacts the workspace payload": '"file-workspace", "open-project", "inspect-project" -> HostCapabilityScope.FILE_WORKSPACE' in personal_client and '"inspect-project" -> "/api/control/inspect-project"' in personal_client and '"inspect-project" -> "[PROJECT INSPECTION PAYLOAD REDACTED]"' in personal_client,
         "OAuth authorization requests require HTTPS and S256 PKCE": all(value in oauth_pkce for value in ['endpoint.scheme == "https"', '"code_challenge_method", "S256"', "MessageDigest.getInstance(\"SHA-256\")", "codeChallengeS256"]),
         "OAuth callbacks verify exact redirect and constant-time state": "matchesRedirect(expected, actual)" in oauth_pkce and "MessageDigest.isEqual" in oauth_pkce and "expectedState" in oauth_pkce,
         "OAuth callbacks reject duplicate or ambiguous response parameters": "states.size != 1" in oauth_pkce and "codes.size + errors.size != 1" in oauth_pkce,

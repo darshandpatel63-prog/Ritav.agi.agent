@@ -280,7 +280,7 @@ object PersonalHostEngine {
             "open-url" -> HostCapabilityScope.OPEN_URL
             "run-command" -> HostCapabilityScope.RUN_TERMINAL
             "system-info" -> HostCapabilityScope.SYSTEM_TELEMETRY
-            "file-workspace", "open-project" -> HostCapabilityScope.FILE_WORKSPACE
+            "file-workspace", "open-project", "inspect-project" -> HostCapabilityScope.FILE_WORKSPACE
             "browser-action" -> HostCapabilityScope.BROWSER_CONTROL
             else -> HostCapabilityScope.RUN_TERMINAL
         }
@@ -573,6 +573,7 @@ object PersonalHostEngine {
                 val path = when (action.lowercase(Locale.US)) {
                     "open-app" -> "/api/control/open-app"
                     "open-project" -> "/api/control/open-project"
+                    "inspect-project" -> "/api/control/inspect-project"
                     "open-url" -> "/api/control/open-url"
                     "run-command" -> "/api/control/run-command"
                     "browser-action" -> "/api/control/browser-action"
@@ -587,7 +588,8 @@ object PersonalHostEngine {
                             )
                         ).toString()
                     }
-                    action.equals("open-project", ignoreCase = true) -> {
+                    action.equals("open-project", ignoreCase = true) ||
+                        action.equals("inspect-project", ignoreCase = true) -> {
                         // The structured project path is sent once to stay within the bounded host request.
                         JsonObject(
                             mapOf(
@@ -834,6 +836,7 @@ object PersonalHostEngine {
     internal fun safeDispatchLogTarget(action: String, target: String): String = when (action.lowercase(Locale.US)) {
         "browser-action" -> "[BROWSER ACTION PAYLOAD REDACTED]"
         "open-project" -> "[PROJECT PATH REDACTED]"
+        "inspect-project" -> "[PROJECT INSPECTION PAYLOAD REDACTED]"
         else -> target.take(120)
     }
 

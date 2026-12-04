@@ -80,12 +80,13 @@ Delivered increments:
 - GitHub fixed GET-only shortcuts for repositories, repository details, issues, pull requests, commits, workflow runs, individual run details, jobs and artifact metadata.
 - An 18-target desktop launch catalog spanning IDEs, creative software, API clients, game engines and Steam, with controller and host-side capability checks.
 - Approved desktop project opening for supported IDEs and selected creative/game-engine project formats, constrained by owner-configured project roots.
+- Versioned VS Code workspace inspection v1.3.0, returning bounded file-path and size metadata only; it skips symlinks, common generated/dependency paths and likely credential files without reading or changing source contents.
 - OAuth 2.0 Authorization Code + PKCE (S256) primitives and user-facing GitHub Device Flow, Slack public-client PKCE user-token integration, and GitLab.com public-client PKCE: owner-supplied Application IDs, explicit scopes, validated custom-scheme callbacks, project-bound connectors, Keystore-only access/refresh credentials and expiry metadata, demand-driven refresh with per-connector rotation locks, GitHub owner-confirmed remote revoke, and Slack single-access-token revoke via `auth.revoke` with strict response validation and local credential wipe.
 
 Still required before Phase 8 can close:
 - Add a separately approved full Slack workspace-app uninstall flow if it can be performed safely; the delivered `auth.revoke` action revokes only one access token and does not uninstall the workspace app. GitLab remote token revocation is not automated by this public client because GitLab's revoke endpoint requires a client secret. Add consent/login flows for additional providers; complete GitHub, Slack and GitLab end-to-end tests and add reliable token expiry/reauthorization recovery UX. GitHub, Slack and GitLab refresh are demand-driven before connector requests, not background schedules.
 - Versioned, app-specific adapters for editing and verifying VS Code/JetBrains projects, creative documents, engine scenes and game projects; current generic project opening is not an editor plugin.
-- Explicitly scoped, user-approved write operations and rollback/audit handling for each adapter.
+- Explicitly scoped, user-approved file-content reads, writes/patches, verification, rollback and audit handling for VS Code and each additional adapter. The v1.3.0 workspace inspector is metadata-only and cannot edit files.
 - Deeper communication-app and game integrations beyond API/webhook connectors and curated app launch.
 - End-to-end integration tests for each supported provider, desktop host OS and adapter version.
 

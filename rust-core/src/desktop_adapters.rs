@@ -43,7 +43,7 @@ pub struct DesktopAdapterInfo {
     pub version: &'static str,
 }
 
-const ADAPTER_VERSION: &str = "1.2.0";
+const ADAPTER_VERSION: &str = "1.3.0";
 const BLENDER_EXTENSIONS: &[&str] = &["blend"];
 const KRITA_EXTENSIONS: &[&str] = &["kra", "ora"];
 const GIMP_EXTENSIONS: &[&str] = &["xcf"];
@@ -249,6 +249,211 @@ fn launch_project_process(adapter: &DesktopAdapterDefinition, project: &Path) ->
     Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "Unsupported desktop OS"))
 }
 
+
+const MAX_VSCODE_INSPECTION_FILES: usize = 60;
+const MAX_VSCODE_INSPECTION_DIRECTORIES: usize = 80;
+const MAX_VSCODE_INSPECTION_STEPS: usize = 4_000;
+const MAX_VSCODE_INSPECTION_DEPTH: usize = 5;
+const MAX_VSCODE_INSPECTION_FILE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_VSCODE_INSPECTION_PATH_CHARS: usize = 180;
+const MAX_VSCODE_INSPECTION_OUTPUT_BYTES: usize = 7 * 1024;
+
+fn skip_vscode_inspection_directory(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with('.') || matches!(
+        lower.as_str(),
+        "node_modules" | "vendor" | "target" | "build" | "dist" | "out" |
+        "coverage" | ".next" | ".turbo" | ".gradle" | ".venv" | "venv" |
+        "__pycache__" | ".dart_tool" | "pods" | "deriveddata"
+    )
+}
+
+fn include_vscode_inspection_file(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower.starts_with('.')
+        || lower.contains("credential")
+        || lower.contains("secret")
+        || lower.contains("service-account")
+        || lower.contains("firebase-adminsdk")
+        || matches!(
+            lower.as_str(),
+            ".netrc" | ".npmrc" | ".pypirc" | "id_rsa" | "id_ed25519" |
+            "gradle.properties" | "local.properties" | "application.properties" | "settings.xml"
+        )
+        || [".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"]
+            .iter().any(|suffix| lower.ends_with(*suffix))
+    {
+        return false;
+    }
+    let extension = Path::new(name)
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| value.to_ascii_lowercase());
+    matches!(
+        extension.as_deref(),
+        Some(
+            "rs" | "kt" | "kts" | "java" | "py" | "js" | "jsx" | "ts" | "tsx" |
+            "mjs" | "cjs" | "go" | "rb" | "php" | "swift" | "c" | "h" | "cc" |
+            "cpp" | "hpp" | "cs" | "html" | "css" | "scss" | "sass" | "vue" |
+            "svelte" | "json" | "jsonc" | "md" | "txt" | "yaml" | "yml" |
+            "toml" | "xml" | "gradle" | "properties" | "sql" | "graphql" |
+            "gql" | "sh" | "ps1" | "bat" | "cmd" | "dart" | "ex" | "exs" |
+            "erl" | "hs" | "lua" | "tf" | "proto" | "ipynb"
+        )
+    ) || matches!(
+        lower.as_str(),
+        "dockerfile" | "makefile" | "justfile" | "license" | "readme"
+    )
+}
+
+/// Traverses only regular files; symlinks, hidden folders, build/dependency trees,
+/// likely credential filenames and large files are skipped. No file content is opened.
+fn collect_vscode_workspace_metadata(
+    project: &Path
+) -> Result<(Vec<(String, u64)>, bool), String> {
+    let mut pending = vec![(project.to_path_buf(), 0usize)];
+    let mut visited_directories = 0usize;
+    let mut scanned_entries = 0usize;
+    let mut files: Vec<(String, u64)> = Vec::new();
+    let mut truncated = false;
+
+    while let Some((directory, depth)) = pending.pop() {
+        if visited_directories >= MAX_VSCODE_INSPECTION_DIRECTORIES {
+            truncated = true;
+            break;
+        }
+        visited_directories += 1;
+
+        let read_entries = fs::read_dir(&directory)
+            .map_err(|_| "VS Code workspace directory could not be inspected.".to_string())?;
+        let mut child_directories = Vec::new();
+
+        for next in read_entries {
+            scanned_entries += 1;
+            if scanned_entries > MAX_VSCODE_INSPECTION_STEPS {
+                truncated = true;
+                break;
+            }
+            let Ok(entry) = next else { continue; };
+            let Ok(kind) = entry.file_type() else { continue; };
+            if kind.is_symlink() {
+                continue;
+            }
+
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.is_empty() || name.chars().any(|character| character.is_control()) {
+                continue;
+            }
+
+            if kind.is_dir() {
+                if depth < MAX_VSCODE_INSPECTION_DEPTH &&
+                    !skip_vscode_inspection_directory(&name)
+                {
+                    child_directories.push(entry.path());
+                }
+                continue;
+            }
+            if !kind.is_file() || !include_vscode_inspection_file(&name) {
+                continue;
+            }
+
+            let Ok(metadata) = entry.metadata() else { continue; };
+            if metadata.len() > MAX_VSCODE_INSPECTION_FILE_BYTES {
+                continue;
+            }
+            let Ok(relative) = entry.path().strip_prefix(project).map(Path::to_path_buf) else {
+                continue;
+            };
+            let relative_path = relative.components()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            if relative_path.is_empty() ||
+                relative_path.chars().count() > MAX_VSCODE_INSPECTION_PATH_CHARS ||
+                relative_path.chars().any(|character| character.is_control())
+            {
+                continue;
+            }
+
+            if files.len() >= MAX_VSCODE_INSPECTION_FILES {
+                truncated = true;
+                break;
+            }
+            files.push((relative_path, metadata.len()));
+        }
+
+        child_directories.sort();
+        pending.extend(child_directories.into_iter().rev().map(|path| (path, depth + 1)));
+        if truncated {
+            break;
+        }
+    }
+
+    files.sort_by(|left, right| left.0.cmp(&right.0));
+    Ok((files, truncated))
+}
+
+fn parse_vscode_inspection_path(raw_payload: &str) -> Result<String, String> {
+    if raw_payload.len() > 4_096 {
+        return Err("VS Code inspection request exceeds the size limit.".to_string());
+    }
+    let payload: serde_json::Value = serde_json::from_str(raw_payload)
+        .map_err(|_| "VS Code inspection request must be valid JSON.".to_string())?;
+    let object = payload.as_object()
+        .ok_or_else(|| "VS Code inspection request must be a JSON object.".to_string())?;
+    if object.len() != 2 || object.keys().any(|key| key != "adapterId" && key != "path") {
+        return Err("VS Code inspection accepts only adapterId and path.".to_string());
+    }
+    if object.get("adapterId").and_then(serde_json::Value::as_str) != Some("vscode") {
+        return Err("Read-only workspace inspection is currently supported only for VS Code.".to_string());
+    }
+    object.get("path").and_then(serde_json::Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| "VS Code workspace path is missing.".to_string())
+}
+
+/// Inspects a VS Code project without opening file contents or changing the workspace.
+/// The path must be within the desktop owner's independently configured project roots.
+pub fn inspect_vscode_workspace(raw_payload: &str) -> Result<String, String> {
+    let requested_path = parse_vscode_inspection_path(raw_payload)?;
+    let roots = env::var_os("RITAV_ALLOWED_PROJECT_ROOTS")
+        .map(|value| env::split_paths(&value).collect::<Vec<_>>())
+        .unwrap_or_default();
+    if roots.is_empty() {
+        return Err("Desktop owner has not configured RITAV_ALLOWED_PROJECT_ROOTS.".to_string());
+    }
+    let project = validate_project_path("vscode", &requested_path, &roots)?;
+    let adapter = find_by_id("vscode")
+        .ok_or_else(|| "VS Code adapter is unavailable.".to_string())?;
+    if !is_installed(adapter, current_platform()) {
+        return Err("Visual Studio Code was not detected as installed on this host.".to_string());
+    }
+
+    let (files, mut truncated) = collect_vscode_workspace_metadata(&project)?;
+    let workspace_name = project.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "workspace".to_string());
+    let mut output = format!(
+        "VS Code workspace inspection v{}\nWorkspace: {}\n{} source/config file path(s) • metadata only • contents not read\n",
+        ADAPTER_VERSION,
+        workspace_name,
+        files.len()
+    );
+    for (relative_path, size_bytes) in files {
+        let line = format!("{} • {} bytes\n", relative_path, size_bytes);
+        if output.len().saturating_add(line.len()).saturating_add(64) > MAX_VSCODE_INSPECTION_OUTPUT_BYTES {
+            truncated = true;
+            break;
+        }
+        output.push_str(&line);
+    }
+    if truncated {
+        output.push_str("… results bounded; some entries were omitted");
+    }
+    Ok(output)
+}
+
+
 /// Opens a structured {adapterId,path} request. Only owner-approved paths and fixed app arguments are used.
 pub fn open_project(raw_payload: &str) -> Result<String, String> {
     if raw_payload.len() > 4_096 {
@@ -433,4 +638,76 @@ mod tests {
         let _ = fs::remove_dir_all(root);
         let _ = fs::remove_dir_all(outside);
     }
+
+    #[test]
+    fn vscode_workspace_inspector_lists_metadata_only_and_skips_sensitive_or_generated_paths() {
+        let root = temp_root("vscode-inspect");
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+        fs::create_dir_all(root.join("target/debug")).unwrap();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join("src/main.rs"), b"fn main() {}").unwrap();
+        fs::write(root.join("README.md"), b"private project notes").unwrap();
+        fs::write(root.join(".env"), b"SECRET=value").unwrap();
+        fs::write(root.join("service-credentials.json"), b"{}").unwrap();
+        fs::write(root.join("node_modules/pkg/index.js"), b"module").unwrap();
+        fs::write(root.join("target/debug/generated.rs"), b"generated").unwrap();
+        fs::write(root.join(".git/config"), b"remote config").unwrap();
+
+        let (files, truncated) = collect_vscode_workspace_metadata(&root).unwrap();
+        let paths: Vec<String> = files.iter().map(|(path, _)| path.clone()).collect();
+        assert!(paths.contains(&"src/main.rs".to_string()));
+        assert!(paths.contains(&"README.md".to_string()));
+        assert!(!paths.iter().any(|path| path.contains(".env")));
+        assert!(!paths.iter().any(|path| path.contains("credentials")));
+        assert!(!paths.iter().any(|path| path.contains("node_modules")));
+        assert!(!paths.iter().any(|path| path.starts_with("target/")));
+        assert!(!paths.iter().any(|path| path.starts_with(".git/")));
+        assert!(!truncated);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn vscode_workspace_inspector_is_bounded_and_reports_truncation() {
+        let root = temp_root("vscode-inspect-bound");
+        fs::create_dir_all(&root).unwrap();
+        for index in 0..(MAX_VSCODE_INSPECTION_FILES + 12) {
+            fs::write(root.join(format!("source-{index:03}.rs")), b"fn f() {}").unwrap();
+        }
+        let (files, truncated) = collect_vscode_workspace_metadata(&root).unwrap();
+        assert_eq!(files.len(), MAX_VSCODE_INSPECTION_FILES);
+        assert!(truncated);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn vscode_workspace_inspector_does_not_follow_symlinks() {
+        use std::os::unix::fs::symlink;
+        let root = temp_root("vscode-inspect-symlink");
+        let outside = temp_root("vscode-inspect-outside");
+        fs::write(outside.join("outside.rs"), b"outside").unwrap();
+        symlink(outside.join("outside.rs"), root.join("linked.rs")).unwrap();
+        let (files, _) = collect_vscode_workspace_metadata(&root).unwrap();
+        assert!(!files.iter().any(|(path, _)| path == "linked.rs"));
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(outside);
+    }
+
+    #[test]
+    fn vscode_workspace_inspector_rejects_other_adapters_and_extra_payload_fields() {
+        assert!(parse_vscode_inspection_path(r#"{"adapterId":"blender","path":"/tmp/project"}"#).is_err());
+        assert!(parse_vscode_inspection_path(r#"{"adapterId":"vscode","path":"/tmp/project","readContents":true}"#).is_err());
+        assert!(parse_vscode_inspection_path(r#"{"adapterId":"vscode"}"#).is_err());
+        assert_eq!(
+            parse_vscode_inspection_path(r#"{"adapterId":"vscode","path":"/tmp/project"}"#).unwrap(),
+            "/tmp/project"
+        );
+        assert!(include_vscode_inspection_file("main.rs"));
+        assert!(!include_vscode_inspection_file(".env"));
+        assert!(!include_vscode_inspection_file("service-credentials.json"));
+        assert!(!include_vscode_inspection_file("firebase-adminsdk.json"));
+    }
+
+
 }

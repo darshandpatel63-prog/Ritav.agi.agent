@@ -146,6 +146,7 @@ fn required_host_capability(path: &str) -> Option<&'static str> {
         "/api/control/open-url" => Some("open-url"),
         "/api/control/run-command" => Some("run-command"),
         "/api/control/open-project" => Some("file-workspace"),
+        "/api/control/inspect-project" => Some("file-workspace"),
         "/api/control/browser-action" => Some("browser-control"),
         _ => None,
     }
@@ -736,6 +737,7 @@ fn handle_client(
     let result = match request.path.as_str() {
         "/api/control/open-app" => open_native_app(target),
         "/api/control/open-project" => desktop_adapters::open_project(target),
+        "/api/control/inspect-project" => desktop_adapters::inspect_vscode_workspace(target),
         "/api/control/open-url" => open_url_in_os_browser(target),
         "/api/control/run-command" => run_safe_command(target),
         "/api/control/browser-action" => {
@@ -934,6 +936,7 @@ mod tests {
         assert_eq!(required_host_capability("/api/control/open-app"), Some("open-app"));
         assert_eq!(required_host_capability("/api/control/run-command"), Some("run-command"));
         assert_eq!(required_host_capability("/api/control/open-project"), Some("file-workspace"));
+        assert_eq!(required_host_capability("/api/control/inspect-project"), Some("file-workspace"));
         assert_eq!(required_host_capability("/api/control/browser-action"), Some("browser-control"));
         assert!(allowed.contains(required_host_capability("/api/control/system-info").unwrap()));
         assert!(!allowed.contains(required_host_capability("/api/control/open-app").unwrap()));

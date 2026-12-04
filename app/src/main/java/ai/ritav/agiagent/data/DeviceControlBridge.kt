@@ -146,7 +146,7 @@ object DeviceControlBridge {
             "open-app" -> ai.ritav.agiagent.domain.HostCapabilityScope.OPEN_APP
             "open-url" -> ai.ritav.agiagent.domain.HostCapabilityScope.OPEN_URL
             "run-command" -> ai.ritav.agiagent.domain.HostCapabilityScope.RUN_TERMINAL
-            "open-project" -> ai.ritav.agiagent.domain.HostCapabilityScope.FILE_WORKSPACE
+            "open-project", "inspect-project" -> ai.ritav.agiagent.domain.HostCapabilityScope.FILE_WORKSPACE
             "system-info" -> ai.ritav.agiagent.domain.HostCapabilityScope.SYSTEM_TELEMETRY
             else -> return@withContext DeviceActionOutcome(false, "Unsupported remote action.")
         }
@@ -172,9 +172,10 @@ object DeviceControlBridge {
             "open-url" -> "$cleanBase/api/control/open-url"
             "run-command" -> "$cleanBase/api/control/run-command"
             "open-project" -> "$cleanBase/api/control/open-project"
+            "inspect-project" -> "$cleanBase/api/control/inspect-project"
             else -> "$cleanBase/api/control/system-info"
         }
-        val payload = if (action == "open-project") {
+        val payload = if (action == "open-project" || action == "inspect-project") {
             JSONObject().put("target", target).toString()
         } else {
             JSONObject()
