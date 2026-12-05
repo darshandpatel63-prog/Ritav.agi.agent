@@ -153,6 +153,17 @@ import java.net.URLEncoder
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
+data class PendingRemoteFileEditPreview(
+    val deviceId: String,
+    val projectPath: String,
+    val relativePath: String,
+    val sourceSha256: String,
+    val replacementSha256: String,
+    val replacementContent: String,
+    val previewText: String,
+    val preparedAtMs: Long = System.currentTimeMillis()
+)
+
 data class PendingWireStart(
     val sourceNodeId: String,
     val sourcePortId: String,
@@ -173,6 +184,8 @@ data class RitavUiState(
     val activeChatIsGroup: Boolean = false,
     val isGeneratingReply: Boolean = false,
     val bannerMessage: String? = null,
+    // Process-only review data. Never serialized into the workspace or task history.
+    val pendingRemoteFileEditPreview: PendingRemoteFileEditPreview? = null,
     val emergencyStopActive: Boolean = false,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
@@ -4126,6 +4139,72 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             }
             showBanner(outcome.log.outputPreview)
         }
+    }
+
+
+    fun previewRemoteProjectFileEdit(deviceId: String, target: String) {
+        val device = _uiState.value.workspace.remoteDevices.firstOrNull { it.id == deviceId } ?: return
+        if (target.length > 18 * 1024) {
+            showBanner("Edit preview request is too large.")
+            return
+        }
+        val outbound = SecurityEngine.inspectOutboundText(target)
+        if (!outbound.allowed) {
+            showBanner(outbound.reason)
+            return
+        }
+        val request = runCatching { JSONObject(target) }.getOrElse {
+            showBanner("Edit preview request is malformed.")
+            return
+        }
+        val projectPath = request.optString("projectPath")
+        val relativePath = request.optString("relativePath")
+        val replacement = request.optString("replacementContent")
+        if (projectPath.isBlank() || relativePath.isBlank() || replacement.isEmpty()) {
+            showBanner("Choose a project file and enter the proposed replacement text.")
+            return
+        }
+        viewModelScope.launch {
+            val outcome = DeviceControlBridge.executeRemoteOsControl(device, "preview-project-file-edit", target)
+            if (!outcome.success) {
+                showBanner(outcome.message)
+                return@launch
+            }
+            val preview = runCatching {
+                val outer = JSONObject(outcome.rawOutput)
+                JSONObject(outer.getString("output"))
+            }.getOrElse {
+                showBanner("The desktop host returned an invalid edit preview.")
+                return@launch
+            }
+            val previewText = preview.optString("preview")
+            val baseSha = preview.optString("baseSha256")
+            val replacementSha = preview.optString("replacementSha256")
+            if (previewText.isBlank() || !baseSha.matches(Regex("^[a-f0-9]{64}$")) ||
+                !replacementSha.matches(Regex("^[a-f0-9]{64}$"))
+            ) {
+                showBanner("The desktop host preview did not pass its integrity checks.")
+                return@launch
+            }
+            _uiState.update {
+                it.copy(
+                    pendingRemoteFileEditPreview = PendingRemoteFileEditPreview(
+                        deviceId = deviceId,
+                        projectPath = projectPath,
+                        relativePath = relativePath,
+                        sourceSha256 = baseSha,
+                        replacementSha256 = replacementSha,
+                        replacementContent = replacement,
+                        previewText = previewText
+                    )
+                )
+            }
+            showBanner("Edit preview ready. No files were changed; review the before/after preview.")
+        }
+    }
+
+    fun dismissRemoteFileEditPreview() {
+        _uiState.update { it.copy(pendingRemoteFileEditPreview = null) }
     }
 
     fun executeRemoteDeviceAction(deviceId: String, action: String, target: String) {
