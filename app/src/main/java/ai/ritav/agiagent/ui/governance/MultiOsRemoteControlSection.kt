@@ -715,7 +715,7 @@ private fun RemoteOsDeviceCard(
                                 Text("Find Protected Backups", style = MaterialTheme.typography.labelSmall)
                             }
                             Text(
-                                "Backup recovery is available on host adapter v1.6.0. Enter the exact canonical desktop project path. The list contains metadata only; restoring requires a separate confirmation and the current file must still match the applied SHA-256.",
+                                "Backup recovery is available on host adapter v1.6.0. Enter the approved absolute desktop project path; the host validates and canonicalizes it. The list contains metadata only; restoring requires a separate confirmation and the current file must still match the applied SHA-256.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
