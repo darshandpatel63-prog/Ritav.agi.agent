@@ -4437,7 +4437,9 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             val parsed = runCatching {
                 require(response.optString("adapterId") == "vscode")
                 require(response.optString("backupListVersion") == "1.0.0")
-                require(response.optString("projectPath") == cleanProjectPath)
+                require(response.optString("requestedProjectPath") == cleanProjectPath)
+                val canonicalProjectPath = response.optString("projectPath")
+                require(canonicalProjectPath.isNotBlank())
                 require(items != null && items.length() <= 20)
                 require(response.optInt("count", -1) == items!!.length())
                 val records = ArrayList<RemoteFileBackupRecord>(items!!.length())
@@ -4454,7 +4456,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                     val canRollback = item.optBoolean("canRollback", false)
                     require(id.matches(Regex("^[a-f0-9]{64}$")))
                     require(seenIds.add(id))
-                    require(itemProjectPath == response.optString("projectPath"))
+                    require(itemProjectPath == canonicalProjectPath)
                     require(
                         relativePath.isNotBlank() &&
                             !relativePath.startsWith("/") &&
@@ -4487,7 +4489,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { state ->
                 state.copy(
                     remoteFileBackups = parsed,
-                    backupRecoveryProjectPath = response.optString("projectPath"),
+                    backupRecoveryProjectPath = canonicalProjectPath,
                     isLoadingRemoteFileBackups = false
                 )
             }
