@@ -161,9 +161,14 @@ private fun RemoteOsDeviceCard(
     var projectPathInput by remember(device.id) { mutableStateOf("") }
     var projectAdapterId by remember(device.id) { mutableStateOf("") }
     var showProjectTrustDialog by remember(device.id) { mutableStateOf(false) }
+    var projectRelativeFilePathInput by remember(device.id) { mutableStateOf("") }
+    var showFileReadTrustDialog by remember(device.id) { mutableStateOf(false) }
     val detectedAdapterIds = device.hostAdapters?.map { it.id }?.toSet()
     val supportsVscodeWorkspaceInspection = device.hostAdapters?.any {
-        it.id == "vscode" && it.version == "1.3.0"
+        it.id == "vscode" && it.version in setOf("1.3.0", "1.4.0")
+    } == true
+    val supportsVscodeFileRead = device.hostAdapters?.any {
+        it.id == "vscode" && it.version == "1.4.0"
     } == true
     val desktopPresets = remember(device.platform, detectedAdapterIds) {
         val catalog = DesktopIntegrationCatalog.forPlatform(device.platform)
@@ -382,6 +387,40 @@ private fun RemoteOsDeviceCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    if (projectAdapterId == "vscode") {
+                        if (supportsVscodeFileRead) {
+                            OutlinedTextField(
+                                value = projectRelativeFilePathInput,
+                                onValueChange = { projectRelativeFilePathInput = it },
+                                label = { Text("One relative file path") },
+                                placeholder = { Text("src/main.kt") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth().testTag("read_vscode_file_relative_path")
+                            )
+                            OutlinedButton(
+                                onClick = { showFileReadTrustDialog = true },
+                                enabled = projectPathInput.isNotBlank() &&
+                                    projectRelativeFilePathInput.isNotBlank() &&
+                                    canUse(HostCapabilityScope.FILE_CONTENT_READ),
+                                modifier = Modifier.fillMaxWidth().testTag("read_vscode_file_once"),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text("Read One Selected File (read-only)", style = MaterialTheme.typography.labelSmall)
+                            }
+                            Text(
+                                "Requires the separate Read Project File Contents controller grant and the desktop owner's file-content-read grant. One UTF-8 text file, maximum 16 KiB; no writes or execution.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            Text(
+                                "One-file content inspection requires paired host adapter v1.4.0. Metadata-only workspace inspection remains available on v1.3.0.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                     if (showProjectTrustDialog) {
                         AlertDialog(
                             onDismissRequest = { showProjectTrustDialog = false },
@@ -408,6 +447,38 @@ private fun RemoteOsDeviceCard(
                             },
                             dismissButton = {
                                 TextButton(onClick = { showProjectTrustDialog = false }) {
+                                    Text("Cancel")
+                                }
+                            }
+                        )
+                    }
+                    if (showFileReadTrustDialog) {
+                        AlertDialog(
+                            onDismissRequest = { showFileReadTrustDialog = false },
+                            title = { Text("Read this one project file?") },
+                            text = {
+                                Text(
+                                    "Ritav will read only '${projectRelativeFilePathInput.trim()}' from the selected VS Code workspace and show the result in a temporary banner. It will not save the contents in chat history, workflow history or the host audit log, and it will not modify or execute the file. Hidden, credential-like, generated and dependency paths are blocked; known secret/payment patterns are filtered, but this is not a complete secret detector. The file is limited to 16 KiB and UTF-8 text. The contents travel over the authenticated paired-host connection; the direct LAN bridge is not encrypted by itself, so use a trusted network or VPN. Continue only when you intend to reveal this file to the paired Android device."
+                                )
+                            },
+                            confirmButton = {
+                                Button(
+                                    onClick = {
+                                        val payload = JSONObject()
+                                            .put("adapterId", "vscode")
+                                            .put("projectPath", projectPathInput.trim())
+                                            .put("relativePath", projectRelativeFilePathInput.trim())
+                                            .toString()
+                                        showFileReadTrustDialog = false
+                                        onExecute("read-project-file", payload)
+                                    },
+                                    modifier = Modifier.testTag("confirm_read_vscode_file")
+                                ) {
+                                    Text("Read This File Once")
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { showFileReadTrustDialog = false }) {
                                     Text("Cancel")
                                 }
                             }
