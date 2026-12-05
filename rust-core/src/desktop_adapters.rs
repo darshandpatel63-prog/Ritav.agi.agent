@@ -842,6 +842,14 @@ fn new_vscode_backup_id() -> Result<String, String> {
     Ok(random.iter().map(|byte| format!("{:02x}", byte)).collect())
 }
 
+struct VscodeTemporaryFileCleanup(PathBuf);
+
+impl Drop for VscodeTemporaryFileCleanup {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
 fn read_vscode_file_bounded(path: &Path, max_bytes: u64, label: &str) -> Result<Vec<u8>, String> {
     let mut reader = File::open(path)
         .map_err(|_| format!("{label} could not be opened."))?
@@ -1061,12 +1069,19 @@ fn atomic_replace_vscode_file(
     let nonce = new_vscode_backup_id()?;
     let temporary = parent.join(format!(".{name}.ritav-{nonce}.tmp"));
     write_new_vscode_file(&temporary, content, 0o600)?;
+    let _temporary_cleanup = VscodeTemporaryFileCleanup(temporary.clone());
     if fs::set_permissions(&temporary, original_permissions).is_err() {
         let _ = fs::remove_file(&temporary);
         return Err("Could not preserve the selected file's permissions.".to_string());
     }
 
-    let revalidated = resolve_vscode_file_path(project, relative_path)?;
+    let revalidated = match resolve_vscode_file_path(project, relative_path) {
+        Ok(path) => path,
+        Err(error) => {
+            let _ = fs::remove_file(&temporary);
+            return Err(error);
+        }
+    };
     if revalidated.as_path() != target {
         let _ = fs::remove_file(&temporary);
         return Err("Selected file path changed during replacement preparation.".to_string());
@@ -1333,15 +1348,11 @@ pub fn rollback_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
     {
         return Err("Protected backup file is unsafe or exceeds its size limit.".to_string());
     }
-    let mut backup_reader = File::open(&backup_path)
-        .map_err(|_| "Protected backup file could not be opened.".to_string())?
-        .take(MAX_VSCODE_FILE_READ_BYTES + 1);
-    let mut original = Vec::with_capacity(MAX_VSCODE_FILE_READ_BYTES as usize);
-    backup_reader.read_to_end(&mut original)
-        .map_err(|_| "Protected backup file could not be read.".to_string())?;
-    if original.len() as u64 > MAX_VSCODE_FILE_READ_BYTES {
-        return Err("Protected backup grew beyond the 16 KiB rollback limit.".to_string());
-    }
+    let original = read_vscode_file_bounded(
+        &backup_path,
+        MAX_VSCODE_FILE_READ_BYTES,
+        "Protected backup file"
+    )?;
     if format!("{:x}", Sha256::digest(&original)) != base_sha {
         return Err("Protected backup integrity check failed; rollback was refused.".to_string());
     }
