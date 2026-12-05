@@ -819,6 +819,7 @@ object PersonalHostEngine {
                     "system-info" -> HostCapabilityScope.SYSTEM_TELEMETRY
                     "file-workspace" -> HostCapabilityScope.FILE_WORKSPACE
                     "file-content-read" -> HostCapabilityScope.FILE_CONTENT_READ
+                    "file-content-write" -> HostCapabilityScope.FILE_CONTENT_WRITE
                     "browser-control" -> HostCapabilityScope.BROWSER_CONTROL
                     else -> null
                 }
