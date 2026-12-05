@@ -161,6 +161,9 @@ data class PendingRemoteFileEditPreview(
     val replacementSha256: String,
     val replacementContent: String,
     val previewText: String,
+    val backupId: String? = null,
+    val isApplying: Boolean = false,
+    val isRollingBack: Boolean = false,
     val preparedAtMs: Long = System.currentTimeMillis()
 )
 
@@ -4204,11 +4207,150 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
             }
-            showBanner("Edit preview ready. No files were changed; review the before/after preview.")
+            showBanner("Edit preview ready. No file was changed; review it and explicitly confirm Apply.")
+        }
+    }
+
+    fun applyRemoteProjectFileEdit() {
+        val pending = _uiState.value.pendingRemoteFileEditPreview ?: return
+        if (pending.backupId != null || pending.isApplying || pending.isRollingBack) return
+        if (System.currentTimeMillis() - pending.preparedAtMs > 2 * 60 * 1000L) {
+            _uiState.update { it.copy(pendingRemoteFileEditPreview = null) }
+            showBanner("This preview expired. Prepare a fresh preview before applying.")
+            return
+        }
+        val device = _uiState.value.workspace.remoteDevices.firstOrNull { it.id == pending.deviceId }
+        if (device == null) {
+            showBanner("The paired desktop device is no longer available.")
+            return
+        }
+        val target = JSONObject()
+            .put("adapterId", "vscode")
+            .put("projectPath", pending.projectPath)
+            .put("relativePath", pending.relativePath)
+            .put("baseSha256", pending.sourceSha256)
+            .put("replacementSha256", pending.replacementSha256)
+            .put("replacementContent", pending.replacementContent)
+            .toString()
+        val outbound = SecurityEngine.inspectOutboundText("apply-project-file-edit $target")
+        if (!outbound.allowed) {
+            showBanner(outbound.reason)
+            return
+        }
+        _uiState.update {
+            it.copy(pendingRemoteFileEditPreview = pending.copy(isApplying = true))
+        }
+        viewModelScope.launch {
+            val outcome = DeviceControlBridge.executeRemoteOsControl(device, "apply-project-file-edit", target)
+            if (!outcome.success) {
+                _uiState.update { state ->
+                    state.copy(pendingRemoteFileEditPreview = state.pendingRemoteFileEditPreview?.copy(isApplying = false))
+                }
+                showBanner(outcome.message)
+                return@launch
+            }
+            val applied = runCatching {
+                val outer = JSONObject(outcome.rawOutput)
+                JSONObject(outer.getString("output"))
+            }.getOrElse {
+                _uiState.update { state ->
+                    state.copy(pendingRemoteFileEditPreview = state.pendingRemoteFileEditPreview?.copy(isApplying = false))
+                }
+                showBanner("The host response could not be verified. Check the desktop file before retrying.")
+                return@launch
+            }
+            val backupId = applied.optString("backupId")
+            val valid = applied.optString("adapterId") == "vscode" &&
+                applied.optBoolean("writePerformed", false) &&
+                applied.optBoolean("verified", false) &&
+                applied.optBoolean("rollbackAvailable", false) &&
+                applied.optString("relativePath") == pending.relativePath &&
+                applied.optString("baseSha256") == pending.sourceSha256 &&
+                applied.optString("replacementSha256") == pending.replacementSha256 &&
+                backupId.matches(Regex("^[a-f0-9]{64}$"))
+            if (!valid) {
+                _uiState.update { state ->
+                    state.copy(pendingRemoteFileEditPreview = state.pendingRemoteFileEditPreview?.copy(isApplying = false))
+                }
+                showBanner("The apply response failed integrity checks. Inspect the desktop file and protected backup before taking another action.")
+                return@launch
+            }
+            _uiState.update { state ->
+                state.copy(
+                    pendingRemoteFileEditPreview = state.pendingRemoteFileEditPreview?.copy(
+                        backupId = backupId,
+                        isApplying = false
+                    )
+                )
+            }
+            showBanner("File applied and SHA-256 verified. A protected one-use rollback backup is ready.")
+        }
+    }
+
+    fun rollbackRemoteProjectFileEdit() {
+        val pending = _uiState.value.pendingRemoteFileEditPreview ?: return
+        val backupId = pending.backupId ?: return
+        if (pending.isApplying || pending.isRollingBack) return
+        val device = _uiState.value.workspace.remoteDevices.firstOrNull { it.id == pending.deviceId }
+        if (device == null) {
+            showBanner("The paired desktop device is no longer available.")
+            return
+        }
+        val target = JSONObject()
+            .put("adapterId", "vscode")
+            .put("projectPath", pending.projectPath)
+            .put("relativePath", pending.relativePath)
+            .put("backupId", backupId)
+            .put("expectedCurrentSha256", pending.replacementSha256)
+            .toString()
+        val outbound = SecurityEngine.inspectOutboundText("rollback-project-file-edit $target")
+        if (!outbound.allowed) {
+            showBanner(outbound.reason)
+            return
+        }
+        _uiState.update {
+            it.copy(pendingRemoteFileEditPreview = pending.copy(isRollingBack = true))
+        }
+        viewModelScope.launch {
+            val outcome = DeviceControlBridge.executeRemoteOsControl(device, "rollback-project-file-edit", target)
+            if (!outcome.success) {
+                _uiState.update { state ->
+                    state.copy(pendingRemoteFileEditPreview = state.pendingRemoteFileEditPreview?.copy(isRollingBack = false))
+                }
+                showBanner(outcome.message)
+                return@launch
+            }
+            val rollback = runCatching {
+                val outer = JSONObject(outcome.rawOutput)
+                JSONObject(outer.getString("output"))
+            }.getOrElse {
+                _uiState.update { state ->
+                    state.copy(pendingRemoteFileEditPreview = state.pendingRemoteFileEditPreview?.copy(isRollingBack = false))
+                }
+                showBanner("The rollback response could not be verified. Inspect the desktop file before taking another action.")
+                return@launch
+            }
+            val valid = rollback.optString("adapterId") == "vscode" &&
+                rollback.optBoolean("writePerformed", false) &&
+                rollback.optBoolean("verified", false) &&
+                !rollback.optBoolean("rollbackAvailable", true) &&
+                rollback.optString("relativePath") == pending.relativePath &&
+                rollback.optString("restoredSha256") == pending.sourceSha256
+            if (!valid) {
+                _uiState.update { state ->
+                    state.copy(pendingRemoteFileEditPreview = state.pendingRemoteFileEditPreview?.copy(isRollingBack = false))
+                }
+                showBanner("The rollback response failed integrity checks. Verify the file manually.")
+                return@launch
+            }
+            _uiState.update { it.copy(pendingRemoteFileEditPreview = null) }
+            showBanner("Original file restored and SHA-256 verified. The one-use rollback backup was consumed.")
         }
     }
 
     fun dismissRemoteFileEditPreview() {
+        val pending = _uiState.value.pendingRemoteFileEditPreview
+        if (pending?.isApplying == true || pending?.isRollingBack == true) return
         _uiState.update { it.copy(pendingRemoteFileEditPreview = null) }
     }
 
