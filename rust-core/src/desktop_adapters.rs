@@ -1666,7 +1666,7 @@ mod tests {
             "relativePath": "src/main.rs",
             "baseSha256": base_sha,
             "replacementSha256": replacement_sha,
-            "replacementContent": "fn main() {}\\n",
+            "replacementContent": "fn main() {}",
             "operationId": operation_id
         }).to_string();
         let parsed = parse_vscode_file_apply_request(&valid).unwrap();
@@ -1674,7 +1674,7 @@ mod tests {
         assert_eq!(parsed.1, "src/main.rs");
         assert_eq!(parsed.2, "a".repeat(64));
         assert_eq!(parsed.3, "b".repeat(64));
-        assert_eq!(parsed.4, "fn main() {}\\n");
+        assert_eq!(parsed.4, "fn main() {}");
         assert_eq!(parsed.5, "c".repeat(64));
 
         let mut extra: serde_json::Value = serde_json::from_str(&valid).unwrap();
@@ -1720,8 +1720,8 @@ mod tests {
     fn vscode_atomic_replace_checks_source_hash_and_preserves_original_on_conflict() {
         let root = temp_root("vscode-atomic-replace");
         let file = root.join("main.rs");
-        let original = b"fn main() { println!(\\"old\\"); }\\n";
-        let replacement = b"fn main() { println!(\\"new\\"); }\\n";
+        let original = b"fn main() { old_value(); }\n";
+        let replacement = b"fn main() { new_value(); }\n";
         fs::write(&file, original).unwrap();
         let project = fs::canonicalize(&root).unwrap();
         let target = file.canonicalize().unwrap();
