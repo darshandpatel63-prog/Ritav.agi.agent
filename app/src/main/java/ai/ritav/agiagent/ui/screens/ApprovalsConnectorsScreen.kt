@@ -290,6 +290,16 @@ fun ApprovalsConnectorsScreen(
                 onApplyFileEdit = { viewModel.applyRemoteProjectFileEdit() },
                 onRollbackFileEdit = { viewModel.rollbackRemoteProjectFileEdit() },
                 onDismissFileEditPreview = { viewModel.dismissRemoteFileEditPreview() },
+                remoteFileBackups = uiState.remoteFileBackups,
+                backupRecoveryDeviceId = uiState.backupRecoveryDeviceId,
+                backupRecoveryProjectPath = uiState.backupRecoveryProjectPath,
+                isLoadingRemoteFileBackups = uiState.isLoadingRemoteFileBackups,
+                pendingRemoteFileBackupRestore = uiState.pendingRemoteFileBackupRestore,
+                isRestoringRemoteFileBackup = uiState.isRestoringRemoteFileBackup,
+                onLoadRemoteFileBackups = { id, projectPath -> viewModel.loadRemoteProjectFileBackups(id, projectPath) },
+                onRequestBackupRestore = { viewModel.requestRemoteFileBackupRestore(it) },
+                onConfirmBackupRestore = { viewModel.confirmRemoteFileBackupRestore() },
+                onDismissBackupRestore = { viewModel.dismissRemoteFileBackupRestore() },
                 onOpenPersonalHostStudio = { showPersonalHostDialog = true }
             )
         }
