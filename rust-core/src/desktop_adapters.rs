@@ -1303,7 +1303,7 @@ pub fn apply_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
         .map_err(|_| "File was applied and verified, but the success response could not be encoded.".to_string())
 }
 
-fn parse_vscode_file_rollback_request(raw_payload: &str) -> Result<(String, String, String, String), String> {
+fn parse_vscode_file_rollback_request(raw_payload: &str) -> Result<(String, String, String, String, String), String> {
     if raw_payload.len() > 4_096 {
         return Err("VS Code rollback request exceeds the size limit.".to_string());
     }
@@ -1311,9 +1311,9 @@ fn parse_vscode_file_rollback_request(raw_payload: &str) -> Result<(String, Stri
         .map_err(|_| "VS Code rollback request must be valid JSON.".to_string())?;
     let object = payload.as_object()
         .ok_or_else(|| "VS Code rollback request must be a JSON object.".to_string())?;
-    let expected = ["adapterId", "projectPath", "relativePath", "backupId", "expectedCurrentSha256"];
+    let expected = ["adapterId", "projectPath", "relativePath", "backupId", "expectedCurrentSha256", "originalSha256"];
     if object.len() != expected.len() || object.keys().any(|key| !expected.contains(&key.as_str())) {
-        return Err("Rollback accepts only adapterId, projectPath, relativePath, backupId and expectedCurrentSha256.".to_string());
+        return Err("Rollback accepts only adapterId, projectPath, relativePath, backupId, expectedCurrentSha256 and originalSha256.".to_string());
     }
     if object.get("adapterId").and_then(serde_json::Value::as_str) != Some("vscode") {
         return Err("Rollback is currently supported only for VS Code.".to_string());
@@ -1327,17 +1327,19 @@ fn parse_vscode_file_rollback_request(raw_payload: &str) -> Result<(String, Stri
     let relative = string_field("relativePath")?;
     let backup_id = string_field("backupId")?;
     let expected_sha = string_field("expectedCurrentSha256")?;
+    let original_sha = string_field("originalSha256")?;
     if project.trim().is_empty() || relative.trim().is_empty()
         || !is_vscode_sha256(&backup_id) || !is_vscode_sha256(&expected_sha)
+        || !is_vscode_sha256(&original_sha)
     {
-        return Err("Rollback path or SHA-256 values are invalid.".to_string());
+        return Err("Rollback path, backup ID or SHA-256 values are invalid.".to_string());
     }
-    Ok((project, relative, backup_id, expected_sha))
+    Ok((project, relative, backup_id, expected_sha, original_sha))
 }
 
 /// Restores a one-use protected backup only when the file still matches the applied SHA.
 pub fn rollback_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
-    let (requested_project, relative_path, backup_id, expected_current_sha) =
+    let (requested_project, relative_path, backup_id, expected_current_sha, requested_original_sha) =
         parse_vscode_file_rollback_request(raw_payload)?;
     let roots = env::var_os("RITAV_ALLOWED_PROJECT_ROOTS")
         .map(|value| env::split_paths(&value).collect::<Vec<_>>())
@@ -1349,8 +1351,29 @@ pub fn rollback_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
     let backup_directory = vscode_file_backup_directory(&project)?;
     let backup_path = backup_directory.join(format!("{backup_id}.bak"));
     let manifest_path = backup_directory.join(format!("{backup_id}.json"));
-    let manifest_metadata = fs::symlink_metadata(&manifest_path)
-        .map_err(|_| "Protected rollback record was not found or was already used.".to_string())?;
+    let manifest_metadata = match fs::symlink_metadata(&manifest_path) {
+        Ok(metadata) => metadata,
+        Err(_) => {
+            let resolved = resolve_vscode_file_path(&project, &relative_path)?;
+            let current = read_vscode_file_bounded(&resolved, MAX_VSCODE_FILE_READ_BYTES, "Current file during rollback recovery")?;
+            let current_sha = format!("{:x}", Sha256::digest(&current));
+            if current_sha == requested_original_sha {
+                let response = serde_json::json!({
+                    "rollbackVersion": "1.0.0",
+                    "adapterId": "vscode",
+                    "relativePath": relative_path,
+                    "restoredSha256": current_sha,
+                    "writePerformed": false,
+                    "alreadyRestored": true,
+                    "verified": true,
+                    "rollbackAvailable": false
+                });
+                return serde_json::to_string(&response)
+                    .map_err(|_| "Already-restored response could not be encoded.".to_string());
+            }
+            return Err("Protected rollback record was not found and the file does not match the original SHA-256.".to_string());
+        }
+    };
     if manifest_metadata.file_type().is_symlink() || !manifest_metadata.is_file()
         || manifest_metadata.len() > BACKUP_MANIFEST_MAX_BYTES
     {
@@ -1381,8 +1404,32 @@ pub fn rollback_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
     let applied_sha = manifest.get("replacementSha256").and_then(serde_json::Value::as_str)
         .filter(|value| is_vscode_sha256(value))
         .ok_or_else(|| "Protected rollback record has an invalid applied hash.".to_string())?;
-    if applied_sha != expected_current_sha {
-        return Err("Rollback confirmation hash does not match the original apply operation.".to_string());
+    if applied_sha != expected_current_sha || base_sha != requested_original_sha {
+        return Err("Rollback confirmation hashes do not match the original apply operation.".to_string());
+    }
+
+    let resolved = resolve_vscode_file_path(&project, &relative_path)?;
+    let current = read_vscode_file_bounded(&resolved, MAX_VSCODE_FILE_READ_BYTES, "Current file before rollback")?;
+    let current_sha = format!("{:x}", Sha256::digest(&current));
+    if current_sha == base_sha {
+        let _ = fs::remove_file(&backup_path);
+        let _ = fs::remove_file(&manifest_path);
+        sync_vscode_directory(&backup_directory, "backup")?;
+        let response = serde_json::json!({
+            "rollbackVersion": "1.0.0",
+            "adapterId": "vscode",
+            "relativePath": relative_path,
+            "restoredSha256": current_sha,
+            "writePerformed": false,
+            "alreadyRestored": true,
+            "verified": true,
+            "rollbackAvailable": false
+        });
+        return serde_json::to_string(&response)
+            .map_err(|_| "Already-restored response could not be encoded.".to_string());
+    }
+    if current_sha != expected_current_sha {
+        return Err("The file changed after apply. Rollback would overwrite newer edits, so it was refused.".to_string());
     }
 
     let backup_metadata = fs::symlink_metadata(&backup_path)
@@ -1403,20 +1450,6 @@ pub fn rollback_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
     let original_text = String::from_utf8(original.clone())
         .map_err(|_| "Protected backup is not valid UTF-8; rollback was refused.".to_string())?;
     validate_vscode_text_safety(&original_text, "Protected backup")?;
-
-    let resolved = resolve_vscode_file_path(&project, &relative_path)?;
-    let mut current_reader = File::open(&resolved)
-        .map_err(|_| "Current file could not be opened before rollback.".to_string())?
-        .take(MAX_VSCODE_FILE_READ_BYTES + 1);
-    let mut current = Vec::with_capacity(MAX_VSCODE_FILE_READ_BYTES as usize);
-    current_reader.read_to_end(&mut current)
-        .map_err(|_| "Current file could not be read before rollback.".to_string())?;
-    if current.len() as u64 > MAX_VSCODE_FILE_READ_BYTES {
-        return Err("Current file exceeds the 16 KiB rollback limit; no file was changed.".to_string());
-    }
-    if format!("{:x}", Sha256::digest(&current)) != expected_current_sha {
-        return Err("The file changed after apply. Rollback would overwrite newer edits, so it was refused.".to_string());
-    }
     let permissions = fs::metadata(&resolved)
         .map_err(|_| "Could not inspect file permissions for rollback.".to_string())?
         .permissions();
@@ -1438,6 +1471,7 @@ pub fn rollback_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
         "relativePath": relative_path,
         "restoredSha256": restored_sha,
         "writePerformed": true,
+        "alreadyRestored": false,
         "verified": true,
         "rollbackAvailable": false
     });
