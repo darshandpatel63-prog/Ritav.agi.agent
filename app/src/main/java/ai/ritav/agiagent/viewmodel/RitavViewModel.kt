@@ -4135,6 +4135,15 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             showBanner("Enter an app name, URL, or command for ${device.name}.")
             return
         }
+        if (action == "read-project-file") {
+            // File content is returned only to this transient UI banner. Never persist it in
+            // remoteTaskLogs, workspace audit events, chat messages, or workflow context.
+            viewModelScope.launch {
+                val outcome = DeviceControlBridge.executeRemoteOsControl(device, action, cleanTarget)
+                showBanner(outcome.message)
+            }
+            return
+        }
         val identity = ensureControllerIdentity()
         viewModelScope.launch {
             val outcome = PersonalHostEngine.dispatchRemoteTask(device, action, cleanTarget, identity, vault)
