@@ -289,6 +289,21 @@ The paired desktop host provides an explicit VS Code workspace inspection action
 
 This is the first app-specific workspace adapter slice. File-content reads, edits, explicit diff approval, verification and rollback are not included; they require a separate permission-scoped write protocol and user confirmation before any modification.
 
+
+## VS Code one-file content inspection (read-only, adapter v1.4.0)
+
+A separate direct-user action can read one selected VS Code workspace text file after a confirmation dialog. This is not an agent tool, workflow node, background scanner or write API.
+
+- The paired host must report VS Code adapter version 1.4.0. The user must grant **Read Project File Contents** on the Android controller and the desktop owner must separately add file-content-read to RITAV_ALLOWED_CAPABILITIES. The grant is not enabled by default; the existing file-workspace grant alone is insufficient.
+- The request accepts exactly adapterId, projectPath and relativePath, and only adapterId: "vscode". projectPath must resolve inside the desktop owner's canonical RITAV_ALLOWED_PROJECT_ROOTS; relativePath must be a single relative path beneath that workspace.
+- Absolute paths, traversal segments, hidden components, symlinks, generated/dependency/cache directories, credential-like filenames and non-allowlisted extensions are rejected. The host canonicalizes each path component and checks containment again before opening the selected file.
+- Only one regular UTF-8 text file of at most 16 KiB is read. Binary/control-character content is rejected. The existing outbound sensitive-content firewall checks known API-key/private-key/payment-card patterns before the file is returned. This is a heuristic filter, not a guarantee that every password, token or personal detail will be detected; users must select only files they are willing to reveal.
+- No file is changed, created, saved, executed or sent to a model/provider. The result is returned to the paired Android UI as a transient banner; the ViewModel does not put it in chat, remote task logs, workspace audit events or workflow context. The desktop host audit records only a SHA-256 digest of the request target, not the file contents.
+- The paired-host request is authenticated with the host pairing token, timestamp, nonce and HMAC. The direct LAN HTTP bridge does not encrypt response contents by itself. Use a trusted private network or a VPN such as Tailscale; never expose the host port to the public internet.
+- The reader is intentionally not registered with PersonalHostEngine agent/workflow dispatch. It requires a direct UI confirmation and its separate controller capability, in addition to the host owner's independent allowlist.
+
+This increment does not permit editing, patching, file creation/deletion, diff approval, project builds, extension execution or rollback. Those require a separate versioned write protocol with preview, exact changed-file scope, explicit approval, post-write verification and recoverable rollback.
+
 ## Approved desktop project opening
 
 The paired desktop host supports the `open-project` action for VS Code, Android Studio, IntelliJ IDEA, PyCharm, WebStorm, Rider, Blender, Krita, GIMP, Inkscape, Audacity, Unreal Editor and Godot. Unity Hub and Steam remain quick-launch-only. This is a project-open action, not a full editor plugin or autonomous project-editing API.
