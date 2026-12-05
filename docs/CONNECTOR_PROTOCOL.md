@@ -304,6 +304,19 @@ A separate direct-user action can read one selected VS Code workspace text file 
 
 This increment does not permit editing, patching, file creation/deletion, diff approval, project builds, extension execution or rollback. Those require a separate versioned write protocol with preview, exact changed-file scope, explicit approval, post-write verification and recoverable rollback.
 
+
+## VS Code full-file edit preview (read-only, adapter v1.5.0)
+
+The paired desktop host can generate a before/after review for one existing VS Code workspace text file. This increment is deliberately preview-only; it cannot apply the proposed replacement.
+
+- The host must report VS Code adapter version 1.5.0. The Android controller must separately grant **Preview Project File Edits**, and the desktop owner must add file-content-write to RITAV_ALLOWED_CAPABILITIES. This capability is not granted by default. The existing file-workspace or file-content-read grant alone is insufficient.
+- The request accepts exactly adapterId, projectPath, relativePath and replacementContent, and only adapterId: "vscode". The selected workspace must remain inside an owner-configured canonical RITAV_ALLOWED_PROJECT_ROOTS; the relative path must pass the existing no-symlink, no-hidden-path, no-generated/dependency-path and extension allowlists.
+- The current file must be UTF-8 text and no larger than 16 KiB. Proposed replacement text is limited to 8 KiB. Binary/control characters and content matching known API-key/private-key/payment-card checks or common provider token prefixes are blocked. These are heuristics and cannot guarantee detection of every secret or personal detail.
+- The preview returns the source SHA-256, proposed SHA-256, and full current/proposed text. It does not call a writer, create a backup, change file permissions, execute the file, stage changes or commit to Git. The Android review state lives only in process memory and is not added to workspace history, chat, workflow logs or the desktop audit record.
+- The HTTP request is authenticated with the existing pairing token, timestamp, nonce and HMAC. The direct LAN HTTP response remains unencrypted and unsigned; use a trusted private network or VPN, and never expose the host port publicly.
+- A later apply action must recheck the exact source SHA-256, obtain a fresh user confirmation for the exact diff, create a protected recovery copy, write safely, verify the resulting SHA-256 and expose a bounded rollback action. Do not infer that preview approval grants any write authority.
+
+
 ## Approved desktop project opening
 
 The paired desktop host supports the `open-project` action for VS Code, Android Studio, IntelliJ IDEA, PyCharm, WebStorm, Rider, Blender, Krita, GIMP, Inkscape, Audacity, Unreal Editor and Godot. Unity Hub and Steam remain quick-launch-only. This is a project-open action, not a full editor plugin or autonomous project-editing API.
