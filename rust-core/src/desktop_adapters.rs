@@ -6,8 +6,10 @@
 
 use std::env;
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use ritav_security_core::inspect_outbound_payload;
 use std::process::{Child, Command};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,7 +45,7 @@ pub struct DesktopAdapterInfo {
     pub version: &'static str,
 }
 
-const ADAPTER_VERSION: &str = "1.3.0";
+const ADAPTER_VERSION: &str = "1.4.0";
 const BLENDER_EXTENSIONS: &[&str] = &["blend"];
 const KRITA_EXTENSIONS: &[&str] = &["kra", "ora"];
 const GIMP_EXTENSIONS: &[&str] = &["xcf"];
@@ -454,6 +456,154 @@ pub fn inspect_vscode_workspace(raw_payload: &str) -> Result<String, String> {
 }
 
 
+const MAX_VSCODE_FILE_READ_BYTES: u64 = 16 * 1024;
+const MAX_VSCODE_FILE_READ_REQUEST_BYTES: usize = 4_096;
+const MAX_VSCODE_FILE_READ_PATH_CHARS: usize = 180;
+
+/// Resolves exactly one allowlisted relative text file. Each path component is checked
+/// for symlinks and canonical containment; parent folders use the inspection denylist.
+fn resolve_vscode_file_path(project: &Path, relative_path: &str) -> Result<PathBuf, String> {
+    let clean = relative_path.trim();
+    if clean.is_empty()
+        || clean.chars().count() > MAX_VSCODE_FILE_READ_PATH_CHARS
+        || clean.starts_with('/')
+        || clean.ends_with('/')
+        || clean.contains('\\')
+        || clean.chars().any(|character| character.is_control() || character == ':')
+    {
+        return Err("Enter one safe relative file path inside the selected VS Code workspace.".to_string());
+    }
+
+    let components: Vec<&str> = clean.split('/').collect();
+    if components.is_empty() || components.iter().any(|part| {
+        part.is_empty()
+            || *part == "."
+            || *part == ".."
+            || part.starts_with('.')
+            || part.chars().any(|character| character.is_control())
+    }) {
+        return Err("Hidden, empty, dot or traversal path components are not allowed.".to_string());
+    }
+    if components.iter().take(components.len().saturating_sub(1))
+        .any(|part| skip_vscode_inspection_directory(part))
+    {
+        return Err("Generated, dependency, hidden or cache directories cannot be read.".to_string());
+    }
+    let file_name = components.last().copied().unwrap_or("");
+    if !include_vscode_inspection_file(file_name) {
+        return Err("This filename or file type is not eligible for read-only inspection.".to_string());
+    }
+
+    let canonical_project = fs::canonicalize(project)
+        .map_err(|_| "The selected workspace could not be resolved.".to_string())?;
+    let mut current = canonical_project.clone();
+    for component in components {
+        let candidate = current.join(component);
+        let link_metadata = fs::symlink_metadata(&candidate)
+            .map_err(|_| "The selected file does not exist inside the approved workspace.".to_string())?;
+        if link_metadata.file_type().is_symlink() {
+            return Err("Symlink paths are not eligible for file-content inspection.".to_string());
+        }
+        current = fs::canonicalize(&candidate)
+            .map_err(|_| "The selected file path could not be resolved safely.".to_string())?;
+        if !current.starts_with(&canonical_project) {
+            return Err("The selected file resolves outside the approved workspace.".to_string());
+        }
+    }
+
+    let metadata = fs::metadata(&current)
+        .map_err(|_| "The selected file could not be inspected.".to_string())?;
+    if !metadata.is_file() {
+        return Err("Only one regular text file can be read.".to_string());
+    }
+    if metadata.len() > MAX_VSCODE_FILE_READ_BYTES {
+        return Err("The selected file exceeds the 16 KiB read limit.".to_string());
+    }
+    Ok(current)
+}
+
+fn read_vscode_file_from_workspace(project: &Path, relative_path: &str) -> Result<String, String> {
+    let resolved = resolve_vscode_file_path(project, relative_path)?;
+    let mut bounded_reader = File::open(&resolved)
+        .map_err(|_| "The selected file could not be opened for read-only inspection.".to_string())?
+        .take(MAX_VSCODE_FILE_READ_BYTES + 1);
+    let mut bytes = Vec::with_capacity(MAX_VSCODE_FILE_READ_BYTES as usize);
+    bounded_reader.read_to_end(&mut bytes)
+        .map_err(|_| "The selected file could not be read.".to_string())?;
+    if bytes.len() as u64 > MAX_VSCODE_FILE_READ_BYTES {
+        return Err("The selected file grew beyond the 16 KiB read limit.".to_string());
+    }
+
+    let content = String::from_utf8(bytes)
+        .map_err(|_| "Only UTF-8 text files are eligible for read-only inspection.".to_string())?;
+    if content.chars().any(|character| {
+        character == '\0' || (character.is_control() && character != '\n' && character != '\r' && character != '\t')
+    }) {
+        return Err("Binary or control-character content is not eligible for text inspection.".to_string());
+    }
+
+    let firewall = inspect_outbound_payload(&content);
+    if !firewall.allowed {
+        return Err("The file contains a pattern protected by Ritav's sensitive-content filter; its contents were not returned.".to_string());
+    }
+
+    Ok(format!(
+        "VS Code read-only file inspection v{}\nFile: {}\n{} bytes • one selected file • no changes made\n\n{}",
+        ADAPTER_VERSION,
+        relative_path,
+        content.as_bytes().len(),
+        content
+    ))
+}
+
+fn parse_vscode_file_read_request(raw_payload: &str) -> Result<(String, String), String> {
+    if raw_payload.len() > MAX_VSCODE_FILE_READ_REQUEST_BYTES {
+        return Err("VS Code file-read request exceeds the size limit.".to_string());
+    }
+    let payload: serde_json::Value = serde_json::from_str(raw_payload)
+        .map_err(|_| "VS Code file-read request must be valid JSON.".to_string())?;
+    let object = payload.as_object()
+        .ok_or_else(|| "VS Code file-read request must be a JSON object.".to_string())?;
+    if object.len() != 3 || object.keys().any(|key| {
+        key != "adapterId" && key != "projectPath" && key != "relativePath"
+    }) {
+        return Err("VS Code file-read accepts only adapterId, projectPath and relativePath.".to_string());
+    }
+    if object.get("adapterId").and_then(serde_json::Value::as_str) != Some("vscode") {
+        return Err("Read-only file inspection is currently supported only for VS Code.".to_string());
+    }
+    let project_path = object.get("projectPath").and_then(serde_json::Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| "Approved VS Code workspace path is missing.".to_string())?;
+    let relative_path = object.get("relativePath").and_then(serde_json::Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| "One relative file path is required.".to_string())?;
+    Ok((project_path, relative_path))
+}
+
+/// Reads one explicitly selected VS Code text file after both controller and host-owner grants.
+/// The returned contents travel only over the authenticated paired-host response; the host audit
+/// stores a digest of the request target only, never the file contents.
+pub fn read_vscode_file(raw_payload: &str) -> Result<String, String> {
+    let (requested_project, relative_path) = parse_vscode_file_read_request(raw_payload)?;
+    let roots = env::var_os("RITAV_ALLOWED_PROJECT_ROOTS")
+        .map(|value| env::split_paths(&value).collect::<Vec<_>>())
+        .unwrap_or_default();
+    if roots.is_empty() {
+        return Err("Desktop owner has not configured RITAV_ALLOWED_PROJECT_ROOTS.".to_string());
+    }
+    let project = validate_project_path("vscode", &requested_project, &roots)?;
+    let adapter = find_by_id("vscode")
+        .ok_or_else(|| "VS Code adapter is unavailable.".to_string())?;
+    if !is_installed(adapter, current_platform()) {
+        return Err("Visual Studio Code was not detected as installed on this host.".to_string());
+    }
+    read_vscode_file_from_workspace(&project, &relative_path)
+}
+
+
 /// Opens a structured {adapterId,path} request. Only owner-approved paths and fixed app arguments are used.
 pub fn open_project(raw_payload: &str) -> Result<String, String> {
     if raw_payload.len() > 4_096 {
@@ -709,5 +859,94 @@ mod tests {
         assert!(!include_vscode_inspection_file("firebase-adminsdk.json"));
     }
 
+
+
+    #[test]
+    fn vscode_file_reader_returns_one_small_safe_utf8_file_without_modifying_it() {
+        let root = temp_root("vscode-file-read");
+        let source = root.join("src");
+        fs::create_dir_all(&source).unwrap();
+        let file = source.join("main.rs");
+        fs::write(&file, b"fn main() { println!(\"hello\"); }\n").unwrap();
+        let project = fs::canonicalize(&root).unwrap();
+
+        let output = read_vscode_file_from_workspace(&project, "src/main.rs").unwrap();
+        assert!(output.contains("VS Code read-only file inspection"));
+        assert!(output.contains("File: src/main.rs"));
+        assert!(output.contains("println!"));
+        assert_eq!(fs::read(&file).unwrap(), b"fn main() { println!(\"hello\"); }\n");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn vscode_file_reader_rejects_traversal_hidden_generated_and_unapproved_paths() {
+        let root = temp_root("vscode-file-paths");
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+        fs::write(root.join("src/main.rs"), b"safe").unwrap();
+        fs::write(root.join(".env"), b"PRIVATE=value").unwrap();
+        fs::write(root.join("service-credentials.json"), b"{}").unwrap();
+        fs::write(root.join("node_modules/pkg/index.js"), b"module").unwrap();
+        let project = fs::canonicalize(&root).unwrap();
+
+        for path in [
+            "../outside.rs",
+            "src/../../outside.rs",
+            "/etc/passwd",
+            "src\\main.rs",
+            "src//main.rs",
+            ".env",
+            ".git/config",
+            "node_modules/pkg/index.js",
+            "service-credentials.json",
+            "missing.rs",
+        ] {
+            assert!(read_vscode_file_from_workspace(&project, path).is_err(), "path should be rejected: {path}");
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn vscode_file_reader_rejects_binary_large_and_sensitive_content() {
+        let root = temp_root("vscode-file-content");
+        fs::write(root.join("binary.rs"), b"safe\0binary").unwrap();
+        fs::write(root.join("large.rs"), vec![b'a'; MAX_VSCODE_FILE_READ_BYTES as usize + 1]).unwrap();
+        let secret_like = format!("{}{}", "ghp_", "x".repeat(24));
+        fs::write(root.join("credential.rs"), secret_like).unwrap();
+        let project = fs::canonicalize(&root).unwrap();
+
+        assert!(read_vscode_file_from_workspace(&project, "binary.rs").is_err());
+        assert!(read_vscode_file_from_workspace(&project, "large.rs").is_err());
+        assert!(read_vscode_file_from_workspace(&project, "credential.rs").is_err());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn vscode_file_reader_rejects_symlinks_even_when_the_target_is_inside_the_workspace() {
+        use std::os::unix::fs::symlink;
+        let root = temp_root("vscode-file-symlink");
+        let source = root.join("src");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("real.rs"), b"safe").unwrap();
+        symlink(source.join("real.rs"), source.join("linked.rs")).unwrap();
+        let project = fs::canonicalize(&root).unwrap();
+
+        assert!(read_vscode_file_from_workspace(&project, "src/linked.rs").is_err());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn vscode_file_reader_requires_exact_request_fields_and_vscode_adapter() {
+        let valid = r#"{"adapterId":"vscode","projectPath":"/tmp/project","relativePath":"src/main.rs"}"#;
+        assert_eq!(
+            parse_vscode_file_read_request(valid).unwrap(),
+            ("/tmp/project".to_string(), "src/main.rs".to_string())
+        );
+        assert!(parse_vscode_file_read_request(r#"{"adapterId":"blender","projectPath":"/tmp/project","relativePath":"src/main.rs"}"#).is_err());
+        assert!(parse_vscode_file_read_request(r#"{"adapterId":"vscode","projectPath":"/tmp/project","relativePath":"src/main.rs","write":true}"#).is_err());
+        assert!(parse_vscode_file_read_request(r#"{"adapterId":"vscode","projectPath":"/tmp/project"}"#).is_err());
+        assert!(parse_vscode_file_read_request(&" ".repeat(MAX_VSCODE_FILE_READ_REQUEST_BYTES + 1)).is_err());
+    }
 
 }
