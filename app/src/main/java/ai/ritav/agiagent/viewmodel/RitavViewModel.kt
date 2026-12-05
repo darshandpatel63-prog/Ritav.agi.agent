@@ -4437,7 +4437,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             val parsed = runCatching {
                 require(response.optString("adapterId") == "vscode")
                 require(response.optString("backupListVersion") == "1.0.0")
-                require(response.optString("projectPath") == cleanProjectPath || response.optString("projectPath").isNotBlank())
+                require(response.optString("projectPath") == cleanProjectPath)
                 require(items != null && items.length() <= 20)
                 val records = ArrayList<RemoteFileBackupRecord>(items!!.length())
                 val seenIds = mutableSetOf<String>()
@@ -4453,7 +4453,12 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                     require(id.matches(Regex("^[a-f0-9]{64}$")))
                     require(seenIds.add(id))
                     require(itemProjectPath == response.optString("projectPath"))
-                    require(relativePath.isNotBlank() && !relativePath.startsWith("/") && !relativePath.contains(".."))
+                    require(
+                        relativePath.isNotBlank() &&
+                            !relativePath.startsWith("/") &&
+                            !relativePath.contains("\\\\") &&
+                            relativePath.split("/").none { it == "." || it == ".." || it.startsWith(".") }
+                    )
                     require(originalSha.matches(Regex("^[a-f0-9]{64}$")))
                     require(appliedSha.matches(Regex("^[a-f0-9]{64}$")))
                     require(createdAt > 0L)
