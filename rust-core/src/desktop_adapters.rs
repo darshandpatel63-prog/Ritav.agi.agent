@@ -1943,13 +1943,14 @@ mod tests {
         let live_backup = root.join(format!("{live_id}.bak"));
         let live_manifest = root.join(format!("{live_id}.json"));
         fs::write(&live_backup, b"live").unwrap();
+        let live_sha = format!("{:x}", Sha256::digest(b"live"));
         let live = serde_json::json!({
             "backupVersion": "1.0.0",
             "adapterId": "vscode",
             "backupId": live_id,
             "projectPath": "/tmp/project",
             "relativePath": "main.rs",
-            "baseSha256": "3".repeat(64),
+            "baseSha256": live_sha,
             "replacementSha256": "4".repeat(64),
             "createdAtUnixMs": current_unix_time_ms().unwrap()
         });
@@ -1969,6 +1970,7 @@ mod tests {
     fn vscode_backup_retention_fails_closed_at_record_limit_without_evicting_live_backups() {
         let root = temp_root("vscode-backup-limit");
         let now = current_unix_time_ms().unwrap();
+        let live_sha = format!("{:x}", Sha256::digest(b"live"));
         for index in 0..MAX_VSCODE_BACKUP_RECORDS {
             let id = format!("{:064x}", index + 1);
             let backup = root.join(format!("{id}.bak"));
@@ -1980,7 +1982,7 @@ mod tests {
                 "backupId": id,
                 "projectPath": "/tmp/project",
                 "relativePath": "main.rs",
-                "baseSha256": "5".repeat(64),
+                "baseSha256": live_sha,
                 "replacementSha256": "6".repeat(64),
                 "createdAtUnixMs": now
             });
