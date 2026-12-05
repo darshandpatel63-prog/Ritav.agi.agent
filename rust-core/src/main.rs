@@ -700,7 +700,7 @@ fn handle_client(
             return;
         }
     };
-    let target_value = if request.path == "/api/control/browser-action" {
+    let target_value = if request.path == "/api/control/browser-action" || request.path == "/api/control/preview-project-file-edit" {
         // Browser commands are nested JSON values so their content is encoded only once
         // and does not expand unpredictably against the bounded HTTP request body.
         payload.get("target").map(Value::to_string).unwrap_or_default()
