@@ -149,7 +149,8 @@ object DeviceControlBridge {
             "open-project", "inspect-project" -> ai.ritav.agiagent.domain.HostCapabilityScope.FILE_WORKSPACE
             "read-project-file" -> ai.ritav.agiagent.domain.HostCapabilityScope.FILE_CONTENT_READ
             "preview-project-file-edit", "apply-project-file-edit", "rollback-project-file-edit",
-            "list-project-file-backups", "list-approved-project-file-backups" -> ai.ritav.agiagent.domain.HostCapabilityScope.FILE_CONTENT_WRITE
+            "list-project-file-backups" -> ai.ritav.agiagent.domain.HostCapabilityScope.FILE_CONTENT_WRITE
+            "list-approved-project-file-backups" -> ai.ritav.agiagent.domain.HostCapabilityScope.FILE_CONTENT_WRITE
             "system-info" -> ai.ritav.agiagent.domain.HostCapabilityScope.SYSTEM_TELEMETRY
             else -> return@withContext DeviceActionOutcome(false, "Unsupported remote action.")
         }

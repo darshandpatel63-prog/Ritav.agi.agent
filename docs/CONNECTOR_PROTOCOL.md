@@ -333,7 +333,7 @@ Adapter v1.6.0 extends the v1.5 preview flow with two separate host routes: appl
 
 
 
-## VS Code host-persisted backup discovery and recovery manager (adapter v1.6.0)
+## VS Code host-persisted backup discovery and recovery manager (adapter v1.7.0)
 
 The Android controller can discover backups after an app restart without saving file content or backup IDs to workspace history. Discovery is scoped to one project at a time and is not an agent/workflow tool.
 
@@ -342,7 +342,7 @@ The Android controller can discover backups after an app restart without saving 
 - A record is `ready` only while the current project file still hashes to the applied/replacement SHA-256. If the file has changed, the record is `changed` and the Android Restore action stays disabled. Missing/unreadable source files are listed as `missing-or-unreadable` and cannot be restored by the UI.
 - Android validates the response adapter/version, exact canonical project path, item count, unique 256-bit backup IDs, relative path safety, SHA-256 formats, timestamps and the host's `canRollback`/status agreement. It stores the list only in transient UI state. To rediscover records after an app restart, the user re-enters the approved project path and refreshes the host list.
 - Selecting **Restore Original** opens a second confirmation dialog. The restore request includes the backup ID, expected applied SHA-256 and original SHA-256, and is sent through the existing rollback route. The host again checks the manifest, backup digest, expiry and current file hash immediately before replacement. It refuses to overwrite a file that differs from the applied hash and returns the restored hash after verification.
-- This is a per-project discovery UI. It does not search every approved project root automatically, export backup contents, or delete selected backups on demand. Host-wide inventory and a dedicated backup delete/export manager remain future work.
+- The per-project discovery flow remains available on hosts v1.6.0 and newer. Adapter v1.7.0 also exposes `POST /api/control/list-approved-project-file-backups`, separately gated by the same default-denied `file-content-write` owner capability and Android **Edit Project Files** controller grant. Its request accepts exactly `adapterId: "vscode"`; the host requires at least one absolute configured root, canonicalizes every configured root, and scans the same owner-private backup store with a maximum of 128 entries. A manifest appears only when its recorded project still exists as a canonical directory inside a currently approved root. Projects that disappeared, moved, or are no longer approved are omitted so stale or unapproved paths are not disclosed. The response contains at most 20 metadata records, sorted newest first, with each record project path; it never exports backup bytes. Android validates scope, platform-absolute project paths, IDs, hashes, relative paths and status, then keeps the inventory only in transient UI state. Refresh and post-restore rediscovery preserve the host-wide scope. This inventory does not delete or export backups; a dedicated, carefully confirmed backup delete/export manager remains future work.
 
 
 
