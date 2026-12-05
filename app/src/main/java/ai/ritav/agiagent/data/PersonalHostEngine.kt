@@ -749,7 +749,7 @@ object PersonalHostEngine {
                 # Optional one-file VS Code text read; grant only when needed by the paired Android controller:
                 # ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info,open-app,open-url,file-workspace,file-content-read"
                 # Optional VS Code edit/apply/backup-recovery; controller must separately grant Edit Project Files:
-                # Backups default to %LOCALAPPDATA%\\Ritav\\PersonalHost\\file-backups; an override must remain inside LOCALAPPDATA.
+                # Backups default to %LOCALAPPDATA%\Ritav\PersonalHost\file-backups; an override must remain inside LOCALAPPDATA.
                 # Optional dedicated Chrome browser control (owner opt-in):
                 # ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info,open-app,open-url,browser-control"
                 # ${'$'}env:RITAV_BROWSER_ALLOWED_ORIGINS = "https://example.com"
