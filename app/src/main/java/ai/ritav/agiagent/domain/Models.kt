@@ -656,6 +656,7 @@ enum class HostCapabilityScope(val label: String) {
     RUN_TERMINAL("Read-only diagnostics"),
     SYSTEM_TELEMETRY("System Telemetry"),
     FILE_WORKSPACE("Workspace Files"),
+    FILE_CONTENT_READ("Read Project File Contents"),
     BROWSER_CONTROL("Browser Actions")
 }
 
