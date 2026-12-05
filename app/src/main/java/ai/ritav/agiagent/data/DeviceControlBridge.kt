@@ -165,7 +165,8 @@ object DeviceControlBridge {
             return@withContext DeviceActionOutcome(false, "The desktop host owner has not granted '${requiredCapability.label}'.")
         }
         if (action == "read-project-file" || action == "preview-project-file-edit" ||
-            action == "apply-project-file-edit" || action == "rollback-project-file-edit") {
+            action == "apply-project-file-edit" || action == "rollback-project-file-edit" ||
+            action == "list-project-file-backups") {
             val firewall = SecurityEngine.inspectOutboundText("$action $target")
             if (!firewall.allowed) {
                 return@withContext DeviceActionOutcome(false, firewall.reason)
