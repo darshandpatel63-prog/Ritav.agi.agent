@@ -926,6 +926,7 @@ mod tests {
         assert!(parsed.contains("run-command"));
         assert!(parse_host_capabilities("browser-control").contains("browser-control"));
         assert!(parse_host_capabilities("file-workspace").contains("file-workspace"));
+        assert!(parse_host_capabilities("file-content-read").contains("file-content-read"));
         assert!(!parsed.contains("unknown"));
         assert!(!parsed.contains("open-url"));
     }
@@ -956,6 +957,7 @@ mod tests {
         assert!(!defaults.contains("open-url"));
         assert!(!defaults.contains("run-command"));
         assert!(!defaults.contains("file-workspace"));
+        assert!(!defaults.contains("file-content-read"));
         assert!(!defaults.contains("browser-control"));
     }
 
