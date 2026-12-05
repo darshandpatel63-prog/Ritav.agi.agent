@@ -932,12 +932,20 @@ fn cleanup_expired_vscode_backups(directory: &Path, new_backup_bytes: u64) -> Re
                     .map_err(|_| "Protected rollback record is invalid; no new file edit was started.".to_string())?;
                 let object = manifest.as_object()
                     .ok_or_else(|| "Protected rollback record is invalid.".to_string())?;
+                let base_sha = manifest.get("baseSha256").and_then(serde_json::Value::as_str)
+                    .filter(|value| is_vscode_sha256(value))
+                    .ok_or_else(|| "Protected rollback record has an invalid original hash.".to_string())?;
+                let replacement_sha = manifest.get("replacementSha256").and_then(serde_json::Value::as_str)
+                    .filter(|value| is_vscode_sha256(value))
+                    .ok_or_else(|| "Protected rollback record has an invalid applied hash.".to_string())?;
                 if object.len() != 8
                     || manifest.get("backupVersion").and_then(serde_json::Value::as_str) != Some("1.0.0")
                     || manifest.get("adapterId").and_then(serde_json::Value::as_str) != Some("vscode")
                     || manifest.get("backupId").and_then(serde_json::Value::as_str) != Some(backup_id.as_str())
+                    || manifest.get("projectPath").and_then(serde_json::Value::as_str).map(str::is_empty) != Some(false)
+                    || manifest.get("relativePath").and_then(serde_json::Value::as_str).map(str::is_empty) != Some(false)
                 {
-                    return Err("Protected rollback record does not match its backup filename.".to_string());
+                    return Err("Protected rollback record does not match its backup filename or schema.".to_string());
                 }
                 let created_at = manifest.get("createdAtUnixMs").and_then(serde_json::Value::as_u64)
                     .ok_or_else(|| "Protected rollback record has no valid creation time.".to_string())?;
@@ -948,6 +956,14 @@ fn cleanup_expired_vscode_backups(directory: &Path, new_backup_bytes: u64) -> Re
                     fs::remove_file(&manifest_path)
                         .map_err(|_| "Could not remove an expired rollback record.".to_string())?;
                     continue;
+                }
+                let stored_backup = read_vscode_file_bounded(
+                    &backup,
+                    MAX_VSCODE_FILE_READ_BYTES,
+                    "Protected backup file"
+                )?;
+                if format!("{:x}", Sha256::digest(&stored_backup)) != base_sha {
+                    return Err("Protected backup integrity check failed during retention inspection.".to_string());
                 }
                 let backup_meta = fs::symlink_metadata(&backup)
                     .map_err(|_| "Protected backup file disappeared during retention inspection.".to_string())?;
