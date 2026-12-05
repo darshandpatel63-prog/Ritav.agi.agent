@@ -161,7 +161,9 @@ data class PendingRemoteFileEditPreview(
     val replacementSha256: String,
     val replacementContent: String,
     val previewText: String,
+    val operationId: String,
     val backupId: String? = null,
+    val applyAttempted: Boolean = false,
     val applySupported: Boolean = false,
     val isApplying: Boolean = false,
     val isRollingBack: Boolean = false,
@@ -4185,12 +4187,14 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             val baseSha = preview.optString("baseSha256")
             val replacementSha = preview.optString("replacementSha256")
             val responsePath = preview.optString("relativePath")
+            val operationId = preview.optString("operationId")
             if (preview.optString("adapterId") != "vscode" ||
                 preview.optBoolean("writePerformed", true) ||
                 responsePath != relativePath ||
                 previewText.isBlank() ||
                 !baseSha.matches(Regex("^[a-f0-9]{64}$")) ||
-                !replacementSha.matches(Regex("^[a-f0-9]{64}$"))
+                !replacementSha.matches(Regex("^[a-f0-9]{64}$")) ||
+                !operationId.matches(Regex("^[a-f0-9]{64}$"))
             ) {
                 showBanner("The desktop host preview did not pass its integrity checks.")
                 return@launch
@@ -4205,6 +4209,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                         replacementSha256 = replacementSha,
                         replacementContent = replacement,
                         previewText = previewText,
+                        operationId = operationId,
                         applySupported = device.hostAdapters?.any { it.id == "vscode" && it.version == "1.6.0" } == true
                     )
                 )
@@ -4219,7 +4224,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             showBanner("Applying edits requires the paired desktop VS Code adapter v1.6.0 or newer.")
             return
         }
-        if (pending.backupId != null || pending.isApplying || pending.isRollingBack) return
+        if (pending.applyAttempted || pending.backupId != null || pending.isApplying || pending.isRollingBack) return
         if (System.currentTimeMillis() - pending.preparedAtMs > 2 * 60 * 1000L) {
             _uiState.update { it.copy(pendingRemoteFileEditPreview = null) }
             showBanner("This preview expired. Prepare a fresh preview before applying.")
@@ -4237,6 +4242,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             .put("baseSha256", pending.sourceSha256)
             .put("replacementSha256", pending.replacementSha256)
             .put("replacementContent", pending.replacementContent)
+            .put("operationId", pending.operationId)
             .toString()
         val outbound = SecurityEngine.inspectOutboundText("apply-project-file-edit $target")
         if (!outbound.allowed) {
@@ -4244,7 +4250,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         _uiState.update {
-            it.copy(pendingRemoteFileEditPreview = pending.copy(isApplying = true))
+            it.copy(pendingRemoteFileEditPreview = pending.copy(isApplying = true, applyAttempted = true))
         }
         viewModelScope.launch {
             val outcome = DeviceControlBridge.executeRemoteOsControl(device, "apply-project-file-edit", target)
@@ -4273,6 +4279,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                 applied.optString("relativePath") == pending.relativePath &&
                 applied.optString("baseSha256") == pending.sourceSha256 &&
                 applied.optString("replacementSha256") == pending.replacementSha256 &&
+                backupId == pending.operationId &&
                 backupId.matches(Regex("^[a-f0-9]{64}$"))
             if (!valid) {
                 _uiState.update { state ->
@@ -4295,7 +4302,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
 
     fun rollbackRemoteProjectFileEdit() {
         val pending = _uiState.value.pendingRemoteFileEditPreview ?: return
-        val backupId = pending.backupId ?: return
+        val backupId = pending.backupId ?: pending.operationId.takeIf { pending.applyAttempted } ?: return
         if (pending.isApplying || pending.isRollingBack) return
         val device = _uiState.value.workspace.remoteDevices.firstOrNull { it.id == pending.deviceId }
         if (device == null) {
