@@ -812,6 +812,7 @@ object PersonalHostEngine {
                     "run-command" -> HostCapabilityScope.RUN_TERMINAL
                     "system-info" -> HostCapabilityScope.SYSTEM_TELEMETRY
                     "file-workspace" -> HostCapabilityScope.FILE_WORKSPACE
+                    "file-content-read" -> HostCapabilityScope.FILE_CONTENT_READ
                     "browser-control" -> HostCapabilityScope.BROWSER_CONTROL
                     else -> null
                 }
