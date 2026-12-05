@@ -283,6 +283,11 @@ fun ApprovalsConnectorsScreen(
                 onExecuteAction = { id, action, target ->
                     viewModel.executeRemoteDeviceAction(id, action, target)
                 },
+                pendingFileEditPreview = uiState.pendingRemoteFileEditPreview,
+                onPreviewFileEdit = { id, target ->
+                    viewModel.previewRemoteProjectFileEdit(id, target)
+                },
+                onDismissFileEditPreview = { viewModel.dismissRemoteFileEditPreview() },
                 onOpenPersonalHostStudio = { showPersonalHostDialog = true }
             )
         }
