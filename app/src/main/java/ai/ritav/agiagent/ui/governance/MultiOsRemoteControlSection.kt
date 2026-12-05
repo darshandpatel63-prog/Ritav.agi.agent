@@ -182,7 +182,7 @@ fun MultiOsRemoteControlSection(
                 ) {
                     Text(
                         "Host: " + (devices.firstOrNull { it.id == backupRecoveryDeviceId }?.name ?: "Paired desktop") +
-                            if (backupRecoveryProjectPath.isBlank()) "\nScope: all approved desktop project roots" else "\nProject: " + backupRecoveryProjectPath
+                            (if (backupRecoveryProjectPath.isBlank()) "\nScope: all approved desktop project roots" else "\nProject: " + backupRecoveryProjectPath),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

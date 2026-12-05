@@ -4551,7 +4551,8 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                     val status = item.optString("status")
                     val canRollback = item.optBoolean("canRollback", false)
                     val platformPathValid = when (device.platform.name) {
-                        "WINDOWS" -> Regex("(?i)^[a-z]:\\\\.+").matches(itemProjectPath)
+                        "WINDOWS" -> Regex("(?i)^[a-z]:\\\\.+").matches(itemProjectPath) ||
+                            itemProjectPath.startsWith("\\\\?\\") || itemProjectPath.startsWith("\\\\")
                         "MACOS", "LINUX" -> itemProjectPath.startsWith("/")
                         else -> false
                     }
