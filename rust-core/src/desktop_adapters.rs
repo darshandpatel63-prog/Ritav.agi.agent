@@ -2181,6 +2181,22 @@ mod tests {
     }
 
     #[test]
+    fn vscode_backup_list_request_rejects_extra_fields_wrong_adapters_and_oversized_payloads() {
+        assert!(list_vscode_file_backups(
+            r#"{"adapterId":"blender","projectPath":"/tmp/project"}"#
+        ).is_err());
+        assert!(list_vscode_file_backups(
+            r#"{"adapterId":"vscode","projectPath":"/tmp/project","allProjects":true}"#
+        ).is_err());
+        assert!(list_vscode_file_backups(
+            r#"{"adapterId":"vscode","projectPath":" "}"#
+        ).is_err());
+        assert!(list_vscode_file_backups(
+            &" ".repeat(MAX_VSCODE_BACKUP_LIST_REQUEST_BYTES + 1)
+        ).is_err());
+    }
+
+    #[test]
     fn vscode_atomic_replace_checks_source_hash_and_preserves_original_on_conflict() {
         let root = temp_root("vscode-atomic-replace");
         let file = root.join("main.rs");
