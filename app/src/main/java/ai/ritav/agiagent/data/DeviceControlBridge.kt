@@ -185,7 +185,10 @@ object DeviceControlBridge {
             "preview-project-file-edit" -> "$cleanBase/api/control/preview-project-file-edit"
             else -> "$cleanBase/api/control/system-info"
         }
-        val payload = if (action == "open-project" || action == "inspect-project" || action == "read-project-file" || action == "preview-project-file-edit") {
+        val payload = if (action == "preview-project-file-edit") {
+            // Keep the bounded replacement request nested as JSON; stringifying it again doubles escapes.
+            JSONObject().put("target", JSONObject(target)).toString()
+        } else if (action == "open-project" || action == "inspect-project" || action == "read-project-file") {
             JSONObject().put("target", target).toString()
         } else {
             JSONObject()
