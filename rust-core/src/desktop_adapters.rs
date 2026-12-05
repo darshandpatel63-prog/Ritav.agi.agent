@@ -984,6 +984,23 @@ fn cleanup_expired_vscode_backups(directory: &Path, new_backup_bytes: u64) -> Re
     Ok(())
 }
 
+fn sync_vscode_directory(path: &Path, label: &str) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        let directory = File::open(path)
+            .map_err(|_| format!("Could not open the {label} directory for sync."))?;
+        directory.sync_all()
+            .map_err(|_| format!("Could not sync the {label} directory metadata."))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, label);
+        // Windows file handles are synced individually. Standard Rust does not expose a
+        // portable directory FlushFileBuffers operation, so do not claim directory durability.
+    }
+    Ok(())
+}
+
 fn write_new_vscode_file(path: &Path, bytes: &[u8], unix_mode: u32) -> Result<(), String> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -1044,9 +1061,7 @@ fn replace_vscode_file_atomically(source: &Path, target: &Path) -> Result<(), St
     }
     #[cfg(unix)]
     if let Some(parent) = target.parent() {
-        if let Ok(directory) = File::open(parent) {
-            let _ = directory.sync_all();
-        }
+        sync_vscode_directory(parent, "project")?;
     }
     Ok(())
 }
@@ -1229,9 +1244,22 @@ pub fn apply_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
         let _ = fs::remove_file(&backup_path);
         return Err(error);
     }
-    if let Err(error) = atomic_replace_vscode_file(&project, &relative_path, &resolved, replacement.as_bytes(), &base_sha, permissions) {
+    if let Err(error) = sync_vscode_directory(&backup_directory, "backup") {
         let _ = fs::remove_file(&backup_path);
         let _ = fs::remove_file(&manifest_path);
+        return Err(error);
+    }
+    if let Err(error) = atomic_replace_vscode_file(&project, &relative_path, &resolved, replacement.as_bytes(), &base_sha, permissions) {
+        let current_after = read_vscode_file_bounded(&resolved, MAX_VSCODE_FILE_READ_BYTES, "The selected file after failed replacement").ok();
+        let unchanged = current_after
+            .as_ref()
+            .map(|bytes| format!("{:x}", Sha256::digest(bytes)) == base_sha)
+            .unwrap_or(false);
+        if unchanged {
+            let _ = fs::remove_file(&backup_path);
+            let _ = fs::remove_file(&manifest_path);
+            let _ = sync_vscode_directory(&backup_directory, "backup");
+        }
         return Err(error);
     }
 
