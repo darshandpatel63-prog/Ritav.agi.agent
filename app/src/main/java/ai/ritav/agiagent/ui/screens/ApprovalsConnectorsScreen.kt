@@ -287,6 +287,8 @@ fun ApprovalsConnectorsScreen(
                 onPreviewFileEdit = { id, target ->
                     viewModel.previewRemoteProjectFileEdit(id, target)
                 },
+                onApplyFileEdit = { viewModel.applyRemoteProjectFileEdit() },
+                onRollbackFileEdit = { viewModel.rollbackRemoteProjectFileEdit() },
                 onDismissFileEditPreview = { viewModel.dismissRemoteFileEditPreview() },
                 onOpenPersonalHostStudio = { showPersonalHostDialog = true }
             )
