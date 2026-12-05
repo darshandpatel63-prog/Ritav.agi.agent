@@ -9,10 +9,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -44,12 +46,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import ai.ritav.agiagent.data.DesktopIntegrationCatalog
 import ai.ritav.agiagent.data.DesktopIntegrationCategory
 import ai.ritav.agiagent.domain.HostCapabilityScope
 import ai.ritav.agiagent.domain.RemoteDeviceBridgeConfig
 import ai.ritav.agiagent.domain.RemoteOsPlatform
+import ai.ritav.agiagent.viewmodel.PendingRemoteFileEditPreview
 import ai.ritav.agiagent.ui.components.LiveStatusBeacon
 import ai.ritav.agiagent.ui.components.ProMaxSectionHeader
 import ai.ritav.agiagent.ui.components.SpatialGlassCard
@@ -69,6 +73,9 @@ fun MultiOsRemoteControlSection(
     onRemoveDevice: (String) -> Unit,
     onPingDevice: (String) -> Unit,
     onExecuteAction: (deviceId: String, action: String, target: String) -> Unit,
+    pendingFileEditPreview: PendingRemoteFileEditPreview? = null,
+    onPreviewFileEdit: (deviceId: String, target: String) -> Unit = { _, _ -> },
+    onDismissFileEditPreview: () -> Unit = {},
     onOpenPersonalHostStudio: (() -> Unit)? = null
 ) {
     val glass = LocalRitavGlass.current
@@ -131,10 +138,58 @@ fun MultiOsRemoteControlSection(
                     reducedMotion = reducedMotion,
                     onPing = { onPingDevice(device.id) },
                     onRemove = { onRemoveDevice(device.id) },
-                    onExecute = { action, target -> onExecuteAction(device.id, action, target) }
+                    onExecute = { action, target -> onExecuteAction(device.id, action, target) },
+                    onPreviewFileEdit = { target -> onPreviewFileEdit(device.id, target) }
                 )
             }
         }
+    }
+
+
+    if (pendingFileEditPreview != null) {
+        AlertDialog(
+            onDismissRequest = onDismissFileEditPreview,
+            title = { Text("Review VS Code edit preview") },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "PREVIEW ONLY • NO FILE HAS BEEN CHANGED",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "File: " + pendingFileEditPreview.relativePath +
+                            "\nCurrent SHA-256: " + pendingFileEditPreview.sourceSha256 +
+                            "\nProposed SHA-256: " + pendingFileEditPreview.replacementSha256,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        pendingFileEditPreview.previewText,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        "This increment only prepares a preview. It does not write, execute, stage or commit any file. Close this preview to discard the on-screen review state.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = onDismissFileEditPreview,
+                    modifier = Modifier.testTag("close_vscode_edit_preview")
+                ) {
+                    Text("Close Preview")
+                }
+            }
+        )
     }
 
     if (showAddDialog) {
@@ -154,7 +209,8 @@ private fun RemoteOsDeviceCard(
     reducedMotion: Boolean,
     onPing: () -> Unit,
     onRemove: () -> Unit,
-    onExecute: (action: String, target: String) -> Unit
+    onExecute: (action: String, target: String) -> Unit,
+    onPreviewFileEdit: (target: String) -> Unit
 ) {
     val glass = LocalRitavGlass.current
     var commandInput by remember(device.id) { mutableStateOf("") }
@@ -162,12 +218,16 @@ private fun RemoteOsDeviceCard(
     var projectAdapterId by remember(device.id) { mutableStateOf("") }
     var showProjectTrustDialog by remember(device.id) { mutableStateOf(false) }
     var projectRelativeFilePathInput by remember(device.id) { mutableStateOf("") }
+    var projectReplacementContentInput by remember(device.id) { mutableStateOf("") }
     var showFileReadTrustDialog by remember(device.id) { mutableStateOf(false) }
     val detectedAdapterIds = device.hostAdapters?.map { it.id }?.toSet()
     val supportsVscodeWorkspaceInspection = device.hostAdapters?.any {
         it.id == "vscode" && it.version in setOf("1.3.0", "1.4.0")
     } == true
     val supportsVscodeFileRead = device.hostAdapters?.any {
+        it.id == "vscode" && it.version == "1.4.0"
+    } == true
+    val supportsVscodeFileEditPreview = device.hostAdapters?.any {
         it.id == "vscode" && it.version == "1.4.0"
     } == true
     val desktopPresets = remember(device.platform, detectedAdapterIds) {
@@ -408,6 +468,42 @@ private fun RemoteOsDeviceCard(
                             ) {
                                 Text("Read One Selected File (read-only)", style = MaterialTheme.typography.labelSmall)
                             }
+                            OutlinedTextField(
+                                value = projectReplacementContentInput,
+                                onValueChange = { projectReplacementContentInput = it.take(8 * 1024) },
+                                label = { Text("Proposed full-file replacement (UTF-8 text)") },
+                                placeholder = { Text("Paste the complete proposed file content here") },
+                                minLines = 4,
+                                maxLines = 10,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth().testTag("vscode_edit_replacement_content")
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    val payload = JSONObject()
+                                        .put("adapterId", "vscode")
+                                        .put("projectPath", projectPathInput.trim())
+                                        .put("relativePath", projectRelativeFilePathInput.trim())
+                                        .put("replacementContent", projectReplacementContentInput)
+                                        .toString()
+                                    onPreviewFileEdit(payload)
+                                },
+                                enabled = supportsVscodeFileEditPreview &&
+                                    projectPathInput.isNotBlank() &&
+                                    projectRelativeFilePathInput.isNotBlank() &&
+                                    projectReplacementContentInput.isNotBlank() &&
+                                    projectReplacementContentInput.toByteArray(Charsets.UTF_8).size <= 8 * 1024 &&
+                                    canUse(HostCapabilityScope.FILE_CONTENT_WRITE),
+                                modifier = Modifier.fillMaxWidth().testTag("preview_vscode_file_edit"),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text("Preview Proposed File Edit (no write)", style = MaterialTheme.typography.labelSmall)
+                            }
+                            Text(
+                                "Requires the separate Preview Project File Edits controller grant and file-content-write desktop-owner grant. Preview only: one existing UTF-8 file, maximum 16 KiB current file and 8 KiB proposed content. No file is changed.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                             Text(
                                 "Requires the separate Read Project File Contents controller grant and the desktop owner's file-content-read grant. One UTF-8 text file, maximum 16 KiB; no writes or execution.",
                                 style = MaterialTheme.typography.labelSmall,
