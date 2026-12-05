@@ -511,7 +511,7 @@ private fun RemoteOsDeviceCard(
                             )
                         } else {
                             Text(
-                                "One-file content inspection requires paired host adapter v1.4.0. Metadata-only workspace inspection remains available on v1.3.0.",
+                                "One-file content inspection requires paired host adapter v1.4.0 or newer. Metadata-only workspace inspection remains available on v1.3.0.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
