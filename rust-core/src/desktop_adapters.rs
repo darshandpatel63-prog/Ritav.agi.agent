@@ -648,11 +648,7 @@ fn build_vscode_file_edit_preview(project: &Path, relative_path: &str, replaceme
     }
 
     let resolved = resolve_vscode_file_path(project, relative_path)?;
-    let before_bytes = fs::read(&resolved)
-        .map_err(|_| "The selected source file could not be read for preview.".to_string())?;
-    if before_bytes.len() as u64 > MAX_VSCODE_FILE_READ_BYTES {
-        return Err("The existing file exceeds the 16 KiB preview limit.".to_string());
-    }
+    let before_bytes = read_vscode_file_bounded(&resolved, MAX_VSCODE_FILE_READ_BYTES, "The selected source file")?;
     let before = String::from_utf8(before_bytes)
         .map_err(|_| "Only UTF-8 source files can be previewed.".to_string())?;
     if before.chars().any(|character| {
@@ -839,6 +835,19 @@ fn new_vscode_backup_id() -> Result<String, String> {
     getrandom::getrandom(&mut random)
         .map_err(|_| "The operating-system random generator is unavailable; no file was changed.".to_string())?;
     Ok(random.iter().map(|byte| format!("{:02x}", byte)).collect())
+}
+
+fn read_vscode_file_bounded(path: &Path, max_bytes: u64, label: &str) -> Result<Vec<u8>, String> {
+    let mut reader = File::open(path)
+        .map_err(|_| format!("{label} could not be opened."))?
+        .take(max_bytes.saturating_add(1));
+    let mut bytes = Vec::with_capacity(max_bytes.min(16 * 1024) as usize);
+    reader.read_to_end(&mut bytes)
+        .map_err(|_| format!("{label} could not be read."))?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(format!("{label} exceeds its {} byte limit.", max_bytes));
+    }
+    Ok(bytes)
 }
 
 fn write_new_vscode_file(path: &Path, bytes: &[u8], unix_mode: u32) -> Result<(), String> {
@@ -1044,11 +1053,7 @@ pub fn apply_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
         return Err("Visual Studio Code was not detected as installed on this host.".to_string());
     }
     let resolved = resolve_vscode_file_path(&project, &relative_path)?;
-    let before = fs::read(&resolved)
-        .map_err(|_| "The selected source file could not be read before apply.".to_string())?;
-    if before.len() as u64 > MAX_VSCODE_FILE_READ_BYTES {
-        return Err("The existing file exceeds the 16 KiB apply limit.".to_string());
-    }
+    let before = read_vscode_file_bounded(&resolved, MAX_VSCODE_FILE_READ_BYTES, "The selected source file")?;
     let before_text = String::from_utf8(before.clone())
         .map_err(|_| "Only UTF-8 text files can be edited.".to_string())?;
     validate_vscode_text_safety(&before_text, "Current file")?;
@@ -1085,8 +1090,11 @@ pub fn apply_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
         return Err(error);
     }
 
-    let applied = fs::read(&resolved)
-        .map_err(|_| "File replacement completed but post-write verification could not read the file. A protected rollback backup was retained.".to_string())?;
+    let applied = read_vscode_file_bounded(
+        &resolved,
+        MAX_VSCODE_FILE_EDIT_CONTENT_BYTES as u64,
+        "The replaced file during post-write verification"
+    ).map_err(|_| "File replacement may have completed but post-write verification could not read the bounded file. A protected rollback backup was retained.".to_string())?;
     let applied_sha = format!("{:x}", Sha256::digest(&applied));
     if applied_sha != replacement_sha {
         return Err("Post-write SHA-256 verification failed. The protected rollback backup was retained for recovery.".to_string());
@@ -1159,8 +1167,7 @@ pub fn rollback_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
     {
         return Err("Protected rollback record is unsafe or exceeds its size limit.".to_string());
     }
-    let manifest_bytes = fs::read(&manifest_path)
-        .map_err(|_| "Protected rollback record could not be read.".to_string())?;
+    let manifest_bytes = read_vscode_file_bounded(&manifest_path, BACKUP_MANIFEST_MAX_BYTES, "Protected rollback record")?;
     let manifest: serde_json::Value = serde_json::from_slice(&manifest_bytes)
         .map_err(|_| "Protected rollback record is invalid.".to_string())?;
     let object = manifest.as_object()
@@ -1223,8 +1230,11 @@ pub fn rollback_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
         .map_err(|_| "Could not inspect file permissions for rollback.".to_string())?
         .permissions();
     atomic_replace_vscode_file(&project, &relative_path, &resolved, &original, &expected_current_sha, permissions)?;
-    let restored = fs::read(&resolved)
-        .map_err(|_| "Rollback completed but the restored file could not be verified.".to_string())?;
+    let restored = read_vscode_file_bounded(
+        &resolved,
+        MAX_VSCODE_FILE_READ_BYTES,
+        "The restored file during rollback verification"
+    ).map_err(|_| "Rollback may have completed but the restored file could not be read within the 16 KiB limit; protected backup was retained.".to_string())?;
     let restored_sha = format!("{:x}", Sha256::digest(&restored));
     if restored_sha != base_sha {
         return Err("Rollback post-write verification failed; protected backup was retained.".to_string());
