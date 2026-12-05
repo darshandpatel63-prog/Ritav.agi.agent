@@ -814,6 +814,17 @@ fn vscode_file_backup_directory(project: &Path) -> Result<PathBuf, String> {
     if canonical.starts_with(&canonical_project) || canonical_project.starts_with(&canonical) {
         return Err("The backup directory must be separate from the selected project.".to_string());
     }
+    #[cfg(windows)]
+    {
+        let local_app_data = env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .ok_or_else(|| "LOCALAPPDATA is unavailable; secure Windows backups cannot be verified.".to_string())?;
+        let canonical_local_app_data = fs::canonicalize(local_app_data)
+            .map_err(|_| "Could not resolve the current user's LOCALAPPDATA directory.".to_string())?;
+        if !canonical.starts_with(&canonical_local_app_data) {
+            return Err("On Windows, RITAV_FILE_BACKUP_DIR must remain inside the current user's LOCALAPPDATA ACL boundary.".to_string());
+        }
+    }
     Ok(canonical)
 }
 
@@ -894,6 +905,8 @@ fn replace_vscode_file_atomically(source: &Path, target: &Path) -> Result<(), St
 /// Write to a same-directory temporary file and replace only when the old SHA still matches.
 /// This keeps the rename on the same volume and fails closed on source drift.
 fn atomic_replace_vscode_file(
+    project: &Path,
+    relative_path: &str,
     target: &Path,
     content: &[u8],
     expected_current_sha256: &str,
@@ -912,6 +925,11 @@ fn atomic_replace_vscode_file(
         return Err("Could not preserve the selected file's permissions.".to_string());
     }
 
+    let revalidated = resolve_vscode_file_path(project, relative_path)?;
+    if revalidated != target {
+        let _ = fs::remove_file(&temporary);
+        return Err("Selected file path changed during replacement preparation.".to_string());
+    }
     let link_metadata = fs::symlink_metadata(target)
         .map_err(|_| "Selected file disappeared before replacement.".to_string())?;
     if link_metadata.file_type().is_symlink() || !link_metadata.is_file() {
@@ -1054,7 +1072,7 @@ pub fn apply_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
         let _ = fs::remove_file(&backup_path);
         return Err(error);
     }
-    if let Err(error) = atomic_replace_vscode_file(&resolved, replacement.as_bytes(), &base_sha, permissions) {
+    if let Err(error) = atomic_replace_vscode_file(&project, &relative_path, &resolved, replacement.as_bytes(), &base_sha, permissions) {
         let _ = fs::remove_file(&backup_path);
         let _ = fs::remove_file(&manifest_path);
         return Err(error);
@@ -1177,13 +1195,16 @@ pub fn rollback_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
     let resolved = resolve_vscode_file_path(&project, &relative_path)?;
     let current = fs::read(&resolved)
         .map_err(|_| "Current file could not be read before rollback.".to_string())?;
+    if current.len() as u64 > MAX_VSCODE_FILE_READ_BYTES {
+        return Err("Current file exceeds the 16 KiB rollback limit; no file was changed.".to_string());
+    }
     if format!("{:x}", Sha256::digest(&current)) != expected_current_sha {
         return Err("The file changed after apply. Rollback would overwrite newer edits, so it was refused.".to_string());
     }
     let permissions = fs::metadata(&resolved)
         .map_err(|_| "Could not inspect file permissions for rollback.".to_string())?
         .permissions();
-    atomic_replace_vscode_file(&resolved, &original, &expected_current_sha, permissions)?;
+    atomic_replace_vscode_file(&project, &relative_path, &resolved, &original, &expected_current_sha, permissions)?;
     let restored = fs::read(&resolved)
         .map_err(|_| "Rollback completed but the restored file could not be verified.".to_string())?;
     let restored_sha = format!("{:x}", Sha256::digest(&restored));
