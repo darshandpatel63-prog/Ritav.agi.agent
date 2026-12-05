@@ -1445,6 +1445,7 @@ pub fn list_vscode_file_backups(raw_payload: &str) -> Result<String, String> {
     serde_json::to_string(&serde_json::json!({
         "backupListVersion": "1.0.0",
         "adapterId": "vscode",
+        "requestedProjectPath": requested_project,
         "projectPath": project.to_string_lossy(),
         "count": items.len(),
         "items": items
