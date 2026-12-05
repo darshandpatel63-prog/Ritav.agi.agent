@@ -47,7 +47,7 @@ pub struct DesktopAdapterInfo {
     pub version: &'static str,
 }
 
-const ADAPTER_VERSION: &str = "1.6.0";
+const ADAPTER_VERSION: &str = "1.7.0";
 const BLENDER_EXTENSIONS: &[&str] = &["blend"];
 const KRITA_EXTENSIONS: &[&str] = &["kra", "ora"];
 const GIMP_EXTENSIONS: &[&str] = &["xcf"];
@@ -1686,9 +1686,246 @@ pub fn launch(target: &str) -> Result<String, String> {
         .map_err(|error| format!("Could not launch {}: {error}", adapter.display_name))
 }
 
+
+/// Parses the intentionally narrow host-wide inventory request.
+fn parse_vscode_backup_inventory_request(raw_payload: &str) -> Result<(), String> {
+    if raw_payload.len() > MAX_VSCODE_BACKUP_LIST_REQUEST_BYTES {
+        return Err("VS Code backup-inventory request exceeds the size limit.".to_string());
+    }
+    let payload: serde_json::Value = serde_json::from_str(raw_payload)
+        .map_err(|_| "VS Code backup-inventory request must be valid JSON.".to_string())?;
+    let object = payload.as_object()
+        .ok_or_else(|| "VS Code backup-inventory request must be a JSON object.".to_string())?;
+    if object.len() != 1 || object.keys().any(|key| key != "adapterId") {
+        return Err("Backup inventory accepts only adapterId.".to_string());
+    }
+    if object.get("adapterId").and_then(serde_json::Value::as_str) != Some("vscode") {
+        return Err("Backup inventory is currently supported only for VS Code.".to_string());
+    }
+    Ok(())
+}
+
+/// A manifest is visible only when its recorded project still resolves to an existing
+/// canonical directory beneath one of the desktop owner's canonical approved roots.
+fn canonical_approved_vscode_project(raw_project: &str, roots: &[PathBuf]) -> Option<PathBuf> {
+    if raw_project.trim().is_empty()
+        || raw_project.len() > 2_048
+        || raw_project.chars().any(|character| character.is_control())
+    {
+        return None;
+    }
+    let requested = Path::new(raw_project);
+    if !requested.is_absolute() {
+        return None;
+    }
+    let canonical = fs::canonicalize(requested).ok()?;
+    if canonical.to_string_lossy().as_ref() != raw_project {
+        return None;
+    }
+    if !fs::metadata(&canonical).ok()?.is_dir() {
+        return None;
+    }
+    roots.iter().any(|root| canonical.starts_with(root)).then_some(canonical)
+}
+
+/// Discovers protected VS Code backups across all approved, still-existing project roots.
+/// The response is metadata only. Backup file bytes remain on the paired desktop host.
+pub fn list_vscode_file_backups_for_approved_roots(raw_payload: &str) -> Result<String, String> {
+    parse_vscode_backup_inventory_request(raw_payload)?;
+    let configured_roots = env::var_os("RITAV_ALLOWED_PROJECT_ROOTS")
+        .map(|value| env::split_paths(&value).collect::<Vec<_>>())
+        .unwrap_or_default();
+    if configured_roots.is_empty() {
+        return Err("Desktop owner has not configured RITAV_ALLOWED_PROJECT_ROOTS.".to_string());
+    }
+
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for configured in configured_roots {
+        if !configured.is_absolute() {
+            return Err("Every RITAV_ALLOWED_PROJECT_ROOTS entry must be an absolute path.".to_string());
+        }
+        let canonical = fs::canonicalize(&configured)
+            .map_err(|_| "An approved project root does not exist or cannot be resolved.".to_string())?;
+        if !fs::metadata(&canonical).map_err(|_| "An approved project root cannot be inspected.".to_string())?.is_dir() {
+            return Err("Every approved project root must be a directory.".to_string());
+        }
+        if !roots.contains(&canonical) {
+            roots.push(canonical);
+        }
+    }
+    if roots.is_empty() {
+        return Err("No valid approved project roots are configured.".to_string());
+    }
+
+    // The backup store is shared by all project roots. It must remain outside every
+    // approved root so it can never be mistaken for a workspace or exposed to an editor.
+    let backup_directory = vscode_file_backup_directory(&roots[0])?;
+    if roots.iter().any(|root| backup_directory.starts_with(root) || root.starts_with(&backup_directory)) {
+        return Err("Protected backup storage overlaps an approved project root.".to_string());
+    }
+
+    let now_ms = current_unix_time_ms()?;
+    let mut scanned = 0usize;
+    let mut items: Vec<serde_json::Value> = Vec::new();
+    for entry in fs::read_dir(&backup_directory)
+        .map_err(|_| "Could not enumerate the protected backup directory.".to_string())?
+    {
+        scanned += 1;
+        if scanned > MAX_VSCODE_BACKUP_SCAN_ENTRIES {
+            return Err("Protected backup directory has too many entries to inventory safely.".to_string());
+        }
+        let entry = entry.map_err(|_| "Could not inspect a protected backup entry.".to_string())?;
+        let path = entry.path();
+        let Some(file_name) = entry.file_name().to_str().map(str::to_string) else { continue; };
+        let Some((backup_id, extension)) = file_name.rsplit_once('.') else { continue; };
+        if extension != "json" { continue; }
+        if !is_vscode_sha256(backup_id) {
+            return Err("Protected backup directory contains an unexpected manifest filename.".to_string());
+        }
+        let manifest_metadata = fs::symlink_metadata(&path)
+            .map_err(|_| "Could not inspect a protected rollback record.".to_string())?;
+        if manifest_metadata.file_type().is_symlink() || !manifest_metadata.is_file()
+            || manifest_metadata.len() > BACKUP_MANIFEST_MAX_BYTES
+        {
+            return Err("A protected rollback record is unsafe or exceeds its size limit.".to_string());
+        }
+        let manifest_bytes = read_vscode_file_bounded(
+            &path,
+            BACKUP_MANIFEST_MAX_BYTES,
+            "Protected rollback record"
+        )?;
+        let manifest: serde_json::Value = serde_json::from_slice(&manifest_bytes)
+            .map_err(|_| "A protected rollback record is invalid.".to_string())?;
+        let manifest_object = manifest.as_object()
+            .ok_or_else(|| "A protected rollback record is invalid.".to_string())?;
+        if manifest_object.len() != 8
+            || manifest.get("backupVersion").and_then(serde_json::Value::as_str) != Some("1.0.0")
+            || manifest.get("adapterId").and_then(serde_json::Value::as_str) != Some("vscode")
+            || manifest.get("backupId").and_then(serde_json::Value::as_str) != Some(backup_id)
+        {
+            return Err("A protected rollback record does not match its filename.".to_string());
+        }
+
+        let Some(project_path) = manifest.get("projectPath").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let Some(project) = canonical_approved_vscode_project(project_path, &roots) else {
+            // Never disclose a stored path after it has moved, disappeared, or fallen
+            // outside the desktop owner's current approved-root configuration.
+            continue;
+        };
+
+        let created_at = manifest.get("createdAtUnixMs").and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| "A protected rollback record has an invalid creation timestamp.".to_string())?;
+        if now_ms.saturating_sub(created_at) > MAX_VSCODE_BACKUP_AGE_MS {
+            continue;
+        }
+        let relative_path = manifest.get("relativePath").and_then(serde_json::Value::as_str)
+            .filter(|value| {
+                !value.trim().is_empty()
+                    && value.len() <= 512
+                    && !value.chars().any(|character| character.is_control())
+                    && !value.starts_with('/')
+                    && !value.contains('\\')
+                    && !value.contains("//")
+                    && value.split('/').all(|part| part != "." && part != ".." && !part.starts_with('.'))
+            })
+            .ok_or_else(|| "A protected rollback record has an unsafe relative path.".to_string())?;
+        let base_sha = manifest.get("baseSha256").and_then(serde_json::Value::as_str)
+            .filter(|value| is_vscode_sha256(value))
+            .ok_or_else(|| "A protected rollback record has an invalid original hash.".to_string())?;
+        let replacement_sha = manifest.get("replacementSha256").and_then(serde_json::Value::as_str)
+            .filter(|value| is_vscode_sha256(value))
+            .ok_or_else(|| "A protected rollback record has an invalid applied hash.".to_string())?;
+
+        let backup_path = backup_directory.join(format!("{backup_id}.bak"));
+        let backup_metadata = fs::symlink_metadata(&backup_path)
+            .map_err(|_| "A protected backup data file is missing.".to_string())?;
+        if backup_metadata.file_type().is_symlink() || !backup_metadata.is_file()
+            || backup_metadata.len() > MAX_VSCODE_FILE_READ_BYTES
+        {
+            return Err("A protected backup data file is unsafe or exceeds its size limit.".to_string());
+        }
+        let backup_bytes = read_vscode_file_bounded(
+            &backup_path,
+            MAX_VSCODE_FILE_READ_BYTES,
+            "Protected backup file"
+        )?;
+        if format!("{:x}", Sha256::digest(&backup_bytes)) != base_sha {
+            return Err("A protected backup failed its original SHA-256 integrity check.".to_string());
+        }
+
+        let current_status = match resolve_vscode_file_path(&project, relative_path) {
+            Ok(file) => match read_vscode_file_bounded(&file, MAX_VSCODE_FILE_READ_BYTES, "Current project file") {
+                Ok(bytes) if format!("{:x}", Sha256::digest(&bytes)) == replacement_sha => "ready",
+                Ok(_) => "changed",
+                Err(_) => "missing-or-unreadable",
+            },
+            Err(_) => "missing-or-unreadable",
+        };
+        items.push(serde_json::json!({
+            "backupId": backup_id,
+            "projectPath": project.to_string_lossy(),
+            "relativePath": relative_path,
+            "baseSha256": base_sha,
+            "replacementSha256": replacement_sha,
+            "createdAtUnixMs": created_at,
+            "canRollback": current_status == "ready",
+            "status": current_status
+        }));
+        if items.len() > MAX_VSCODE_BACKUP_RECORDS {
+            return Err("Protected backup inventory exceeds the maximum record count.".to_string());
+        }
+    }
+
+    items.sort_by(|left, right| {
+        right.get("createdAtUnixMs").and_then(serde_json::Value::as_u64)
+            .unwrap_or(0)
+            .cmp(&left.get("createdAtUnixMs").and_then(serde_json::Value::as_u64).unwrap_or(0))
+    });
+    serde_json::to_string(&serde_json::json!({
+        "backupListVersion": "1.0.0",
+        "scope": "approved-roots",
+        "adapterId": "vscode",
+        "count": items.len(),
+        "items": items
+    })).map_err(|_| "Could not encode the approved-root backup inventory.".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vscode_backup_inventory_request_rejects_wrong_adapter_extra_fields_and_oversized_payloads() {
+        assert!(parse_vscode_backup_inventory_request(r#"{"adapterId":"blender"}"#).is_err());
+        assert!(parse_vscode_backup_inventory_request(r#"{"adapterId":"vscode","projectPath":"/tmp/project"}"#).is_err());
+        assert!(parse_vscode_backup_inventory_request(r#"{"adapterId":"vscode","allProjects":true}"#).is_err());
+        assert!(parse_vscode_backup_inventory_request(&" ".repeat(MAX_VSCODE_BACKUP_LIST_REQUEST_BYTES + 1)).is_err());
+        assert!(parse_vscode_backup_inventory_request(r#"{"adapterId":"vscode"}"#).is_ok());
+    }
+
+    #[test]
+    fn vscode_backup_inventory_only_accepts_existing_projects_inside_approved_roots() {
+        let root = temp_root("vscode-inventory-approved");
+        let project = root.join("project");
+        fs::create_dir_all(&project).unwrap();
+        let outside_root = temp_root("vscode-inventory-outside");
+        let outside = outside_root.join("project");
+        fs::create_dir_all(&outside).unwrap();
+        let canonical_root = fs::canonicalize(&root).unwrap();
+        let canonical_project = fs::canonicalize(&project).unwrap();
+        assert_eq!(
+            canonical_approved_vscode_project(canonical_project.to_str().unwrap(), &[canonical_root.clone()]),
+            Some(canonical_project)
+        );
+        assert!(canonical_approved_vscode_project(outside.to_str().unwrap(), &[canonical_root.clone()]).is_none());
+        assert!(canonical_approved_vscode_project("/not/a/real/project", &[canonical_root]).is_none());
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(outside_root);
+    }
+
+
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_root(label: &str) -> PathBuf {
