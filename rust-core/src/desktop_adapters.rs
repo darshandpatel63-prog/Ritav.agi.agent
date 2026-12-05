@@ -6,8 +6,8 @@
 
 use std::env;
 use std::ffi::OsString;
-use std::fs::{self, File};
-use std::io::Read;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use ritav_security_core::inspect_outbound_payload;
 use sha2::{Digest, Sha256};
@@ -739,6 +739,458 @@ pub fn preview_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
         return Err("Visual Studio Code was not detected as installed on this host.".to_string());
     }
     build_vscode_file_edit_preview(&project, &relative_path, &replacement)
+}
+
+
+const MAX_VSCODE_FILE_WRITE_REQUEST_BYTES: usize = 18 * 1024;
+const BACKUP_MANIFEST_MAX_BYTES: u64 = 8 * 1024;
+
+/// Resolve an owner-private directory outside the project. On Unix, permissions are
+/// tightened and verified to 0700. Windows uses the current user's LOCALAPPDATA ACL.
+fn vscode_file_backup_directory(project: &Path) -> Result<PathBuf, String> {
+    let configured = env::var_os("RITAV_FILE_BACKUP_DIR").map(PathBuf::from);
+    let path = if let Some(path) = configured {
+        if !path.is_absolute() {
+            return Err("RITAV_FILE_BACKUP_DIR must be an absolute owner-controlled path.".to_string());
+        }
+        path
+    } else {
+        #[cfg(windows)]
+        {
+            env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .ok_or_else(|| "LOCALAPPDATA is unavailable; configure RITAV_FILE_BACKUP_DIR.".to_string())?
+                .join("Ritav").join("PersonalHost").join("file-backups")
+        }
+        #[cfg(target_os = "macos")]
+        {
+            env::var_os("HOME")
+                .map(PathBuf::from)
+                .ok_or_else(|| "HOME is unavailable; configure RITAV_FILE_BACKUP_DIR.".to_string())?
+                .join("Library").join("Application Support").join("Ritav").join("PersonalHost").join("file-backups")
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let root = env::var_os("XDG_STATE_HOME")
+                .map(PathBuf::from)
+                .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("state")))
+                .ok_or_else(|| "No private state directory is available; configure RITAV_FILE_BACKUP_DIR.".to_string())?;
+            if !root.is_absolute() {
+                return Err("The configured state directory must be absolute.".to_string());
+            }
+            root.join("ritav").join("personal-host").join("file-backups")
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            return Err("Secure file backups are not supported on this operating system.".to_string());
+        }
+    };
+
+    fs::create_dir_all(&path)
+        .map_err(|_| "Could not create the owner-private file backup directory.".to_string())?;
+    let link_metadata = fs::symlink_metadata(&path)
+        .map_err(|_| "Could not inspect the file backup directory.".to_string())?;
+    if link_metadata.file_type().is_symlink() || !link_metadata.is_dir() {
+        return Err("The file backup directory must be a real directory, not a symlink.".to_string());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))
+            .map_err(|_| "Could not restrict backup-directory permissions to owner-only.".to_string())?;
+        let permissions = fs::metadata(&path)
+            .map_err(|_| "Could not verify backup-directory permissions.".to_string())?
+            .permissions()
+            .mode();
+        if permissions & 0o077 != 0 {
+            return Err("Backup directory is accessible to group or other users; refusing file edits.".to_string());
+        }
+    }
+
+    let canonical = fs::canonicalize(&path)
+        .map_err(|_| "Could not resolve the file backup directory.".to_string())?;
+    let canonical_project = fs::canonicalize(project)
+        .map_err(|_| "Could not resolve the selected project.".to_string())?;
+    if canonical.starts_with(&canonical_project) || canonical_project.starts_with(&canonical) {
+        return Err("The backup directory must be separate from the selected project.".to_string());
+    }
+    Ok(canonical)
+}
+
+fn new_vscode_backup_id() -> Result<String, String> {
+    let mut random = [0u8; 32];
+    getrandom::getrandom(&mut random)
+        .map_err(|_| "The operating-system random generator is unavailable; no file was changed.".to_string())?;
+    Ok(random.iter().map(|byte| format!("{:02x}", byte)).collect())
+}
+
+fn write_new_vscode_file(path: &Path, bytes: &[u8], unix_mode: u32) -> Result<(), String> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(unix_mode);
+    }
+    let mut file = options.open(path)
+        .map_err(|_| "Could not create a protected backup or temporary file.".to_string())?;
+    if let Err(_) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+        let _ = fs::remove_file(path);
+        return Err("Could not fully write and sync the protected backup or temporary file.".to_string());
+    }
+    Ok(())
+}
+
+fn replace_vscode_file_atomically(source: &Path, target: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        fs::rename(source, target)
+            .map_err(|_| "The operating system could not atomically replace the selected file.".to_string())?;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "Kernel32")]
+        extern "system" {
+            fn ReplaceFileW(
+                replaced_file_name: *const u16,
+                replacement_file_name: *const u16,
+                backup_file_name: *const u16,
+                replace_flags: u32,
+                exclude: *mut std::ffi::c_void,
+                reserved: *mut std::ffi::c_void,
+            ) -> i32;
+        }
+        let target_wide: Vec<u16> = target.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let source_wide: Vec<u16> = source.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let replaced = unsafe {
+            ReplaceFileW(
+                target_wide.as_ptr(),
+                source_wide.as_ptr(),
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if replaced == 0 {
+            return Err(format!("Windows could not atomically replace the selected file: {}", std::io::Error::last_os_error()));
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (source, target);
+        return Err("Atomic file replacement is not supported on this operating system.".to_string());
+    }
+    #[cfg(unix)]
+    if let Some(parent) = target.parent() {
+        if let Ok(directory) = File::open(parent) {
+            let _ = directory.sync_all();
+        }
+    }
+    Ok(())
+}
+
+/// Write to a same-directory temporary file and replace only when the old SHA still matches.
+/// This keeps the rename on the same volume and fails closed on source drift.
+fn atomic_replace_vscode_file(
+    target: &Path,
+    content: &[u8],
+    expected_current_sha256: &str,
+    original_permissions: fs::Permissions,
+) -> Result<(), String> {
+    let parent = target.parent()
+        .ok_or_else(|| "Selected file has no parent directory.".to_string())?;
+    let name = target.file_name()
+        .and_then(|value| value.to_str())
+        .ok_or_else(|| "Selected file name is not valid UTF-8.".to_string())?;
+    let nonce = new_vscode_backup_id()?;
+    let temporary = parent.join(format!(".{name}.ritav-{nonce}.tmp"));
+    write_new_vscode_file(&temporary, content, 0o600)?;
+    if fs::set_permissions(&temporary, original_permissions).is_err() {
+        let _ = fs::remove_file(&temporary);
+        return Err("Could not preserve the selected file's permissions.".to_string());
+    }
+
+    let link_metadata = fs::symlink_metadata(target)
+        .map_err(|_| "Selected file disappeared before replacement.".to_string())?;
+    if link_metadata.file_type().is_symlink() || !link_metadata.is_file() {
+        let _ = fs::remove_file(&temporary);
+        return Err("Selected file became a symlink or non-regular file; no replacement was made.".to_string());
+    }
+    let current = fs::read(target)
+        .map_err(|_| "Could not re-read the selected file immediately before replacement.".to_string())?;
+    let current_sha256 = format!("{:x}", Sha256::digest(&current));
+    if current_sha256 != expected_current_sha256 {
+        let _ = fs::remove_file(&temporary);
+        return Err("The selected file changed after preview. Create a new preview before applying.".to_string());
+    }
+    if let Err(error) = replace_vscode_file_atomically(&temporary, target) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn parse_vscode_file_apply_request(raw_payload: &str) -> Result<(String, String, String, String, String), String> {
+    if raw_payload.len() > MAX_VSCODE_FILE_WRITE_REQUEST_BYTES {
+        return Err("VS Code file-apply request exceeds the size limit.".to_string());
+    }
+    let payload: serde_json::Value = serde_json::from_str(raw_payload)
+        .map_err(|_| "VS Code file-apply request must be valid JSON.".to_string())?;
+    let object = payload.as_object()
+        .ok_or_else(|| "VS Code file-apply request must be a JSON object.".to_string())?;
+    let expected = ["adapterId", "projectPath", "relativePath", "baseSha256", "replacementSha256", "replacementContent"];
+    if object.len() != expected.len() || object.keys().any(|key| !expected.contains(&key.as_str())) {
+        return Err("File apply accepts only adapterId, projectPath, relativePath, baseSha256, replacementSha256 and replacementContent.".to_string());
+    }
+    if object.get("adapterId").and_then(serde_json::Value::as_str) != Some("vscode") {
+        return Err("File apply is currently supported only for VS Code.".to_string());
+    }
+    let string_field = |key: &str| -> Result<String, String> {
+        object.get(key).and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| format!("Required file-apply field '{key}' is missing or invalid."))
+    };
+    let project = string_field("projectPath")?;
+    let relative = string_field("relativePath")?;
+    let base_sha = string_field("baseSha256")?;
+    let replacement_sha = string_field("replacementSha256")?;
+    let replacement = string_field("replacementContent")?;
+    if project.trim().is_empty() || relative.trim().is_empty() {
+        return Err("Approved project path and relative file path are required.".to_string());
+    }
+    if !is_vscode_sha256(&base_sha) || !is_vscode_sha256(&replacement_sha) {
+        return Err("Preview SHA-256 values must be 64 lowercase hexadecimal characters.".to_string());
+    }
+    Ok((project, relative, base_sha, replacement_sha, replacement))
+}
+
+fn is_vscode_sha256(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn validate_vscode_edit_text(content: &str, label: &str) -> Result<(), String> {
+    if content.as_bytes().len() > MAX_VSCODE_FILE_EDIT_CONTENT_BYTES {
+        return Err(format!("{label} exceeds the 8 KiB content limit."));
+    }
+    if content.chars().any(|character| {
+        character == '\0' || (character.is_control() && character != '\n' && character != '\r' && character != '\t')
+    }) {
+        return Err(format!("{label} must be plain UTF-8 text without binary/control characters."));
+    }
+    if !inspect_outbound_payload(content).allowed || contains_vscode_secret_marker(content) {
+        return Err(format!("{label} contains a protected sensitive-content pattern; no file was changed."));
+    }
+    Ok(())
+}
+
+/// Applies exactly the reviewed full-file replacement after fresh controller confirmation.
+/// Source and replacement hashes are checked again on the host; the original is backed up first.
+pub fn apply_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
+    let (requested_project, relative_path, base_sha, replacement_sha, replacement) =
+        parse_vscode_file_apply_request(raw_payload)?;
+    validate_vscode_edit_text(&replacement, "Replacement text")?;
+    if format!("{:x}", Sha256::digest(replacement.as_bytes())) != replacement_sha {
+        return Err("Replacement content no longer matches the SHA-256 shown in the preview.".to_string());
+    }
+
+    let roots = env::var_os("RITAV_ALLOWED_PROJECT_ROOTS")
+        .map(|value| env::split_paths(&value).collect::<Vec<_>>())
+        .unwrap_or_default();
+    if roots.is_empty() {
+        return Err("Desktop owner has not configured RITAV_ALLOWED_PROJECT_ROOTS.".to_string());
+    }
+    let project = validate_project_path("vscode", &requested_project, &roots)?;
+    let adapter = find_by_id("vscode").ok_or_else(|| "VS Code adapter is unavailable.".to_string())?;
+    if !is_installed(adapter, current_platform()) {
+        return Err("Visual Studio Code was not detected as installed on this host.".to_string());
+    }
+    let resolved = resolve_vscode_file_path(&project, &relative_path)?;
+    let before = fs::read(&resolved)
+        .map_err(|_| "The selected source file could not be read before apply.".to_string())?;
+    if before.len() as u64 > MAX_VSCODE_FILE_READ_BYTES {
+        return Err("The existing file exceeds the 16 KiB apply limit.".to_string());
+    }
+    let before_text = String::from_utf8(before.clone())
+        .map_err(|_| "Only UTF-8 text files can be edited.".to_string())?;
+    validate_vscode_edit_text(&before_text, "Current file")?;
+    let current_sha = format!("{:x}", Sha256::digest(&before));
+    if current_sha != base_sha {
+        return Err("The selected file changed after preview. Create a new preview before applying.".to_string());
+    }
+    let permissions = fs::metadata(&resolved)
+        .map_err(|_| "Could not inspect the selected file permissions.".to_string())?
+        .permissions();
+
+    let backup_directory = vscode_file_backup_directory(&project)?;
+    let backup_id = new_vscode_backup_id()?;
+    let backup_path = backup_directory.join(format!("{backup_id}.bak"));
+    let manifest_path = backup_directory.join(format!("{backup_id}.json"));
+    write_new_vscode_file(&backup_path, &before, 0o600)?;
+    let manifest = serde_json::json!({
+        "backupVersion": "1.0.0",
+        "adapterId": "vscode",
+        "projectPath": project.to_string_lossy(),
+        "relativePath": relative_path,
+        "baseSha256": base_sha,
+        "replacementSha256": replacement_sha
+    });
+    let manifest_bytes = serde_json::to_vec(&manifest)
+        .map_err(|_| "Could not encode the protected rollback manifest.".to_string())?;
+    if let Err(error) = write_new_vscode_file(&manifest_path, &manifest_bytes, 0o600) {
+        let _ = fs::remove_file(&backup_path);
+        return Err(error);
+    }
+    if let Err(error) = atomic_replace_vscode_file(&resolved, replacement.as_bytes(), &base_sha, permissions) {
+        let _ = fs::remove_file(&backup_path);
+        let _ = fs::remove_file(&manifest_path);
+        return Err(error);
+    }
+
+    let applied = fs::read(&resolved)
+        .map_err(|_| "File replacement completed but post-write verification could not read the file. A protected rollback backup was retained.".to_string())?;
+    let applied_sha = format!("{:x}", Sha256::digest(&applied));
+    if applied_sha != replacement_sha {
+        return Err("Post-write SHA-256 verification failed. The protected rollback backup was retained for recovery.".to_string());
+    }
+    let response = serde_json::json!({
+        "applyVersion": "1.0.0",
+        "adapterId": "vscode",
+        "relativePath": relative_path,
+        "baseSha256": base_sha,
+        "replacementSha256": replacement_sha,
+        "backupId": backup_id,
+        "writePerformed": true,
+        "verified": true,
+        "rollbackAvailable": true
+    });
+    serde_json::to_string(&response)
+        .map_err(|_| "File was applied and verified, but the success response could not be encoded.".to_string())
+}
+
+fn parse_vscode_file_rollback_request(raw_payload: &str) -> Result<(String, String, String, String, String), String> {
+    if raw_payload.len() > 4_096 {
+        return Err("VS Code rollback request exceeds the size limit.".to_string());
+    }
+    let payload: serde_json::Value = serde_json::from_str(raw_payload)
+        .map_err(|_| "VS Code rollback request must be valid JSON.".to_string())?;
+    let object = payload.as_object()
+        .ok_or_else(|| "VS Code rollback request must be a JSON object.".to_string())?;
+    let expected = ["adapterId", "projectPath", "relativePath", "backupId", "expectedCurrentSha256"];
+    if object.len() != expected.len() || object.keys().any(|key| !expected.contains(&key.as_str())) {
+        return Err("Rollback accepts only adapterId, projectPath, relativePath, backupId and expectedCurrentSha256.".to_string());
+    }
+    if object.get("adapterId").and_then(serde_json::Value::as_str) != Some("vscode") {
+        return Err("Rollback is currently supported only for VS Code.".to_string());
+    }
+    let string_field = |key: &str| -> Result<String, String> {
+        object.get(key).and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| format!("Required rollback field '{key}' is missing or invalid."))
+    };
+    let project = string_field("projectPath")?;
+    let relative = string_field("relativePath")?;
+    let backup_id = string_field("backupId")?;
+    let expected_sha = string_field("expectedCurrentSha256")?;
+    if project.trim().is_empty() || relative.trim().is_empty()
+        || !is_vscode_sha256(&backup_id) || !is_vscode_sha256(&expected_sha)
+    {
+        return Err("Rollback path or SHA-256 values are invalid.".to_string());
+    }
+    Ok((project, relative, backup_id, expected_sha, "vscode".to_string()))
+}
+
+/// Restores a one-use protected backup only when the file still matches the applied SHA.
+pub fn rollback_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
+    let (requested_project, relative_path, backup_id, expected_current_sha, _adapter_id) =
+        parse_vscode_file_rollback_request(raw_payload)?;
+    let roots = env::var_os("RITAV_ALLOWED_PROJECT_ROOTS")
+        .map(|value| env::split_paths(&value).collect::<Vec<_>>())
+        .unwrap_or_default();
+    if roots.is_empty() {
+        return Err("Desktop owner has not configured RITAV_ALLOWED_PROJECT_ROOTS.".to_string());
+    }
+    let project = validate_project_path("vscode", &requested_project, &roots)?;
+    let backup_directory = vscode_file_backup_directory(&project)?;
+    let backup_path = backup_directory.join(format!("{backup_id}.bak"));
+    let manifest_path = backup_directory.join(format!("{backup_id}.json"));
+    let manifest_metadata = fs::symlink_metadata(&manifest_path)
+        .map_err(|_| "Protected rollback record was not found or was already used.".to_string())?;
+    if manifest_metadata.file_type().is_symlink() || !manifest_metadata.is_file()
+        || manifest_metadata.len() > BACKUP_MANIFEST_MAX_BYTES
+    {
+        return Err("Protected rollback record is unsafe or exceeds its size limit.".to_string());
+    }
+    let manifest_bytes = fs::read(&manifest_path)
+        .map_err(|_| "Protected rollback record could not be read.".to_string())?;
+    let manifest: serde_json::Value = serde_json::from_slice(&manifest_bytes)
+        .map_err(|_| "Protected rollback record is invalid.".to_string())?;
+    let object = manifest.as_object()
+        .ok_or_else(|| "Protected rollback record is invalid.".to_string())?;
+    if object.len() != 6
+        || manifest.get("backupVersion").and_then(serde_json::Value::as_str) != Some("1.0.0")
+        || manifest.get("adapterId").and_then(serde_json::Value::as_str) != Some("vscode")
+        || manifest.get("projectPath").and_then(serde_json::Value::as_str) != Some(project.to_string_lossy().as_ref())
+        || manifest.get("relativePath").and_then(serde_json::Value::as_str) != Some(relative_path.as_str())
+    {
+        return Err("Protected rollback record does not match this project and file.".to_string());
+    }
+    let base_sha = manifest.get("baseSha256").and_then(serde_json::Value::as_str)
+        .filter(|value| is_vscode_sha256(value))
+        .ok_or_else(|| "Protected rollback record has an invalid original hash.".to_string())?;
+    let applied_sha = manifest.get("replacementSha256").and_then(serde_json::Value::as_str)
+        .filter(|value| is_vscode_sha256(value))
+        .ok_or_else(|| "Protected rollback record has an invalid applied hash.".to_string())?;
+    if applied_sha != expected_current_sha {
+        return Err("Rollback confirmation hash does not match the original apply operation.".to_string());
+    }
+
+    let backup_metadata = fs::symlink_metadata(&backup_path)
+        .map_err(|_| "Protected backup file was not found or was already used.".to_string())?;
+    if backup_metadata.file_type().is_symlink() || !backup_metadata.is_file()
+        || backup_metadata.len() > MAX_VSCODE_FILE_READ_BYTES
+    {
+        return Err("Protected backup file is unsafe or exceeds its size limit.".to_string());
+    }
+    let original = fs::read(&backup_path)
+        .map_err(|_| "Protected backup file could not be read.".to_string())?;
+    if format!("{:x}", Sha256::digest(&original)) != base_sha {
+        return Err("Protected backup integrity check failed; rollback was refused.".to_string());
+    }
+    let original_text = String::from_utf8(original.clone())
+        .map_err(|_| "Protected backup is not valid UTF-8; rollback was refused.".to_string())?;
+    validate_vscode_edit_text(&original_text, "Protected backup")?;
+
+    let resolved = resolve_vscode_file_path(&project, &relative_path)?;
+    let current = fs::read(&resolved)
+        .map_err(|_| "Current file could not be read before rollback.".to_string())?;
+    if format!("{:x}", Sha256::digest(&current)) != expected_current_sha {
+        return Err("The file changed after apply. Rollback would overwrite newer edits, so it was refused.".to_string());
+    }
+    let permissions = fs::metadata(&resolved)
+        .map_err(|_| "Could not inspect file permissions for rollback.".to_string())?
+        .permissions();
+    atomic_replace_vscode_file(&resolved, &original, &expected_current_sha, permissions)?;
+    let restored = fs::read(&resolved)
+        .map_err(|_| "Rollback completed but the restored file could not be verified.".to_string())?;
+    let restored_sha = format!("{:x}", Sha256::digest(&restored));
+    if restored_sha != base_sha {
+        return Err("Rollback post-write verification failed; protected backup was retained.".to_string());
+    }
+    let _ = fs::remove_file(&backup_path);
+    let _ = fs::remove_file(&manifest_path);
+    let response = serde_json::json!({
+        "rollbackVersion": "1.0.0",
+        "adapterId": "vscode",
+        "relativePath": relative_path,
+        "restoredSha256": restored_sha,
+        "writePerformed": true,
+        "verified": true,
+        "rollbackAvailable": false
+    });
+    serde_json::to_string(&response)
+        .map_err(|_| "Rollback completed and was verified, but its response could not be encoded.".to_string())
 }
 
 
