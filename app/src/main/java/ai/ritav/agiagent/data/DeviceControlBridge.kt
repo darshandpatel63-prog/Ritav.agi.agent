@@ -148,7 +148,7 @@ object DeviceControlBridge {
             "run-command" -> ai.ritav.agiagent.domain.HostCapabilityScope.RUN_TERMINAL
             "open-project", "inspect-project" -> ai.ritav.agiagent.domain.HostCapabilityScope.FILE_WORKSPACE
             "read-project-file" -> ai.ritav.agiagent.domain.HostCapabilityScope.FILE_CONTENT_READ
-            "preview-project-file-edit" -> ai.ritav.agiagent.domain.HostCapabilityScope.FILE_CONTENT_WRITE
+            "preview-project-file-edit", "apply-project-file-edit", "rollback-project-file-edit" -> ai.ritav.agiagent.domain.HostCapabilityScope.FILE_CONTENT_WRITE
             "system-info" -> ai.ritav.agiagent.domain.HostCapabilityScope.SYSTEM_TELEMETRY
             else -> return@withContext DeviceActionOutcome(false, "Unsupported remote action.")
         }
@@ -163,7 +163,8 @@ object DeviceControlBridge {
         if (requiredCapability !in hostCapabilities) {
             return@withContext DeviceActionOutcome(false, "The desktop host owner has not granted '${requiredCapability.label}'.")
         }
-        if (action == "read-project-file" || action == "preview-project-file-edit") {
+        if (action == "read-project-file" || action == "preview-project-file-edit" ||
+            action == "apply-project-file-edit" || action == "rollback-project-file-edit") {
             val firewall = SecurityEngine.inspectOutboundText("$action $target")
             if (!firewall.allowed) {
                 return@withContext DeviceActionOutcome(false, firewall.reason)
@@ -183,9 +184,12 @@ object DeviceControlBridge {
             "inspect-project" -> "$cleanBase/api/control/inspect-project"
             "read-project-file" -> "$cleanBase/api/control/read-project-file"
             "preview-project-file-edit" -> "$cleanBase/api/control/preview-project-file-edit"
+            "apply-project-file-edit" -> "$cleanBase/api/control/apply-project-file-edit"
+            "rollback-project-file-edit" -> "$cleanBase/api/control/rollback-project-file-edit"
             else -> "$cleanBase/api/control/system-info"
         }
-        val payload = if (action == "preview-project-file-edit") {
+        val payload = if (action == "preview-project-file-edit" ||
+            action == "apply-project-file-edit" || action == "rollback-project-file-edit") {
             // Keep the bounded replacement request nested as JSON; stringifying it again doubles escapes.
             JSONObject().put("target", JSONObject(target)).toString()
         } else if (action == "open-project" || action == "inspect-project" || action == "read-project-file") {
