@@ -918,8 +918,16 @@ fn atomic_replace_vscode_file(
         let _ = fs::remove_file(&temporary);
         return Err("Selected file became a symlink or non-regular file; no replacement was made.".to_string());
     }
-    let current = fs::read(target)
+    let mut current_reader = File::open(target)
+        .map_err(|_| "Could not re-open the selected file immediately before replacement.".to_string())?
+        .take(MAX_VSCODE_FILE_READ_BYTES + 1);
+    let mut current = Vec::with_capacity(MAX_VSCODE_FILE_READ_BYTES as usize);
+    current_reader.read_to_end(&mut current)
         .map_err(|_| "Could not re-read the selected file immediately before replacement.".to_string())?;
+    if current.len() as u64 > MAX_VSCODE_FILE_READ_BYTES {
+        let _ = fs::remove_file(&temporary);
+        return Err("The selected file grew beyond the 16 KiB limit before replacement.".to_string());
+    }
     let current_sha256 = format!("{:x}", Sha256::digest(&current));
     if current_sha256 != expected_current_sha256 {
         let _ = fs::remove_file(&temporary);
@@ -970,10 +978,7 @@ fn is_vscode_sha256(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-fn validate_vscode_edit_text(content: &str, label: &str) -> Result<(), String> {
-    if content.as_bytes().len() > MAX_VSCODE_FILE_EDIT_CONTENT_BYTES {
-        return Err(format!("{label} exceeds the 8 KiB content limit."));
-    }
+fn validate_vscode_text_safety(content: &str, label: &str) -> Result<(), String> {
     if content.chars().any(|character| {
         character == '\0' || (character.is_control() && character != '\n' && character != '\r' && character != '\t')
     }) {
@@ -983,6 +988,13 @@ fn validate_vscode_edit_text(content: &str, label: &str) -> Result<(), String> {
         return Err(format!("{label} contains a protected sensitive-content pattern; no file was changed."));
     }
     Ok(())
+}
+
+fn validate_vscode_edit_text(content: &str, label: &str) -> Result<(), String> {
+    if content.as_bytes().len() > MAX_VSCODE_FILE_EDIT_CONTENT_BYTES {
+        return Err(format!("{label} exceeds the 8 KiB content limit."));
+    }
+    validate_vscode_text_safety(content, label)
 }
 
 /// Applies exactly the reviewed full-file replacement after fresh controller confirmation.
@@ -1014,7 +1026,7 @@ pub fn apply_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
     }
     let before_text = String::from_utf8(before.clone())
         .map_err(|_| "Only UTF-8 text files can be edited.".to_string())?;
-    validate_vscode_edit_text(&before_text, "Current file")?;
+    validate_vscode_text_safety(&before_text, "Current file")?;
     let current_sha = format!("{:x}", Sha256::digest(&before));
     if current_sha != base_sha {
         return Err("The selected file changed after preview. Create a new preview before applying.".to_string());
@@ -1160,7 +1172,7 @@ pub fn rollback_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
     }
     let original_text = String::from_utf8(original.clone())
         .map_err(|_| "Protected backup is not valid UTF-8; rollback was refused.".to_string())?;
-    validate_vscode_edit_text(&original_text, "Protected backup")?;
+    validate_vscode_text_safety(&original_text, "Protected backup")?;
 
     let resolved = resolve_vscode_file_path(&project, &relative_path)?;
     let current = fs::read(&resolved)
