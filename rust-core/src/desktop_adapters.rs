@@ -584,8 +584,8 @@ fn parse_vscode_file_read_request(raw_payload: &str) -> Result<(String, String),
 }
 
 /// Reads one explicitly selected VS Code text file after both controller and host-owner grants.
-/// The returned contents travel only over the authenticated paired-host response; the host audit
-/// stores a digest of the request target only, never the file contents.
+/// The returned contents travel in the paired-host HTTP response to a request authenticated with
+/// the pairing token and HMAC; the host audit stores only a digest of the request target.
 pub fn read_vscode_file(raw_payload: &str) -> Result<String, String> {
     let (requested_project, relative_path) = parse_vscode_file_read_request(raw_payload)?;
     let roots = env::var_os("RITAV_ALLOWED_PROJECT_ROOTS")
