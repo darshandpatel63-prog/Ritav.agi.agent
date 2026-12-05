@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use ritav_security_core::inspect_outbound_payload;
 use sha2::{Digest, Sha256};
 use std::process::{Child, Command};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HostPlatform {
@@ -746,6 +747,10 @@ pub fn preview_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
 
 const MAX_VSCODE_FILE_WRITE_REQUEST_BYTES: usize = 18 * 1024;
 const BACKUP_MANIFEST_MAX_BYTES: u64 = 8 * 1024;
+const MAX_VSCODE_BACKUP_RECORDS: usize = 20;
+const MAX_VSCODE_BACKUP_STORE_BYTES: u64 = 512 * 1024;
+const MAX_VSCODE_BACKUP_AGE_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
+const MAX_VSCODE_BACKUP_SCAN_ENTRIES: usize = 128;
 
 /// Resolve an owner-private directory outside the project. On Unix, permissions are
 /// tightened and verified to 0700. Windows uses the current user's LOCALAPPDATA ACL.
@@ -848,6 +853,124 @@ fn read_vscode_file_bounded(path: &Path, max_bytes: u64, label: &str) -> Result<
         return Err(format!("{label} exceeds its {} byte limit.", max_bytes));
     }
     Ok(bytes)
+}
+
+fn current_unix_time_ms() -> Result<u64, String> {
+    let duration = SystemTime::now().duration_since(UNIX_EPOCH)
+        .map_err(|_| "System clock is before the Unix epoch; backup retention cannot be evaluated.".to_string())?;
+    Ok(duration.as_millis().min(u64::MAX as u128) as u64)
+}
+
+/// Expired backups are pruned; live backups are never evicted to make room for a new edit.
+/// A damaged or ambiguous backup entry blocks new writes rather than being deleted silently.
+fn cleanup_expired_vscode_backups(directory: &Path, new_backup_bytes: u64) -> Result<(), String> {
+    let now_ms = current_unix_time_ms()?;
+    let mut records: Vec<(String, Option<PathBuf>, Option<PathBuf>)> = Vec::new();
+    let mut scanned = 0usize;
+
+    for entry in fs::read_dir(directory)
+        .map_err(|_| "Could not enumerate the protected backup directory.".to_string())?
+    {
+        scanned += 1;
+        if scanned > MAX_VSCODE_BACKUP_SCAN_ENTRIES {
+            return Err("Protected backup directory has too many entries; no new file edit was started.".to_string());
+        }
+        let entry = entry.map_err(|_| "Could not inspect a protected backup entry.".to_string())?;
+        let path = entry.path();
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue; };
+        let Some((id, extension)) = name.rsplit_once('.') else { continue; };
+        if extension != "bak" && extension != "json" { continue; }
+        if !is_vscode_sha256(id) {
+            return Err("Protected backup directory contains an unexpected backup filename; no new file edit was started.".to_string());
+        }
+        let record_index = records.iter().position(|record| record.0 == id)
+            .unwrap_or_else(|| {
+                records.push((id.to_string(), None, None));
+                records.len() - 1
+            });
+        let record = &mut records[record_index];
+        let slot = if extension == "bak" { &mut record.1 } else { &mut record.2 };
+        if slot.is_some() {
+            return Err("Protected backup directory contains duplicate operation files.".to_string());
+        }
+        let metadata = fs::symlink_metadata(&path)
+            .map_err(|_| "Could not inspect a protected backup file.".to_string())?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err("Protected backup entries must be regular non-symlink files.".to_string());
+        }
+        if (extension == "bak" && metadata.len() > MAX_VSCODE_FILE_READ_BYTES)
+            || (extension == "json" && metadata.len() > BACKUP_MANIFEST_MAX_BYTES)
+        {
+            return Err("A protected backup entry exceeds its size limit.".to_string());
+        }
+        *slot = Some(path);
+    }
+
+    let mut active_records = 0usize;
+    let mut active_bytes = 0u64;
+    for (backup_id, backup_path, manifest_path) in records {
+        match (backup_path, manifest_path) {
+            (Some(backup), Some(manifest_path)) => {
+                let manifest_bytes = read_vscode_file_bounded(
+                    &manifest_path,
+                    BACKUP_MANIFEST_MAX_BYTES,
+                    "Protected rollback record"
+                )?;
+                let manifest: serde_json::Value = serde_json::from_slice(&manifest_bytes)
+                    .map_err(|_| "Protected rollback record is invalid; no new file edit was started.".to_string())?;
+                let object = manifest.as_object()
+                    .ok_or_else(|| "Protected rollback record is invalid.".to_string())?;
+                if object.len() != 8
+                    || manifest.get("backupVersion").and_then(serde_json::Value::as_str) != Some("1.0.0")
+                    || manifest.get("adapterId").and_then(serde_json::Value::as_str) != Some("vscode")
+                    || manifest.get("backupId").and_then(serde_json::Value::as_str) != Some(backup_id.as_str())
+                {
+                    return Err("Protected rollback record does not match its backup filename.".to_string());
+                }
+                let created_at = manifest.get("createdAtUnixMs").and_then(serde_json::Value::as_u64)
+                    .ok_or_else(|| "Protected rollback record has no valid creation time.".to_string())?;
+                let age_ms = now_ms.saturating_sub(created_at);
+                if age_ms > MAX_VSCODE_BACKUP_AGE_MS {
+                    fs::remove_file(&backup)
+                        .map_err(|_| "Could not remove an expired protected backup.".to_string())?;
+                    fs::remove_file(&manifest_path)
+                        .map_err(|_| "Could not remove an expired rollback record.".to_string())?;
+                    continue;
+                }
+                let backup_meta = fs::symlink_metadata(&backup)
+                    .map_err(|_| "Protected backup file disappeared during retention inspection.".to_string())?;
+                let manifest_meta = fs::symlink_metadata(&manifest_path)
+                    .map_err(|_| "Protected rollback record disappeared during retention inspection.".to_string())?;
+                active_records += 1;
+                active_bytes = active_bytes.saturating_add(backup_meta.len()).saturating_add(manifest_meta.len());
+            }
+            (Some(orphan_backup), None) => {
+                // Apply writes the manifest before touching the project file, so an orphan
+                // backup can only be left by an interrupted pre-apply operation.
+                fs::remove_file(&orphan_backup)
+                    .map_err(|_| "Could not remove an orphaned pre-apply backup.".to_string())?;
+            }
+            (None, Some(orphan_manifest)) => {
+                // A manifest without its data file cannot be used for rollback.
+                fs::remove_file(&orphan_manifest)
+                    .map_err(|_| "Could not remove an orphaned rollback manifest.".to_string())?;
+            }
+            (None, None) => {}
+        }
+    }
+
+    let projected_bytes = active_bytes
+        .saturating_add(new_backup_bytes)
+        .saturating_add(1_024);
+    if active_records >= MAX_VSCODE_BACKUP_RECORDS || projected_bytes > MAX_VSCODE_BACKUP_STORE_BYTES {
+        return Err(format!(
+            "Protected backup storage is full ({} records, {} bytes). Roll back or remove old backups before applying another edit.",
+            active_records,
+            active_bytes
+        ));
+    }
+    Ok(())
 }
 
 fn write_new_vscode_file(path: &Path, bytes: &[u8], unix_mode: u32) -> Result<(), String> {
@@ -1067,16 +1190,20 @@ pub fn apply_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
 
     let backup_directory = vscode_file_backup_directory(&project)?;
     let backup_id = operation_id;
+    cleanup_expired_vscode_backups(&backup_directory, before.len() as u64)?;
     let backup_path = backup_directory.join(format!("{backup_id}.bak"));
     let manifest_path = backup_directory.join(format!("{backup_id}.json"));
     write_new_vscode_file(&backup_path, &before, 0o600)?;
+    let created_at_unix_ms = current_unix_time_ms()?;
     let manifest = serde_json::json!({
         "backupVersion": "1.0.0",
         "adapterId": "vscode",
+        "backupId": backup_id,
         "projectPath": project.to_string_lossy(),
         "relativePath": relative_path,
         "baseSha256": base_sha,
-        "replacementSha256": replacement_sha
+        "replacementSha256": replacement_sha,
+        "createdAtUnixMs": created_at_unix_ms
     });
     let manifest_bytes = serde_json::to_vec(&manifest)
         .map_err(|_| "Could not encode the protected rollback manifest.".to_string())?;
@@ -1172,13 +1299,19 @@ pub fn rollback_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
         .map_err(|_| "Protected rollback record is invalid.".to_string())?;
     let object = manifest.as_object()
         .ok_or_else(|| "Protected rollback record is invalid.".to_string())?;
-    if object.len() != 6
+    if object.len() != 8
         || manifest.get("backupVersion").and_then(serde_json::Value::as_str) != Some("1.0.0")
         || manifest.get("adapterId").and_then(serde_json::Value::as_str) != Some("vscode")
+        || manifest.get("backupId").and_then(serde_json::Value::as_str) != Some(backup_id.as_str())
         || manifest.get("projectPath").and_then(serde_json::Value::as_str) != Some(project.to_string_lossy().as_ref())
         || manifest.get("relativePath").and_then(serde_json::Value::as_str) != Some(relative_path.as_str())
     {
         return Err("Protected rollback record does not match this project and file.".to_string());
+    }
+    let created_at = manifest.get("createdAtUnixMs").and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| "Protected rollback record has no valid creation time.".to_string())?;
+    if current_unix_time_ms()?.saturating_sub(created_at) > MAX_VSCODE_BACKUP_AGE_MS {
+        return Err("This protected backup has expired under the 30-day retention policy.".to_string());
     }
     let base_sha = manifest.get("baseSha256").and_then(serde_json::Value::as_str)
         .filter(|value| is_vscode_sha256(value))
