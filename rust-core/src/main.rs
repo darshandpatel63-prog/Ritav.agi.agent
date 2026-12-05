@@ -35,7 +35,7 @@ const MAX_ACTIVE_CONNECTIONS: usize = 32;
 const SIGNATURE_WINDOW_MS: u64 = 120_000;
 const MAX_NONCE_CACHE: usize = 8_192;
 const MAX_AUDIT_LOG_BYTES: u64 = 2 * 1024 * 1024;
-const SUPPORTED_HOST_CAPABILITIES: [&str; 6] = ["system-info", "open-app", "open-url", "run-command", "file-workspace", "browser-control"];
+const SUPPORTED_HOST_CAPABILITIES: [&str; 7] = ["system-info", "open-app", "open-url", "run-command", "file-workspace", "file-content-read", "browser-control"];
 
 struct HttpRequest {
     method: String,
@@ -147,6 +147,7 @@ fn required_host_capability(path: &str) -> Option<&'static str> {
         "/api/control/run-command" => Some("run-command"),
         "/api/control/open-project" => Some("file-workspace"),
         "/api/control/inspect-project" => Some("file-workspace"),
+        "/api/control/read-project-file" => Some("file-content-read"),
         "/api/control/browser-action" => Some("browser-control"),
         _ => None,
     }
@@ -738,6 +739,7 @@ fn handle_client(
         "/api/control/open-app" => open_native_app(target),
         "/api/control/open-project" => desktop_adapters::open_project(target),
         "/api/control/inspect-project" => desktop_adapters::inspect_vscode_workspace(target),
+        "/api/control/read-project-file" => desktop_adapters::read_vscode_file(target),
         "/api/control/open-url" => open_url_in_os_browser(target),
         "/api/control/run-command" => run_safe_command(target),
         "/api/control/browser-action" => {
@@ -937,6 +939,7 @@ mod tests {
         assert_eq!(required_host_capability("/api/control/run-command"), Some("run-command"));
         assert_eq!(required_host_capability("/api/control/open-project"), Some("file-workspace"));
         assert_eq!(required_host_capability("/api/control/inspect-project"), Some("file-workspace"));
+        assert_eq!(required_host_capability("/api/control/read-project-file"), Some("file-content-read"));
         assert_eq!(required_host_capability("/api/control/browser-action"), Some("browser-control"));
         assert!(allowed.contains(required_host_capability("/api/control/system-info").unwrap()));
         assert!(!allowed.contains(required_host_capability("/api/control/open-app").unwrap()));
