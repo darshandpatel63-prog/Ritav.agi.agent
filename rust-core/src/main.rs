@@ -149,6 +149,8 @@ fn required_host_capability(path: &str) -> Option<&'static str> {
         "/api/control/inspect-project" => Some("file-workspace"),
         "/api/control/read-project-file" => Some("file-content-read"),
         "/api/control/preview-project-file-edit" => Some("file-content-write"),
+        "/api/control/apply-project-file-edit" => Some("file-content-write"),
+        "/api/control/rollback-project-file-edit" => Some("file-content-write"),
         "/api/control/browser-action" => Some("browser-control"),
         _ => None,
     }
@@ -700,7 +702,10 @@ fn handle_client(
             return;
         }
     };
-    let target_value = if request.path == "/api/control/browser-action" || request.path == "/api/control/preview-project-file-edit" {
+    let target_value = if request.path == "/api/control/browser-action"
+        || request.path == "/api/control/preview-project-file-edit"
+        || request.path == "/api/control/apply-project-file-edit"
+        || request.path == "/api/control/rollback-project-file-edit" {
         // Browser commands are nested JSON values so their content is encoded only once
         // and does not expand unpredictably against the bounded HTTP request body.
         payload.get("target").map(Value::to_string).unwrap_or_default()
@@ -742,6 +747,8 @@ fn handle_client(
         "/api/control/inspect-project" => desktop_adapters::inspect_vscode_workspace(target),
         "/api/control/read-project-file" => desktop_adapters::read_vscode_file(target),
         "/api/control/preview-project-file-edit" => desktop_adapters::preview_vscode_file_edit(target),
+        "/api/control/apply-project-file-edit" => desktop_adapters::apply_vscode_file_edit(target),
+        "/api/control/rollback-project-file-edit" => desktop_adapters::rollback_vscode_file_edit(target),
         "/api/control/open-url" => open_url_in_os_browser(target),
         "/api/control/run-command" => run_safe_command(target),
         "/api/control/browser-action" => {
