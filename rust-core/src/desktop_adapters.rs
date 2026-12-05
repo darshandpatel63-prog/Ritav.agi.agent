@@ -1655,4 +1655,99 @@ mod tests {
         assert!(parse_vscode_file_edit_request(&" ".repeat(MAX_VSCODE_FILE_EDIT_REQUEST_BYTES + 1)).is_err());
     }
 
+    #[test]
+    fn vscode_file_apply_parser_requires_exact_fields_and_matching_sha_shapes() {
+        let base_sha = "a".repeat(64);
+        let replacement_sha = "b".repeat(64);
+        let operation_id = "c".repeat(64);
+        let valid = serde_json::json!({
+            "adapterId": "vscode",
+            "projectPath": "/tmp/project",
+            "relativePath": "src/main.rs",
+            "baseSha256": base_sha,
+            "replacementSha256": replacement_sha,
+            "replacementContent": "fn main() {}\\n",
+            "operationId": operation_id
+        }).to_string();
+        let parsed = parse_vscode_file_apply_request(&valid).unwrap();
+        assert_eq!(parsed.0, "/tmp/project");
+        assert_eq!(parsed.1, "src/main.rs");
+        assert_eq!(parsed.2, "a".repeat(64));
+        assert_eq!(parsed.3, "b".repeat(64));
+        assert_eq!(parsed.4, "fn main() {}\\n");
+        assert_eq!(parsed.5, "c".repeat(64));
+
+        let mut extra: serde_json::Value = serde_json::from_str(&valid).unwrap();
+        extra["unexpected"] = serde_json::Value::Bool(true);
+        assert!(parse_vscode_file_apply_request(&extra.to_string()).is_err());
+
+        let mut invalid_hash: serde_json::Value = serde_json::from_str(&valid).unwrap();
+        invalid_hash["operationId"] = serde_json::Value::String("not-a-sha".to_string());
+        assert!(parse_vscode_file_apply_request(&invalid_hash.to_string()).is_err());
+
+        let mut wrong_adapter: serde_json::Value = serde_json::from_str(&valid).unwrap();
+        wrong_adapter["adapterId"] = serde_json::Value::String("blender".to_string());
+        assert!(parse_vscode_file_apply_request(&wrong_adapter.to_string()).is_err());
+    }
+
+    #[test]
+    fn vscode_file_rollback_parser_requires_exact_fields_and_canonical_ids() {
+        let valid = serde_json::json!({
+            "adapterId": "vscode",
+            "projectPath": "/tmp/project",
+            "relativePath": "src/main.rs",
+            "backupId": "d".repeat(64),
+            "expectedCurrentSha256": "e".repeat(64)
+        }).to_string();
+        let parsed = parse_vscode_file_rollback_request(&valid).unwrap();
+        assert_eq!(parsed, (
+            "/tmp/project".to_string(),
+            "src/main.rs".to_string(),
+            "d".repeat(64),
+            "e".repeat(64)
+        ));
+
+        let mut extra: serde_json::Value = serde_json::from_str(&valid).unwrap();
+        extra["force"] = serde_json::Value::Bool(true);
+        assert!(parse_vscode_file_rollback_request(&extra.to_string()).is_err());
+
+        let mut invalid_id: serde_json::Value = serde_json::from_str(&valid).unwrap();
+        invalid_id["backupId"] = serde_json::Value::String("../backup".to_string());
+        assert!(parse_vscode_file_rollback_request(&invalid_id.to_string()).is_err());
+    }
+
+    #[test]
+    fn vscode_atomic_replace_checks_source_hash_and_preserves_original_on_conflict() {
+        let root = temp_root("vscode-atomic-replace");
+        let file = root.join("main.rs");
+        let original = b"fn main() { println!(\\"old\\"); }\\n";
+        let replacement = b"fn main() { println!(\\"new\\"); }\\n";
+        fs::write(&file, original).unwrap();
+        let project = fs::canonicalize(&root).unwrap();
+        let target = file.canonicalize().unwrap();
+        let permissions = fs::metadata(&target).unwrap().permissions();
+        let wrong_sha = format!("{:x}", Sha256::digest(b"not the original"));
+        assert!(atomic_replace_vscode_file(
+            &project,
+            "main.rs",
+            &target,
+            replacement,
+            &wrong_sha,
+            permissions.clone()
+        ).is_err());
+        assert_eq!(fs::read(&target).unwrap(), original);
+
+        let correct_sha = format!("{:x}", Sha256::digest(original));
+        atomic_replace_vscode_file(
+            &project,
+            "main.rs",
+            &target,
+            replacement,
+            &correct_sha,
+            permissions
+        ).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), replacement);
+        let _ = fs::remove_dir_all(root);
+    }
+
 }
