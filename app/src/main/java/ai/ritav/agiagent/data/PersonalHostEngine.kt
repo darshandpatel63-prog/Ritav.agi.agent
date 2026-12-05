@@ -749,7 +749,7 @@ object PersonalHostEngine {
                 # Optional one-file VS Code text read; grant only when needed by the paired Android controller:
                 # ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info,open-app,open-url,file-workspace,file-content-read"
                 # Optional VS Code edit/apply/backup-recovery; controller must separately grant Edit Project Files:
-                # ${'
+                # Add file-content-write to RITAV_ALLOWED_CAPABILITIES to enable Apply and Backup Recovery:
                 # Optional dedicated Chrome browser control (owner opt-in):
                 # ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info,open-app,open-url,browser-control"
                 # ${'$'}env:RITAV_BROWSER_ALLOWED_ORIGINS = "https://example.com"
@@ -773,7 +773,7 @@ object PersonalHostEngine {
                 # export RITAV_ALLOWED_CAPABILITIES=system-info,open-app,file-workspace,file-content-read,file-content-write
                 # Backups default to ~/Library/Application Support/Ritav/PersonalHost/file-backups.
                 # Optional owner-controlled absolute backup directory:
-                # export RITAV_FILE_BACKUP_DIR="${'
+                # Optional: set RITAV_FILE_BACKUP_DIR to an absolute owner-controlled directory inside LOCALAPPDATA.
                 # Optional dedicated Chrome browser control (owner opt-in):
                 # export RITAV_ALLOWED_CAPABILITIES=system-info,open-url,browser-control
                 # export RITAV_BROWSER_ALLOWED_ORIGINS=https://example.com
@@ -797,7 +797,7 @@ object PersonalHostEngine {
                 # export RITAV_ALLOWED_CAPABILITIES=system-info,open-app,file-workspace,file-content-read,file-content-write
                 # Backups default to $XDG_STATE_HOME/ritav/personal-host/file-backups or ~/.local/state/ritav/personal-host/file-backups.
                 # Optional owner-controlled absolute backup directory:
-                # export RITAV_FILE_BACKUP_DIR="${'
+                # Optional: set RITAV_FILE_BACKUP_DIR to an absolute owner-controlled directory outside the project workspace.
                 # Optional dedicated Chrome browser control (owner opt-in):
                 # export RITAV_ALLOWED_CAPABILITIES=system-info,open-url,browser-control
                 # export RITAV_BROWSER_ALLOWED_ORIGINS=https://example.com
