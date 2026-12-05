@@ -747,7 +747,7 @@ object PersonalHostEngine {
                 # ${'$'}env:RITAV_ALLOWED_PROJECT_ROOTS = "C:\Users\Owner\Projects;D:\Work"
                 # ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info,open-app,open-url,file-workspace"
                 # Optional one-file VS Code text read; grant only when needed by the paired Android controller:
-                                # ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info,open-app,open-url,file-workspace,file-content-read"
+                # ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info,open-app,open-url,file-workspace,file-content-read"
                 # Optional dedicated Chrome browser control (owner opt-in):
                 # ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info,open-app,open-url,browser-control"
                 # ${'$'}env:RITAV_BROWSER_ALLOWED_ORIGINS = "https://example.com"
@@ -873,7 +873,7 @@ object PersonalHostEngine {
                 # Optional one-file VS Code text read; grant only when needed by the paired Android controller:
                 # ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info,open-app,open-url,file-workspace"
                 # Optional one-file VS Code text read; grant only when needed by the paired Android controller:
-                                # ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info,open-app,open-url,file-workspace,file-content-read"
+                # ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info,open-app,open-url,file-workspace,file-content-read"
                 # Optional dedicated Chrome browser control (owner opt-in):
                 # ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info,open-app,open-url,browser-control"
                 # ${'$'}env:RITAV_BROWSER_ALLOWED_ORIGINS = "https://example.com"
