@@ -30,12 +30,12 @@ type HmacSha256 = Hmac<Sha256>;
 
 const DEFAULT_PORT: u16 = 7742;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
-const MAX_BODY_BYTES: usize = 8 * 1024;
+const MAX_BODY_BYTES: usize = 24 * 1024;
 const MAX_ACTIVE_CONNECTIONS: usize = 32;
 const SIGNATURE_WINDOW_MS: u64 = 120_000;
 const MAX_NONCE_CACHE: usize = 8_192;
 const MAX_AUDIT_LOG_BYTES: u64 = 2 * 1024 * 1024;
-const SUPPORTED_HOST_CAPABILITIES: [&str; 7] = ["system-info", "open-app", "open-url", "run-command", "file-workspace", "file-content-read", "browser-control"];
+const SUPPORTED_HOST_CAPABILITIES: [&str; 8] = ["system-info", "open-app", "open-url", "run-command", "file-workspace", "file-content-read", "file-content-write", "browser-control"];
 
 struct HttpRequest {
     method: String,
@@ -148,6 +148,7 @@ fn required_host_capability(path: &str) -> Option<&'static str> {
         "/api/control/open-project" => Some("file-workspace"),
         "/api/control/inspect-project" => Some("file-workspace"),
         "/api/control/read-project-file" => Some("file-content-read"),
+        "/api/control/preview-project-file-edit" => Some("file-content-write"),
         "/api/control/browser-action" => Some("browser-control"),
         _ => None,
     }
@@ -740,6 +741,7 @@ fn handle_client(
         "/api/control/open-project" => desktop_adapters::open_project(target),
         "/api/control/inspect-project" => desktop_adapters::inspect_vscode_workspace(target),
         "/api/control/read-project-file" => desktop_adapters::read_vscode_file(target),
+        "/api/control/preview-project-file-edit" => desktop_adapters::preview_vscode_file_edit(target),
         "/api/control/open-url" => open_url_in_os_browser(target),
         "/api/control/run-command" => run_safe_command(target),
         "/api/control/browser-action" => {
@@ -927,6 +929,7 @@ mod tests {
         assert!(parse_host_capabilities("browser-control").contains("browser-control"));
         assert!(parse_host_capabilities("file-workspace").contains("file-workspace"));
         assert!(parse_host_capabilities("file-content-read").contains("file-content-read"));
+        assert!(parse_host_capabilities("file-content-write").contains("file-content-write"));
         assert!(!parsed.contains("unknown"));
         assert!(!parsed.contains("open-url"));
     }
@@ -941,6 +944,7 @@ mod tests {
         assert_eq!(required_host_capability("/api/control/open-project"), Some("file-workspace"));
         assert_eq!(required_host_capability("/api/control/inspect-project"), Some("file-workspace"));
         assert_eq!(required_host_capability("/api/control/read-project-file"), Some("file-content-read"));
+        assert_eq!(required_host_capability("/api/control/preview-project-file-edit"), Some("file-content-write"));
         assert_eq!(required_host_capability("/api/control/browser-action"), Some("browser-control"));
         assert!(allowed.contains(required_host_capability("/api/control/system-info").unwrap()));
         assert!(!allowed.contains(required_host_capability("/api/control/open-app").unwrap()));
@@ -958,6 +962,7 @@ mod tests {
         assert!(!defaults.contains("run-command"));
         assert!(!defaults.contains("file-workspace"));
         assert!(!defaults.contains("file-content-read"));
+        assert!(!defaults.contains("file-content-write"));
         assert!(!defaults.contains("browser-control"));
     }
 
