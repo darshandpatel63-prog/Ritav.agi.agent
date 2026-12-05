@@ -170,6 +170,18 @@ data class PendingRemoteFileEditPreview(
     val preparedAtMs: Long = System.currentTimeMillis()
 )
 
+data class RemoteFileBackupRecord(
+    val deviceId: String,
+    val projectPath: String,
+    val relativePath: String,
+    val backupId: String,
+    val originalSha256: String,
+    val appliedSha256: String,
+    val createdAtMs: Long,
+    val canRollback: Boolean,
+    val status: String
+)
+
 data class PendingWireStart(
     val sourceNodeId: String,
     val sourcePortId: String,
@@ -192,6 +204,13 @@ data class RitavUiState(
     val bannerMessage: String? = null,
     // Process-only review data. Never serialized into the workspace or task history.
     val pendingRemoteFileEditPreview: PendingRemoteFileEditPreview? = null,
+    // Backup records are fetched from the paired desktop host on demand. Keep only transient UI state.
+    val remoteFileBackups: List<RemoteFileBackupRecord> = emptyList(),
+    val backupRecoveryDeviceId: String? = null,
+    val backupRecoveryProjectPath: String = "",
+    val isLoadingRemoteFileBackups: Boolean = false,
+    val pendingRemoteFileBackupRestore: RemoteFileBackupRecord? = null,
+    val isRestoringRemoteFileBackup: Boolean = false,
     val emergencyStopActive: Boolean = false,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
@@ -4367,6 +4386,180 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                     "Original file restored and SHA-256 verified. The one-use rollback backup was consumed."
                 }
             )
+        }
+    }
+
+    fun loadRemoteProjectFileBackups(deviceId: String, projectPath: String) {
+        val device = _uiState.value.workspace.remoteDevices.firstOrNull { it.id == deviceId } ?: return
+        val cleanProjectPath = projectPath.trim()
+        if (cleanProjectPath.isBlank()) {
+            showBanner("Enter the approved VS Code project path before looking for backups.")
+            return
+        }
+        if (HostCapabilityScope.FILE_CONTENT_WRITE !in device.allowedCapabilities ||
+            device.hostGrantedCapabilities?.contains(HostCapabilityScope.FILE_CONTENT_WRITE) != true ||
+            device.revoked || device.hostStatus == RemoteHostStatus.REVOKED
+        ) {
+            showBanner("Backup recovery requires the Edit Project Files controller grant and desktop-owner file-content-write grant.")
+            return
+        }
+        val target = JSONObject()
+            .put("adapterId", "vscode")
+            .put("projectPath", cleanProjectPath)
+            .toString()
+        _uiState.update {
+            it.copy(
+                remoteFileBackups = emptyList(),
+                backupRecoveryDeviceId = deviceId,
+                backupRecoveryProjectPath = cleanProjectPath,
+                isLoadingRemoteFileBackups = true,
+                pendingRemoteFileBackupRestore = null
+            )
+        }
+        viewModelScope.launch {
+            val outcome = DeviceControlBridge.executeRemoteOsControl(device, "list-project-file-backups", target)
+            if (!outcome.success) {
+                _uiState.update { state ->
+                    state.copy(isLoadingRemoteFileBackups = false, remoteFileBackups = emptyList())
+                }
+                showBanner(outcome.message)
+                return@launch
+            }
+            val response = runCatching {
+                val outer = JSONObject(outcome.rawOutput)
+                JSONObject(outer.getString("output"))
+            }.getOrElse {
+                _uiState.update { state -> state.copy(isLoadingRemoteFileBackups = false) }
+                showBanner("The desktop host returned an invalid backup listing.")
+                return@launch
+            }
+            val items = response.optJSONArray("items")
+            val parsed = runCatching {
+                require(response.optString("adapterId") == "vscode")
+                require(response.optString("backupListVersion") == "1.0.0")
+                require(response.optString("projectPath") == cleanProjectPath || response.optString("projectPath").isNotBlank())
+                require(items != null && items.length() <= 20)
+                val records = ArrayList<RemoteFileBackupRecord>(items!!.length())
+                val seenIds = mutableSetOf<String>()
+                for (index in 0 until items.length()) {
+                    val item = items.getJSONObject(index)
+                    val id = item.optString("backupId")
+                    val itemProjectPath = item.optString("projectPath")
+                    val relativePath = item.optString("relativePath")
+                    val originalSha = item.optString("baseSha256")
+                    val appliedSha = item.optString("replacementSha256")
+                    val createdAt = item.optLong("createdAtUnixMs", 0L)
+                    val status = item.optString("status")
+                    require(id.matches(Regex("^[a-f0-9]{64}$")))
+                    require(seenIds.add(id))
+                    require(itemProjectPath == response.optString("projectPath"))
+                    require(relativePath.isNotBlank() && !relativePath.startsWith("/") && !relativePath.contains(".."))
+                    require(originalSha.matches(Regex("^[a-f0-9]{64}$")))
+                    require(appliedSha.matches(Regex("^[a-f0-9]{64}$")))
+                    require(createdAt > 0L)
+                    require(status in setOf("ready", "changed", "missing-or-unreadable"))
+                    records += RemoteFileBackupRecord(
+                        deviceId = deviceId,
+                        projectPath = itemProjectPath,
+                        relativePath = relativePath,
+                        backupId = id,
+                        originalSha256 = originalSha,
+                        appliedSha256 = appliedSha,
+                        createdAtMs = createdAt,
+                        canRollback = item.optBoolean("canRollback", false) && status == "ready",
+                        status = status
+                    )
+                }
+                records
+            }.getOrElse {
+                _uiState.update { state -> state.copy(isLoadingRemoteFileBackups = false, remoteFileBackups = emptyList()) }
+                showBanner("The backup listing failed integrity checks; no restore actions were enabled.")
+                return@launch
+            }
+            _uiState.update { state ->
+                state.copy(
+                    remoteFileBackups = parsed,
+                    backupRecoveryProjectPath = response.optString("projectPath"),
+                    isLoadingRemoteFileBackups = false
+                )
+            }
+            showBanner(if (parsed.isEmpty()) "No recoverable VS Code backups were found for this project." else "Found ${parsed.size} protected file backup(s) on the desktop host.")
+        }
+    }
+
+    fun requestRemoteFileBackupRestore(backupId: String) {
+        val record = _uiState.value.remoteFileBackups.firstOrNull { it.backupId == backupId } ?: return
+        if (!record.canRollback || record.status != "ready") {
+            showBanner("This backup cannot be restored safely because the project file has changed or is unavailable.")
+            return
+        }
+        _uiState.update { it.copy(pendingRemoteFileBackupRestore = record) }
+    }
+
+    fun dismissRemoteFileBackupRestore() {
+        if (_uiState.value.isRestoringRemoteFileBackup) return
+        _uiState.update { it.copy(pendingRemoteFileBackupRestore = null) }
+    }
+
+    fun confirmRemoteFileBackupRestore() {
+        val record = _uiState.value.pendingRemoteFileBackupRestore ?: return
+        if (!record.canRollback || record.status != "ready" || _uiState.value.isRestoringRemoteFileBackup) return
+        val device = _uiState.value.workspace.remoteDevices.firstOrNull { it.id == record.deviceId }
+        if (device == null) {
+            showBanner("The paired desktop host is no longer available.")
+            return
+        }
+        val target = JSONObject()
+            .put("adapterId", "vscode")
+            .put("projectPath", record.projectPath)
+            .put("relativePath", record.relativePath)
+            .put("backupId", record.backupId)
+            .put("expectedCurrentSha256", record.appliedSha256)
+            .put("originalSha256", record.originalSha256)
+            .toString()
+        val outbound = SecurityEngine.inspectOutboundText("rollback-project-file-edit $target")
+        if (!outbound.allowed) {
+            showBanner(outbound.reason)
+            return
+        }
+        _uiState.update { it.copy(isRestoringRemoteFileBackup = true) }
+        viewModelScope.launch {
+            val outcome = DeviceControlBridge.executeRemoteOsControl(device, "rollback-project-file-edit", target)
+            if (!outcome.success) {
+                _uiState.update { it.copy(isRestoringRemoteFileBackup = false) }
+                showBanner(outcome.message)
+                return@launch
+            }
+            val rollback = runCatching {
+                val outer = JSONObject(outcome.rawOutput)
+                JSONObject(outer.getString("output"))
+            }.getOrElse {
+                _uiState.update { it.copy(isRestoringRemoteFileBackup = false) }
+                showBanner("The restore response could not be verified. Refresh the backup list before trying again.")
+                return@launch
+            }
+            val alreadyRestored = rollback.optBoolean("alreadyRestored", false)
+            val writePerformed = rollback.optBoolean("writePerformed", false)
+            val verified = rollback.optBoolean("verified", false) &&
+                (writePerformed || alreadyRestored) &&
+                rollback.optString("adapterId") == "vscode" &&
+                rollback.optString("relativePath") == record.relativePath &&
+                rollback.optString("restoredSha256") == record.originalSha256 &&
+                !rollback.optBoolean("rollbackAvailable", true)
+            if (!verified) {
+                _uiState.update { it.copy(isRestoringRemoteFileBackup = false) }
+                showBanner("The desktop host restore response failed integrity checks.")
+                return@launch
+            }
+            _uiState.update {
+                it.copy(
+                    remoteFileBackups = it.remoteFileBackups.filterNot { saved -> saved.backupId == record.backupId },
+                    pendingRemoteFileBackupRestore = null,
+                    isRestoringRemoteFileBackup = false
+                )
+            }
+            showBanner(if (alreadyRestored) "The original file was already restored and verified." else "Backup restored. Original file SHA-256 verified.")
+            loadRemoteProjectFileBackups(record.deviceId, record.projectPath)
         }
     }
 
