@@ -884,11 +884,14 @@ fn cleanup_expired_vscode_backups(directory: &Path, new_backup_bytes: u64) -> Re
         if !is_vscode_sha256(id) {
             return Err("Protected backup directory contains an unexpected backup filename; no new file edit was started.".to_string());
         }
-        let record_index = records.iter().position(|record| record.0 == id)
-            .unwrap_or_else(|| {
+        let existing_index = records.iter().position(|record| record.0 == id);
+        let record_index = match existing_index {
+            Some(index) => index,
+            None => {
                 records.push((id.to_string(), None, None));
                 records.len() - 1
-            });
+            }
+        };
         let record = &mut records[record_index];
         let slot = if extension == "bak" { &mut record.1 } else { &mut record.2 };
         if slot.is_some() {
@@ -1857,6 +1860,83 @@ mod tests {
         let mut invalid_id: serde_json::Value = serde_json::from_str(&valid).unwrap();
         invalid_id["backupId"] = serde_json::Value::String("../backup".to_string());
         assert!(parse_vscode_file_rollback_request(&invalid_id.to_string()).is_err());
+    }
+
+    #[test]
+    fn vscode_backup_retention_removes_orphans_and_expired_records_but_keeps_live_backups() {
+        let root = temp_root("vscode-backup-retention");
+        let orphan_id = "a".repeat(64);
+        fs::write(root.join(format!("{orphan_id}.bak")), b"orphan").unwrap();
+
+        let expired_id = "b".repeat(64);
+        let expired_backup = root.join(format!("{expired_id}.bak"));
+        let expired_manifest = root.join(format!("{expired_id}.json"));
+        fs::write(&expired_backup, b"expired").unwrap();
+        let expired = serde_json::json!({
+            "backupVersion": "1.0.0",
+            "adapterId": "vscode",
+            "backupId": expired_id,
+            "projectPath": "/tmp/project",
+            "relativePath": "main.rs",
+            "baseSha256": "1".repeat(64),
+            "replacementSha256": "2".repeat(64),
+            "createdAtUnixMs": 1u64
+        });
+        fs::write(&expired_manifest, serde_json::to_vec(&expired).unwrap()).unwrap();
+
+        let live_id = "c".repeat(64);
+        let live_backup = root.join(format!("{live_id}.bak"));
+        let live_manifest = root.join(format!("{live_id}.json"));
+        fs::write(&live_backup, b"live").unwrap();
+        let live = serde_json::json!({
+            "backupVersion": "1.0.0",
+            "adapterId": "vscode",
+            "backupId": live_id,
+            "projectPath": "/tmp/project",
+            "relativePath": "main.rs",
+            "baseSha256": "3".repeat(64),
+            "replacementSha256": "4".repeat(64),
+            "createdAtUnixMs": current_unix_time_ms().unwrap()
+        });
+        fs::write(&live_manifest, serde_json::to_vec(&live).unwrap()).unwrap();
+
+        cleanup_expired_vscode_backups(&root, 128).unwrap();
+        assert!(!root.join(format!("{orphan_id}.bak")).exists());
+        assert!(!expired_backup.exists());
+        assert!(!expired_manifest.exists());
+        assert!(live_backup.exists());
+        assert!(live_manifest.exists());
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn vscode_backup_retention_fails_closed_at_record_limit_without_evicting_live_backups() {
+        let root = temp_root("vscode-backup-limit");
+        let now = current_unix_time_ms().unwrap();
+        for index in 0..MAX_VSCODE_BACKUP_RECORDS {
+            let id = format!("{:064x}", index + 1);
+            let backup = root.join(format!("{id}.bak"));
+            let manifest_path = root.join(format!("{id}.json"));
+            fs::write(&backup, b"live").unwrap();
+            let manifest = serde_json::json!({
+                "backupVersion": "1.0.0",
+                "adapterId": "vscode",
+                "backupId": id,
+                "projectPath": "/tmp/project",
+                "relativePath": "main.rs",
+                "baseSha256": "5".repeat(64),
+                "replacementSha256": "6".repeat(64),
+                "createdAtUnixMs": now
+            });
+            fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        }
+        assert!(cleanup_expired_vscode_backups(&root, 64).is_err());
+        assert_eq!(
+            fs::read_dir(&root).unwrap().count(),
+            MAX_VSCODE_BACKUP_RECORDS * 2
+        );
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
