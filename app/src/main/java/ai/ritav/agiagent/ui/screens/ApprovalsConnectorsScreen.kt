@@ -297,6 +297,7 @@ fun ApprovalsConnectorsScreen(
                 pendingRemoteFileBackupRestore = uiState.pendingRemoteFileBackupRestore,
                 isRestoringRemoteFileBackup = uiState.isRestoringRemoteFileBackup,
                 onLoadRemoteFileBackups = { id, projectPath -> viewModel.loadRemoteProjectFileBackups(id, projectPath) },
+                onLoadAllFileBackups = { id -> viewModel.loadRemoteApprovedProjectFileBackups(id) },
                 onRequestBackupRestore = { viewModel.requestRemoteFileBackupRestore(it) },
                 onConfirmBackupRestore = { viewModel.confirmRemoteFileBackupRestore() },
                 onDismissBackupRestore = { viewModel.dismissRemoteFileBackupRestore() },

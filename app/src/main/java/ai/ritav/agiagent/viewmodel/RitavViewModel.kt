@@ -4497,6 +4497,112 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun loadRemoteApprovedProjectFileBackups(deviceId: String) {
+        val device = _uiState.value.workspace.remoteDevices.firstOrNull { it.id == deviceId } ?: return
+        if (HostCapabilityScope.FILE_CONTENT_WRITE !in device.allowedCapabilities ||
+            device.hostGrantedCapabilities?.contains(HostCapabilityScope.FILE_CONTENT_WRITE) != true ||
+            device.revoked || device.hostStatus == RemoteHostStatus.REVOKED
+        ) {
+            showBanner("Host-wide backup inventory requires the Edit Project Files controller grant and desktop-owner file-content-write grant.")
+            return
+        }
+        val target = JSONObject().put("adapterId", "vscode").toString()
+        _uiState.update {
+            it.copy(
+                remoteFileBackups = emptyList(),
+                backupRecoveryDeviceId = deviceId,
+                backupRecoveryProjectPath = "",
+                isLoadingRemoteFileBackups = true,
+                pendingRemoteFileBackupRestore = null
+            )
+        }
+        viewModelScope.launch {
+            val outcome = DeviceControlBridge.executeRemoteOsControl(device, "list-approved-project-file-backups", target)
+            if (!outcome.success) {
+                _uiState.update { state -> state.copy(isLoadingRemoteFileBackups = false, remoteFileBackups = emptyList()) }
+                showBanner(outcome.message)
+                return@launch
+            }
+            val response = runCatching {
+                val outer = JSONObject(outcome.rawOutput)
+                JSONObject(outer.getString("output"))
+            }.getOrElse {
+                _uiState.update { state -> state.copy(isLoadingRemoteFileBackups = false) }
+                showBanner("The desktop host returned an invalid approved-project backup inventory.")
+                return@launch
+            }
+            val items = response.optJSONArray("items")
+            val parsed = runCatching {
+                require(response.optString("adapterId") == "vscode")
+                require(response.optString("backupListVersion") == "1.0.0")
+                require(response.optString("scope") == "approved-roots")
+                require(items != null && items.length() <= 20)
+                require(response.optInt("count", -1) == items!!.length())
+                val records = ArrayList<RemoteFileBackupRecord>(items!!.length())
+                val seenIds = mutableSetOf<String>()
+                for (index in 0 until items.length()) {
+                    val item = items.getJSONObject(index)
+                    val id = item.optString("backupId")
+                    val itemProjectPath = item.optString("projectPath")
+                    val relativePath = item.optString("relativePath")
+                    val originalSha = item.optString("baseSha256")
+                    val appliedSha = item.optString("replacementSha256")
+                    val createdAt = item.optLong("createdAtUnixMs", 0L)
+                    val status = item.optString("status")
+                    val canRollback = item.optBoolean("canRollback", false)
+                    val platformPathValid = when (device.platform.name) {
+                        "WINDOWS" -> Regex("(?i)^[a-z]:\\\\.+").matches(itemProjectPath)
+                        "MACOS", "LINUX" -> itemProjectPath.startsWith("/")
+                        else -> false
+                    }
+                    require(itemProjectPath.isNotBlank() && itemProjectPath.length <= 2_048)
+                    require(!itemProjectPath.any { it.isISOControl() } && platformPathValid)
+                    require(id.matches(Regex("^[a-f0-9]{64}$")))
+                    require(seenIds.add(id))
+                    require(
+                        relativePath.isNotBlank() &&
+                            relativePath.length <= 512 &&
+                            !relativePath.startsWith("/") &&
+                            !relativePath.contains("\\") &&
+                            !relativePath.contains("//") &&
+                            !relativePath.any { it.isISOControl() } &&
+                            relativePath.split("/").none { it == "." || it == ".." || it.startsWith(".") }
+                    )
+                    require(originalSha.matches(Regex("^[a-f0-9]{64}$")))
+                    require(appliedSha.matches(Regex("^[a-f0-9]{64}$")))
+                    require(createdAt > 0L)
+                    require(status in setOf("ready", "changed", "missing-or-unreadable"))
+                    require(canRollback == (status == "ready"))
+                    records += RemoteFileBackupRecord(
+                        deviceId = deviceId,
+                        projectPath = itemProjectPath,
+                        relativePath = relativePath,
+                        backupId = id,
+                        originalSha256 = originalSha,
+                        appliedSha256 = appliedSha,
+                        createdAtMs = createdAt,
+                        canRollback = canRollback,
+                        status = status
+                    )
+                }
+                records
+            }.getOrElse {
+                _uiState.update { state -> state.copy(isLoadingRemoteFileBackups = false, remoteFileBackups = emptyList()) }
+                showBanner("The approved-project backup inventory failed integrity checks; no restore actions were enabled.")
+                return@launch
+            }
+            _uiState.update { state ->
+                state.copy(
+                    remoteFileBackups = parsed,
+                    backupRecoveryDeviceId = deviceId,
+                    backupRecoveryProjectPath = "",
+                    isLoadingRemoteFileBackups = false
+                )
+            }
+            showBanner(if (parsed.isEmpty()) "No protected backups were found in approved desktop project folders." else "Found ${parsed.size} protected backup(s) across approved desktop project folders.")
+        }
+    }
+
     fun requestRemoteFileBackupRestore(backupId: String) {
         val record = _uiState.value.remoteFileBackups.firstOrNull { it.backupId == backupId } ?: return
         if (!record.canRollback || record.status != "ready") {
@@ -4513,6 +4619,8 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
 
     fun confirmRemoteFileBackupRestore() {
         val record = _uiState.value.pendingRemoteFileBackupRestore ?: return
+        val reloadApprovedRootInventory = _uiState.value.backupRecoveryDeviceId == record.deviceId &&
+            _uiState.value.backupRecoveryProjectPath.isBlank()
         if (!record.canRollback || record.status != "ready" || _uiState.value.isRestoringRemoteFileBackup) return
         val device = _uiState.value.workspace.remoteDevices.firstOrNull { it.id == record.deviceId }
         if (device == null) {
@@ -4569,7 +4677,11 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             showBanner(if (alreadyRestored) "The original file was already restored and verified." else "Backup restored. Original file SHA-256 verified.")
-            loadRemoteProjectFileBackups(record.deviceId, record.projectPath)
+            if (reloadApprovedRootInventory) {
+                loadRemoteApprovedProjectFileBackups(record.deviceId)
+            } else {
+                loadRemoteProjectFileBackups(record.deviceId, record.projectPath)
+            }
         }
     }
 

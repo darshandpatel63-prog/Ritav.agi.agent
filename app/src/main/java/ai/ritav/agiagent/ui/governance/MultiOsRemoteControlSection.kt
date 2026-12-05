@@ -88,6 +88,7 @@ fun MultiOsRemoteControlSection(
     pendingRemoteFileBackupRestore: RemoteFileBackupRecord? = null,
     isRestoringRemoteFileBackup: Boolean = false,
     onLoadRemoteFileBackups: (deviceId: String, projectPath: String) -> Unit = { _, _ -> },
+    onLoadAllFileBackups: (deviceId: String) -> Unit = {},
     onRequestBackupRestore: (backupId: String) -> Unit = {},
     onConfirmBackupRestore: () -> Unit = {},
     onDismissBackupRestore: () -> Unit = {},
@@ -159,6 +160,10 @@ fun MultiOsRemoteControlSection(
                     onLoadFileBackups = { projectPath ->
                         showBackupRecoveryDialog = true
                         onLoadRemoteFileBackups(device.id, projectPath)
+                    },
+                    onLoadAllFileBackups = {
+                        showBackupRecoveryDialog = true
+                        onLoadAllFileBackups(device.id)
                     }
                 )
             }
@@ -169,7 +174,7 @@ fun MultiOsRemoteControlSection(
     if (showBackupRecoveryDialog) {
         AlertDialog(
             onDismissRequest = { if (!isLoadingRemoteFileBackups) showBackupRecoveryDialog = false },
-            title = { Text("Protected VS Code backups") },
+            title = { Text(if (backupRecoveryProjectPath.isBlank()) "Protected backups — approved projects" else "Protected VS Code backups") },
             text = {
                 Column(
                     modifier = Modifier.fillMaxWidth().heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
@@ -177,14 +182,18 @@ fun MultiOsRemoteControlSection(
                 ) {
                     Text(
                         "Host: " + (devices.firstOrNull { it.id == backupRecoveryDeviceId }?.name ?: "Paired desktop") +
-                            "\nProject: " + backupRecoveryProjectPath,
+                            if (backupRecoveryProjectPath.isBlank()) "\nScope: all approved desktop project roots" else "\nProject: " + backupRecoveryProjectPath
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     if (isLoadingRemoteFileBackups) {
                         Text("Loading backup records from the desktop host…", style = MaterialTheme.typography.bodySmall)
                     } else if (remoteFileBackups.isEmpty()) {
-                        Text("No protected backups were found for this approved project.", style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            if (backupRecoveryProjectPath.isBlank()) "No protected backups were found in approved project folders."
+                            else "No protected backups were found for this approved project.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
                     } else {
                         remoteFileBackups.forEach { backup ->
                             Surface(
@@ -197,6 +206,13 @@ fun MultiOsRemoteControlSection(
                                     modifier = Modifier.fillMaxWidth().padding(10.dp),
                                     verticalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
+                                    if (backupRecoveryProjectPath.isBlank()) {
+                                        Text(
+                                            backup.projectPath,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                     Text(
                                         backup.relativePath,
                                         style = MaterialTheme.typography.bodyMedium,
@@ -251,7 +267,10 @@ fun MultiOsRemoteControlSection(
             dismissButton = {
                 TextButton(
                     onClick = {
-                        backupRecoveryDeviceId?.let { onLoadRemoteFileBackups(it, backupRecoveryProjectPath) }
+                        backupRecoveryDeviceId?.let { id ->
+                            if (backupRecoveryProjectPath.isBlank()) onLoadAllFileBackups(id)
+                            else onLoadRemoteFileBackups(id, backupRecoveryProjectPath)
+                        }
                     },
                     enabled = !isLoadingRemoteFileBackups && backupRecoveryDeviceId != null
                 ) {
@@ -267,7 +286,7 @@ fun MultiOsRemoteControlSection(
             title = { Text("Restore this original file?") },
             text = {
                 Text(
-                    "Ritav will restore '${pendingRemoteFileBackupRestore.relativePath}' from the protected backup on the paired desktop host. The current file must still match the SHA-256 recorded at apply time. Any newer edit causes the host to refuse the restore. This action replaces the current file with the backed-up original."
+                    "Project: ${pendingRemoteFileBackupRestore.projectPath}\nFile: '${pendingRemoteFileBackupRestore.relativePath}'\nRitav will restore this file from the protected backup on the paired desktop host. The current file must still match the SHA-256 recorded at apply time. Any newer edit causes the host to refuse the restore. This action replaces the current file with the backed-up original."
                 )
             },
             confirmButton = {
@@ -412,7 +431,8 @@ private fun RemoteOsDeviceCard(
     onRemove: () -> Unit,
     onExecute: (action: String, target: String) -> Unit,
     onPreviewFileEdit: (target: String) -> Unit,
-    onLoadFileBackups: (projectPath: String) -> Unit
+    onLoadFileBackups: (projectPath: String) -> Unit,
+    onLoadAllFileBackups: () -> Unit = {}
 ) {
     val glass = LocalRitavGlass.current
     var commandInput by remember(device.id) { mutableStateOf("") }
@@ -424,16 +444,19 @@ private fun RemoteOsDeviceCard(
     var showFileReadTrustDialog by remember(device.id) { mutableStateOf(false) }
     val detectedAdapterIds = device.hostAdapters?.map { it.id }?.toSet()
     val supportsVscodeWorkspaceInspection = device.hostAdapters?.any {
-        it.id == "vscode" && it.version in setOf("1.3.0", "1.4.0", "1.5.0", "1.6.0")
+        it.id == "vscode" && it.version in setOf("1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0")
     } == true
     val supportsVscodeFileRead = device.hostAdapters?.any {
-        it.id == "vscode" && it.version in setOf("1.4.0", "1.5.0", "1.6.0")
+        it.id == "vscode" && it.version in setOf("1.4.0", "1.5.0", "1.6.0", "1.7.0")
     } == true
     val supportsVscodeFileEditPreview = device.hostAdapters?.any {
-        it.id == "vscode" && it.version in setOf("1.5.0", "1.6.0")
+        it.id == "vscode" && it.version in setOf("1.5.0", "1.6.0", "1.7.0")
     } == true
     val supportsVscodeBackupRecovery = device.hostAdapters?.any {
-        it.id == "vscode" && it.version == "1.6.0"
+        it.id == "vscode" && it.version in setOf("1.6.0", "1.7.0")
+    } == true
+    val supportsVscodeHostWideBackupInventory = device.hostAdapters?.any {
+        it.id == "vscode" && it.version == "1.7.0"
     } == true
     val desktopPresets = remember(device.platform, detectedAdapterIds) {
         val catalog = DesktopIntegrationCatalog.forPlatform(device.platform)
@@ -715,7 +738,24 @@ private fun RemoteOsDeviceCard(
                                 Text("Find Protected Backups", style = MaterialTheme.typography.labelSmall)
                             }
                             Text(
-                                "Backup recovery is available on host adapter v1.6.0. Enter the approved absolute desktop project path; the host validates and canonicalizes it. The list contains metadata only; restoring requires a separate confirmation and the current file must still match the applied SHA-256.",
+                                "Per-project backup recovery is available on host adapter v1.6.0 or newer. Enter the approved absolute desktop project path; the host validates and canonicalizes it. The list contains metadata only; restoring requires a separate confirmation and the current file must still match the applied SHA-256.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            OutlinedButton(
+                                onClick = onLoadAllFileBackups,
+                                enabled = supportsVscodeHostWideBackupInventory && canUse(HostCapabilityScope.FILE_CONTENT_WRITE),
+                                modifier = Modifier.fillMaxWidth().testTag("find_all_approved_vscode_backups"),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text("Scan All Approved Projects", style = MaterialTheme.typography.labelSmall)
+                            }
+                            Text(
+                                if (supportsVscodeHostWideBackupInventory) {
+                                    "Host-wide inventory scans only existing canonical projects inside desktop-owner approved roots. It shows metadata only, up to 20 records; backups whose project has moved outside the approved roots are hidden."
+                                } else {
+                                    "Host-wide inventory requires desktop host adapter v1.7.0. Per-project recovery remains available on v1.6.0."
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
