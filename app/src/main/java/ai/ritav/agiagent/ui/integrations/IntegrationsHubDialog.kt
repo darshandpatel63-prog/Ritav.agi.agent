@@ -83,6 +83,8 @@ import ai.ritav.agiagent.data.SlackOAuthScope
 import ai.ritav.agiagent.data.GitLabOAuthCallbackBus
 import ai.ritav.agiagent.data.GitLabOAuthClient
 import ai.ritav.agiagent.data.GitLabOAuthScope
+import ai.ritav.agiagent.data.SlackReadOnlyAction
+import ai.ritav.agiagent.data.SlackReadOnlyActions
 import ai.ritav.agiagent.data.GitHubReadOnlyActions
 import ai.ritav.agiagent.data.GitLabReadOnlyAction
 import ai.ritav.agiagent.data.GitLabReadOnlyActions
@@ -213,6 +215,10 @@ fun IntegrationsHubDialog(
     var gitLabProjectId by remember { mutableStateOf("") }
     var gitLabActionError by remember { mutableStateOf<String?>(null) }
     var gitLabActionApplied by remember { mutableStateOf(false) }
+    var selectedSlackAction by remember { mutableStateOf(SlackReadOnlyAction.WORKSPACE_MEMBERS) }
+    var slackChannelIdInput by remember { mutableStateOf("") }
+    var slackActionError by remember { mutableStateOf<String?>(null) }
+    var slackActionApplied by remember { mutableStateOf(false) }
 
     // --- Tab 3: OpenAPI 3.x / Swagger 2.0 Importer State ---
     var openApiUrl by remember { mutableStateOf("") }
@@ -1201,7 +1207,14 @@ fun IntegrationsHubDialog(
                                 GitLabReadOnlyActions.isOfficialApiBaseUrl(it.baseUrl)
                         }
                         val gitLabActionLocked = gitLabActionApplied && selectedGitLabConnector != null
-                        val readOnlyActionLocked = githubActionLocked || gitLabActionLocked
+                        val selectedSlackConnector = savedIntegrations.firstOrNull {
+                            it.id == consoleConnectorId &&
+                                it.preset == BuiltInConnectorPreset.SLACK_WEB_API &&
+                                it.usesOAuthTokens &&
+                                SlackReadOnlyActions.isOfficialApiBaseUrl(it.baseUrl)
+                        }
+                        val slackActionLocked = slackActionApplied && selectedSlackConnector != null
+                        val readOnlyActionLocked = githubActionLocked || gitLabActionLocked || slackActionLocked
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1420,6 +1433,112 @@ fun IntegrationsHubDialog(
                                     }
                                 }
                             }
+                            if (selectedSlackConnector != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = ElectricCyan.copy(alpha = 0.08f),
+                                    border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.35f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(7.dp)
+                                    ) {
+                                        Text("Slack read-only shortcuts", style = MaterialTheme.typography.labelLarge, color = ElectricCyan, fontWeight = FontWeight.Bold)
+                                        Text(
+                                            "These official Web API shortcuts issue GET requests only. They list workspace members, public channels or recent messages from one public channel. They never send or change messages.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            SlackReadOnlyAction.entries.forEach { action ->
+                                                FilterChip(
+                                                    selected = selectedSlackAction == action,
+                                                    enabled = !slackActionApplied && action.requiredScope in selectedSlackConnector.oauthGrantedScopes,
+                                                    onClick = {
+                                                        selectedSlackAction = action
+                                                        slackActionApplied = false
+                                                        slackActionError = null
+                                                    },
+                                                    label = { Text(action.label, style = MaterialTheme.typography.labelSmall) }
+                                                )
+                                            }
+                                        }
+                                        if (selectedSlackAction.requiresChannelId) {
+                                            OutlinedTextField(
+                                                value = slackChannelIdInput,
+                                                onValueChange = {
+                                                    slackChannelIdInput = it.trim()
+                                                    slackActionError = null
+                                                    slackActionApplied = false
+                                                },
+                                                label = { Text("Public Slack channel ID") },
+                                                placeholder = { Text("C012ABCDEF3") },
+                                                singleLine = true,
+                                                enabled = !slackActionApplied,
+                                                modifier = Modifier.fillMaxWidth().testTag("slack_readonly_channel_id_input")
+                                            )
+                                        }
+                                        Text(
+                                            "Required granted scope: ${selectedSlackAction.requiredScope}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        if (selectedSlackAction.requiredScope !in selectedSlackConnector.oauthGrantedScopes) {
+                                            Text(
+                                                "This Slack connector did not grant the required scope. Reconnect and explicitly select it in Slack consent before using this shortcut.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = SolarAmber
+                                            )
+                                        }
+                                        if (slackActionApplied) {
+                                            Text(
+                                                "Applied as a locked GET request. Switch to Advanced Console only when you intentionally need a custom API call.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = VerifiedMint
+                                            )
+                                            OutlinedButton(
+                                                onClick = { slackActionApplied = false },
+                                                modifier = Modifier.testTag("slack_advanced_console_btn")
+                                            ) {
+                                                Text("Switch to Advanced Console", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        } else {
+                                            Button(
+                                                onClick = {
+                                                    SlackReadOnlyActions.buildPath(selectedSlackAction, slackChannelIdInput)
+                                                        .onSuccess { path ->
+                                                            consoleMethod = "GET"
+                                                            consoleHeaders = "Accept: application/json"
+                                                            consoleUrl = path
+                                                            consoleQuery = ""
+                                                            consoleBody = ""
+                                                            consoleGqlVars = ""
+                                                            consoleJsonPath = ""
+                                                            slackActionError = null
+                                                            slackActionApplied = true
+                                                        }
+                                                        .onFailure { error ->
+                                                            slackActionError = error.message ?: "Invalid Slack channel ID."
+                                                        }
+                                                },
+                                                enabled = selectedSlackAction.requiredScope in selectedSlackConnector.oauthGrantedScopes &&
+                                                    (!selectedSlackAction.requiresChannelId || slackChannelIdInput.isNotBlank()),
+                                                colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = Color.Black),
+                                                modifier = Modifier.testTag("apply_slack_readonly_action_btn")
+                                            ) {
+                                                Text("Apply Read-only Action", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                        slackActionError?.let { message ->
+                                            Text(message, style = MaterialTheme.typography.labelSmall, color = BiolumCoral)
+                                        }
+                                    }
+                                }
+                            }
                             if (readOnlyActionLocked) {
                                 Text("GET • Read-only shortcut locked", style = MaterialTheme.typography.labelSmall, color = VerifiedMint, fontWeight = FontWeight.Bold)
                             } else {
@@ -1451,6 +1570,8 @@ fun IntegrationsHubDialog(
                                             githubActionError = null
                                             gitLabActionApplied = false
                                             gitLabActionError = null
+                                            slackActionApplied = false
+                                            slackActionError = null
                                         },
                                         label = { Text("Direct URL", style = MaterialTheme.typography.labelSmall) }
                                     )
@@ -1466,6 +1587,8 @@ fun IntegrationsHubDialog(
                                                 githubActionError = null
                                                 gitLabActionApplied = false
                                                 gitLabActionError = null
+                                                slackActionApplied = false
+                                                slackActionError = null
                                             },
                                             label = { Text(conn.name, style = MaterialTheme.typography.labelSmall) }
                                         )

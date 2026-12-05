@@ -79,6 +79,7 @@ Delivered increments:
 - Owner-configured API presets for GitHub, GitLab, Figma, Slack, Microsoft Graph, Linear, Notion, Telegram and Discord, with credentials held in Android Keystore.
 - GitHub fixed GET-only shortcuts for repositories, repository details, issues, pull requests, commits, workflow runs, individual run details, jobs and artifact metadata.
 - GitLab fixed GET-only shortcuts for membership projects, created/assigned issues, created/assigned/review merge requests, project details, project issues/merge requests and pipeline metadata, locked to the official GitLab.com API origin.
+- Slack fixed GET-only shortcuts for workspace members, public channels and recent public-channel history, enabled only when the Slack OAuth token carries the exact required user scope and locked to the official Slack Web API origin.
 - An 18-target desktop launch catalog spanning IDEs, creative software, API clients, game engines and Steam, with controller and host-side capability checks.
 - Approved desktop project opening for supported IDEs and selected creative/game-engine project formats, constrained by owner-configured project roots.
 - Versioned VS Code workspace inspection v1.3.0, returning bounded file-path and size metadata only; it skips symlinks, common generated/dependency paths and likely credential files without reading or changing source contents.

@@ -96,6 +96,8 @@ def verify_personal_host_security() -> list[str]:
     github_readonly_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/GitHubReadOnlyActions.kt"
     gitlab_readonly_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/GitLabReadOnlyActions.kt"
     gitlab_readonly_test_path = ROOT / "app/src/test/java/ai/ritav/agiagent/data/GitLabReadOnlyActionsTest.kt"
+    slack_readonly_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/SlackReadOnlyActions.kt"
+    slack_readonly_test_path = ROOT / "app/src/test/java/ai/ritav/agiagent/data/SlackReadOnlyActionsTest.kt"
     oauth_pkce_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/OAuthPkce.kt"
     oauth_token_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/OAuthTokenClient.kt"
     github_device_oauth_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/GitHubDeviceOAuth.kt"
@@ -126,6 +128,8 @@ def verify_personal_host_security() -> list[str]:
     github_readonly = github_readonly_path.read_text(encoding="utf-8", errors="ignore") if github_readonly_path.exists() else ""
     gitlab_readonly = gitlab_readonly_path.read_text(encoding="utf-8", errors="ignore") if gitlab_readonly_path.exists() else ""
     gitlab_readonly_test = gitlab_readonly_test_path.read_text(encoding="utf-8", errors="ignore") if gitlab_readonly_test_path.exists() else ""
+    slack_readonly = slack_readonly_path.read_text(encoding="utf-8", errors="ignore") if slack_readonly_path.exists() else ""
+    slack_readonly_test = slack_readonly_test_path.read_text(encoding="utf-8", errors="ignore") if slack_readonly_test_path.exists() else ""
     oauth_pkce = oauth_pkce_path.read_text(encoding="utf-8", errors="ignore") if oauth_pkce_path.exists() else ""
     oauth_token = oauth_token_path.read_text(encoding="utf-8", errors="ignore") if oauth_token_path.exists() else ""
     github_device_oauth = github_device_oauth_path.read_text(encoding="utf-8", errors="ignore") if github_device_oauth_path.exists() else ""
@@ -208,6 +212,11 @@ def verify_personal_host_security() -> list[str]:
         "GitLab shortcuts bind only to the official GitLab.com API origin": "isOfficialApiBaseUrl" in gitlab_readonly and "https://gitlab.com/api/v4" in gitlab_readonly and "GitLabReadOnlyActions.isOfficialApiBaseUrl(it.baseUrl)" in integrations_ui,
         "GitLab UI locks approved shortcuts to GET with explicit advanced unlock": "gitLabActionApplied" in integrations_ui and 'consoleMethod = "GET"' in integrations_ui and 'consoleHeaders = "Accept: application/json"' in integrations_ui and "readOnly = readOnlyActionLocked" in integrations_ui and 'readOnly = readOnlyActionLocked,\n                                label = { Text("Headers' in integrations_ui and 'readOnly = readOnlyActionLocked,\n                                label = { Text("Query Params' in integrations_ui and "gitlab_advanced_console_btn" in integrations_ui,
         "GitLab shortcut tests reject malformed and non-canonical project IDs": "GitLabReadOnlyActionsTest" in gitlab_readonly_test and '"01"' in gitlab_readonly_test and '"%2F"' in gitlab_readonly_test and '"9223372036854775808"' in gitlab_readonly_test,
+        "Slack shortcuts use fixed GET-only methods and exact least-privilege scopes": all(value in slack_readonly for value in ["WORKSPACE_MEMBERS", "PUBLIC_CHANNELS", "PUBLIC_CHANNEL_HISTORY", "/users.list?limit=100", "/conversations.list?types=public_channel&exclude_archived=true&limit=100", "/conversations.history?channel=$normalized&limit=50", '"users:read"', '"channels:read"', '"channels:history"', 'Regex(\"^C[A-Z0-9]{8,31}$\")']),
+        "Slack shortcuts bind only to the official HTTPS API origin and a Slack OAuth connector": "isOfficialApiBaseUrl" in slack_readonly and "https://slack.com/api" in slack_readonly and "SlackReadOnlyActions.isOfficialApiBaseUrl(it.baseUrl)" in integrations_ui and "it.usesOAuthTokens" in integrations_ui,
+        "Slack shortcut UI locks method, URL, headers and query with explicit Advanced unlock": "slackActionApplied" in integrations_ui and 'consoleMethod = "GET"' in integrations_ui and 'consoleHeaders = "Accept: application/json"' in integrations_ui and "readOnly = readOnlyActionLocked" in integrations_ui and "slack_advanced_console_btn" in integrations_ui,
+        "Slack shortcut UI enforces selected OAuth scope before apply": "selectedSlackConnector.oauthGrantedScopes" in integrations_ui and "selectedSlackAction.requiredScope" in integrations_ui,
+        "Slack shortcut tests reject path/query injection and non-public channel IDs": "SlackReadOnlyActionsTest" in slack_readonly_test and '"C012ABCDEF3?limit=999"' in slack_readonly_test and '"D012ABCDEF3"' in slack_readonly_test and '"%43"' in slack_readonly_test,
         "GitHub shortcuts are available only for the official HTTPS API origin": "isOfficialApiBaseUrl" in github_readonly and "https://api.github.com" in github_readonly and "isOfficialApiBaseUrl(it.baseUrl)" in integrations_ui,
         "GitHub workflow runs use the read-only Actions permission": 'Actions: read' in github_readonly and "RECENT_WORKFLOW_RUNS" in github_readonly and "/actions/runs?per_page=20" in github_readonly,
         "GitHub workflow run details validate positive numeric IDs": "WORKFLOW_RUN_DETAILS" in github_readonly and "workflowRunId.trim().toLongOrNull()" in github_readonly and "numericRunId <= 0L" in github_readonly and "/actions/runs/$numericRunId" in github_readonly,

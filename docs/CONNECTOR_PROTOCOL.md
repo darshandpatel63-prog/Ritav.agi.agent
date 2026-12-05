@@ -131,6 +131,25 @@ Official references:
 - https://docs.gitlab.com/api/rest/authentication/
 - https://docs.gitlab.com/integration/oauth_provider/
 
+## Slack read-only shortcuts
+
+When an official Slack OAuth user-token connector is selected in the API Console, Ritav offers fixed GET-only shortcuts. The action is available only for `https://slack.com/api`, and each action is enabled only when the connected token's granted scopes contain its exact required scope.
+
+| Shortcut | Endpoint | Required user scope |
+|---|---|---|
+| Workspace members | `GET /users.list?limit=100` | `users:read` |
+| Public channels | `GET /conversations.list?types=public_channel&exclude_archived=true&limit=100` | `channels:read` |
+| Recent public-channel messages | `GET /conversations.history?channel={channel_id}&limit=50` | `channels:history` |
+
+The history shortcut accepts only a Slack public-channel ID beginning with `C` and followed by uppercase letters/numbers. It cannot address private groups or direct messages. The users list does not request the separate `users:read.email` scope. The builder returns only a fixed relative path; the user cannot supply a method, origin or arbitrary query parameters. Applying a shortcut locks the console to GET and resets custom headers to `Accept: application/json`; headers, URL and query remain read-only until the owner explicitly switches to Advanced Console.
+
+These shortcuts do not send messages, create/archive channels, join/leave conversations, alter user profiles, read private-group/DM history, or request additional OAuth scopes. A shortcut still remains constrained by the scope the user granted during Slack consent and the user's conversation membership.
+
+Official references:
+- https://docs.slack.dev/reference/methods/users.list/
+- https://docs.slack.dev/reference/methods/conversations.list/
+- https://docs.slack.dev/reference/methods/conversations.history/
+
 ## GitHub read-only shortcuts
 
 When a GitHub connector is selected in the API Console, Ritav offers fixed GET-only shortcuts:
