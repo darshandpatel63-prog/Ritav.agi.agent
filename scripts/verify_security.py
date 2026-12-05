@@ -110,7 +110,7 @@ def verify_personal_host_security() -> list[str]:
     desktop_adapters = desktop_adapters_path.read_text(encoding="utf-8", errors="ignore") if desktop_adapters_path.exists() else ""
     vscode_inspector = desktop_adapters.partition("const MAX_VSCODE_INSPECTION_FILES")[2].partition("const VSCODE_SECRET_PREFIXES")[0]
     vscode_file_reader = desktop_adapters.partition("const VSCODE_SECRET_PREFIXES")[2].partition("/// Opens a structured")[0]
-    vscode_edit_preview = desktop_adapters.partition("fn build_vscode_file_edit_preview")[2].partition("/// Opens a structured")[0]
+    vscode_edit_preview = desktop_adapters.partition("const MAX_VSCODE_FILE_EDIT_REQUEST_BYTES")[2].partition("/// Opens a structured")[0]
     computer_use = computer_use_path.read_text(encoding="utf-8", errors="ignore") if computer_use_path.exists() else ""
     connector_engine = connector_engine_path.read_text(encoding="utf-8", errors="ignore") if connector_engine_path.exists() else ""
     slack_oauth = slack_oauth_path.read_text(encoding="utf-8", errors="ignore") if slack_oauth_path.exists() else ""
