@@ -657,7 +657,7 @@ enum class HostCapabilityScope(val label: String) {
     SYSTEM_TELEMETRY("System Telemetry"),
     FILE_WORKSPACE("Workspace Files"),
     FILE_CONTENT_READ("Read Project File Contents"),
-    FILE_CONTENT_WRITE("Preview Project File Edits"),
+    FILE_CONTENT_WRITE("Edit Project Files"),
     BROWSER_CONTROL("Browser Actions")
 }
 
