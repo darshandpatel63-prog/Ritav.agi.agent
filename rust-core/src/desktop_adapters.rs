@@ -1303,6 +1303,154 @@ pub fn apply_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
         .map_err(|_| "File was applied and verified, but the success response could not be encoded.".to_string())
 }
 
+
+const MAX_VSCODE_BACKUP_LIST_REQUEST_BYTES: usize = 4 * 1024;
+
+/// Lists backup metadata for one owner-approved VS Code workspace. File contents never leave the host.
+pub fn list_vscode_file_backups(raw_payload: &str) -> Result<String, String> {
+    if raw_payload.len() > MAX_VSCODE_BACKUP_LIST_REQUEST_BYTES {
+        return Err("VS Code backup-list request exceeds the size limit.".to_string());
+    }
+    let payload: serde_json::Value = serde_json::from_str(raw_payload)
+        .map_err(|_| "VS Code backup-list request must be valid JSON.".to_string())?;
+    let object = payload.as_object()
+        .ok_or_else(|| "VS Code backup-list request must be a JSON object.".to_string())?;
+    if object.len() != 2 || object.keys().any(|key| key != "adapterId" && key != "projectPath") {
+        return Err("Backup listing accepts only adapterId and projectPath.".to_string());
+    }
+    if object.get("adapterId").and_then(serde_json::Value::as_str) != Some("vscode") {
+        return Err("Backup listing is currently supported only for VS Code.".to_string());
+    }
+    let requested_project = object.get("projectPath").and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "Approved project path is required.".to_string())?;
+    if requested_project.trim().is_empty() {
+        return Err("Approved project path is required.".to_string());
+    }
+
+    let roots = env::var_os("RITAV_ALLOWED_PROJECT_ROOTS")
+        .map(|value| env::split_paths(&value).collect::<Vec<_>>())
+        .unwrap_or_default();
+    if roots.is_empty() {
+        return Err("Desktop owner has not configured RITAV_ALLOWED_PROJECT_ROOTS.".to_string());
+    }
+    let project = validate_project_path("vscode", requested_project, &roots)?;
+    let backup_directory = vscode_file_backup_directory(&project)?;
+    let now_ms = current_unix_time_ms()?;
+    let mut scanned = 0usize;
+    let mut items: Vec<serde_json::Value> = Vec::new();
+
+    for entry in fs::read_dir(&backup_directory)
+        .map_err(|_| "Could not enumerate the protected backup directory.".to_string())?
+    {
+        scanned += 1;
+        if scanned > MAX_VSCODE_BACKUP_SCAN_ENTRIES {
+            return Err("Protected backup directory has too many entries to list safely.".to_string());
+        }
+        let entry = entry.map_err(|_| "Could not inspect a protected backup entry.".to_string())?;
+        let path = entry.path();
+        let Some(file_name) = entry.file_name().to_str().map(str::to_string) else { continue; };
+        let Some((backup_id, extension)) = file_name.rsplit_once('.') else { continue; };
+        if extension != "json" { continue; }
+        if !is_vscode_sha256(backup_id) {
+            return Err("Protected backup directory contains an unexpected manifest filename.".to_string());
+        }
+        let manifest_metadata = fs::symlink_metadata(&path)
+            .map_err(|_| "Could not inspect a protected rollback record.".to_string())?;
+        if manifest_metadata.file_type().is_symlink() || !manifest_metadata.is_file()
+            || manifest_metadata.len() > BACKUP_MANIFEST_MAX_BYTES
+        {
+            return Err("A protected rollback record is unsafe or exceeds its size limit.".to_string());
+        }
+        let manifest_bytes = read_vscode_file_bounded(
+            &path,
+            BACKUP_MANIFEST_MAX_BYTES,
+            "Protected rollback record"
+        )?;
+        let manifest: serde_json::Value = serde_json::from_slice(&manifest_bytes)
+            .map_err(|_| "A protected rollback record is invalid.".to_string())?;
+        let manifest_object = manifest.as_object()
+            .ok_or_else(|| "A protected rollback record is invalid.".to_string())?;
+        if manifest_object.len() != 8
+            || manifest.get("backupVersion").and_then(serde_json::Value::as_str) != Some("1.0.0")
+            || manifest.get("adapterId").and_then(serde_json::Value::as_str) != Some("vscode")
+            || manifest.get("backupId").and_then(serde_json::Value::as_str) != Some(backup_id)
+        {
+            return Err("A protected rollback record does not match its filename.".to_string());
+        }
+        if manifest.get("projectPath").and_then(serde_json::Value::as_str)
+            != Some(project.to_string_lossy().as_ref())
+        {
+            continue;
+        }
+        let created_at = manifest.get("createdAtUnixMs").and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| "A protected rollback record has an invalid creation timestamp.".to_string())?;
+        if now_ms.saturating_sub(created_at) > MAX_VSCODE_BACKUP_AGE_MS {
+            continue;
+        }
+        let relative_path = manifest.get("relativePath").and_then(serde_json::Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| "A protected rollback record has an invalid relative path.".to_string())?;
+        let base_sha = manifest.get("baseSha256").and_then(serde_json::Value::as_str)
+            .filter(|value| is_vscode_sha256(value))
+            .ok_or_else(|| "A protected rollback record has an invalid original hash.".to_string())?;
+        let replacement_sha = manifest.get("replacementSha256").and_then(serde_json::Value::as_str)
+            .filter(|value| is_vscode_sha256(value))
+            .ok_or_else(|| "A protected rollback record has an invalid applied hash.".to_string())?;
+
+        let backup_path = backup_directory.join(format!("{backup_id}.bak"));
+        let backup_metadata = fs::symlink_metadata(&backup_path)
+            .map_err(|_| "A protected backup data file is missing.".to_string())?;
+        if backup_metadata.file_type().is_symlink() || !backup_metadata.is_file()
+            || backup_metadata.len() > MAX_VSCODE_FILE_READ_BYTES
+        {
+            return Err("A protected backup data file is unsafe or exceeds its size limit.".to_string());
+        }
+        let backup_bytes = read_vscode_file_bounded(
+            &backup_path,
+            MAX_VSCODE_FILE_READ_BYTES,
+            "Protected backup file"
+        )?;
+        if format!("{:x}", Sha256::digest(&backup_bytes)) != base_sha {
+            return Err("A protected backup failed its original SHA-256 integrity check.".to_string());
+        }
+
+        let current_status = match resolve_vscode_file_path(&project, relative_path) {
+            Ok(file) => match read_vscode_file_bounded(&file, MAX_VSCODE_FILE_READ_BYTES, "Current project file") {
+                Ok(bytes) if format!("{:x}", Sha256::digest(&bytes)) == replacement_sha => "ready",
+                Ok(_) => "changed",
+                Err(_) => "missing-or-unreadable",
+            },
+            Err(_) => "missing-or-unreadable",
+        };
+        items.push(serde_json::json!({
+            "backupId": backup_id,
+            "projectPath": project.to_string_lossy(),
+            "relativePath": relative_path,
+            "baseSha256": base_sha,
+            "replacementSha256": replacement_sha,
+            "createdAtUnixMs": created_at,
+            "canRollback": current_status == "ready",
+            "status": current_status
+        }));
+        if items.len() > MAX_VSCODE_BACKUP_RECORDS {
+            return Err("Protected backup listing exceeds the maximum record count.".to_string());
+        }
+    }
+
+    items.sort_by(|left, right| {
+        right.get("createdAtUnixMs").and_then(serde_json::Value::as_u64)
+            .unwrap_or(0)
+            .cmp(&left.get("createdAtUnixMs").and_then(serde_json::Value::as_u64).unwrap_or(0))
+    });
+    serde_json::to_string(&serde_json::json!({
+        "backupListVersion": "1.0.0",
+        "adapterId": "vscode",
+        "projectPath": project.to_string_lossy(),
+        "count": items.len(),
+        "items": items
+    })).map_err(|_| "Could not encode the protected backup listing.".to_string())
+}
+
 fn parse_vscode_file_rollback_request(raw_payload: &str) -> Result<(String, String, String, String, String), String> {
     if raw_payload.len() > 4_096 {
         return Err("VS Code rollback request exceeds the size limit.".to_string());
