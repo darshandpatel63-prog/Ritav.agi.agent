@@ -156,7 +156,13 @@ fun MultiOsRemoteControlSection(
                 }
             },
             title = {
-                Text(if (pendingFileEditPreview.backupId == null) "Review VS Code edit preview" else "VS Code edit applied")
+                Text(
+                    when {
+                        pendingFileEditPreview.backupId != null -> "VS Code edit applied"
+                        pendingFileEditPreview.applyAttempted && !pendingFileEditPreview.isApplying -> "Check apply / recover"
+                        else -> "Review VS Code edit preview"
+                    }
+                )
             },
             text = {
                 Column(
@@ -164,7 +170,11 @@ fun MultiOsRemoteControlSection(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        if (pendingFileEditPreview.backupId == null) "PREVIEW ONLY • NO FILE HAS BEEN CHANGED" else "APPLIED • SHA-256 VERIFIED • BACKUP READY",
+                        when {
+                            pendingFileEditPreview.backupId != null -> "APPLIED • SHA-256 VERIFIED • BACKUP READY"
+                            pendingFileEditPreview.applyAttempted -> "APPLY RESULT NOT VERIFIED • RECOVERY AVAILABLE"
+                            else -> "PREVIEW ONLY • NO FILE HAS BEEN CHANGED"
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Bold
@@ -183,7 +193,10 @@ fun MultiOsRemoteControlSection(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        if (pendingFileEditPreview.backupId == null) {
+                        if (pendingFileEditPreview.backupId == null && pendingFileEditPreview.applyAttempted) {
+                            "The apply request was sent but Android did not receive a verifiable result. Operation ID: " + pendingFileEditPreview.operationId +
+                                "\nUse Check / Roll Back. The host restores only if its protected backup exists and the file still matches the proposed SHA-256; otherwise it refuses."
+                        } else if (pendingFileEditPreview.backupId == null) {
                             "No file has changed yet. Apply requires a fresh confirmation; the preview expires after two minutes. The desktop host rechecks both SHA-256 values and creates a protected backup before replacing the file."
                         } else {
                             "The file was applied and verified. Backup ID: " + pendingFileEditPreview.backupId +
@@ -195,7 +208,22 @@ fun MultiOsRemoteControlSection(
                 }
             },
             confirmButton = {
-                if (pendingFileEditPreview.backupId == null && pendingFileEditPreview.applySupported) {
+                if (pendingFileEditPreview.backupId != null ||
+                    (pendingFileEditPreview.applyAttempted && !pendingFileEditPreview.isApplying)) {
+                    OutlinedButton(
+                        onClick = onRollbackFileEdit,
+                        enabled = !pendingFileEditPreview.isApplying && !pendingFileEditPreview.isRollingBack,
+                        modifier = Modifier.testTag("rollback_vscode_edit")
+                    ) {
+                        Text(
+                            when {
+                                pendingFileEditPreview.isRollingBack -> "Restoring…"
+                                pendingFileEditPreview.backupId == null -> "Check / Roll Back"
+                                else -> "Rollback to Original"
+                            }
+                        )
+                    }
+                } else if (pendingFileEditPreview.applySupported) {
                     Button(
                         onClick = onApplyFileEdit,
                         enabled = !pendingFileEditPreview.isApplying && !pendingFileEditPreview.isRollingBack,
@@ -203,20 +231,12 @@ fun MultiOsRemoteControlSection(
                     ) {
                         Text(if (pendingFileEditPreview.isApplying) "Applying…" else "Apply Reviewed Edit")
                     }
-                } else if (pendingFileEditPreview.backupId == null) {
+                } else {
                     Text(
                         "Preview only — update desktop host to v1.6.0 for Apply/Rollback",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                } else {
-                    OutlinedButton(
-                        onClick = onRollbackFileEdit,
-                        enabled = !pendingFileEditPreview.isApplying && !pendingFileEditPreview.isRollingBack,
-                        modifier = Modifier.testTag("rollback_vscode_edit")
-                    ) {
-                        Text(if (pendingFileEditPreview.isRollingBack) "Restoring…" else "Rollback to Original")
-                    }
                 }
             },
             dismissButton = {
