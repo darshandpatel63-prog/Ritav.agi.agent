@@ -1932,14 +1932,16 @@ mod tests {
             "projectPath": "/tmp/project",
             "relativePath": "src/main.rs",
             "backupId": "d".repeat(64),
-            "expectedCurrentSha256": "e".repeat(64)
+            "expectedCurrentSha256": "e".repeat(64),
+            "originalSha256": "f".repeat(64)
         }).to_string();
         let parsed = parse_vscode_file_rollback_request(&valid).unwrap();
         assert_eq!(parsed, (
             "/tmp/project".to_string(),
             "src/main.rs".to_string(),
             "d".repeat(64),
-            "e".repeat(64)
+            "e".repeat(64),
+            "f".repeat(64)
         ));
 
         let mut extra: serde_json::Value = serde_json::from_str(&valid).unwrap();
