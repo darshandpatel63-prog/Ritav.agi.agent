@@ -335,7 +335,7 @@ Adapter v1.6.0 extends the v1.5 preview flow with two separate host routes: appl
 
 ## VS Code host-persisted backup discovery and recovery manager (adapter v1.7.0)
 
-The Android controller can discover backups after an app restart without saving file content or backup IDs to workspace history. Discovery is scoped to one project at a time and is not an agent/workflow tool.
+The Android controller can discover host-persisted backups after an app restart without saving file content or backup IDs to workspace history. Adapter v1.6.0 supports explicit per-project discovery; adapter v1.7.0 adds host-wide metadata discovery across the desktop owner's currently approved project roots. Neither flow is exposed as an agent/workflow tool.
 
 - The host exposes `POST /api/control/list-project-file-backups`, separately gated by the default-denied `file-content-write` owner capability and the Android **Edit Project Files** controller grant. The request accepts exactly `adapterId: "vscode"` and `projectPath`, which must resolve inside `RITAV_ALLOWED_PROJECT_ROOTS`. The response echoes `requestedProjectPath` and separately returns the host-canonical `projectPath`; Android requires the echoed value to match the request and binds every listed record to the canonical value.
 - The response contains at most 20 metadata entries: backup ID, canonical project path, safe relative path, original and applied SHA-256, creation time, status and `canRollback`. It never includes the backup file contents. The host verifies each manifest, backup file type/size and original backup SHA-256 before including an entry. Only entries for the exact requested canonical project are returned.
