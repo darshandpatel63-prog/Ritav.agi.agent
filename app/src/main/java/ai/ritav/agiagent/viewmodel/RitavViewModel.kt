@@ -4180,7 +4180,12 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             val previewText = preview.optString("preview")
             val baseSha = preview.optString("baseSha256")
             val replacementSha = preview.optString("replacementSha256")
-            if (previewText.isBlank() || !baseSha.matches(Regex("^[a-f0-9]{64}$")) ||
+            val responsePath = preview.optString("relativePath")
+            if (preview.optString("adapterId") != "vscode" ||
+                preview.optBoolean("writePerformed", true) ||
+                responsePath != relativePath ||
+                previewText.isBlank() ||
+                !baseSha.matches(Regex("^[a-f0-9]{64}$")) ||
                 !replacementSha.matches(Regex("^[a-f0-9]{64}$"))
             ) {
                 showBanner("The desktop host preview did not pass its integrity checks.")
