@@ -4439,6 +4439,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                 require(response.optString("backupListVersion") == "1.0.0")
                 require(response.optString("projectPath") == cleanProjectPath)
                 require(items != null && items.length() <= 20)
+                require(response.optInt("count", -1) == items!!.length())
                 val records = ArrayList<RemoteFileBackupRecord>(items!!.length())
                 val seenIds = mutableSetOf<String>()
                 for (index in 0 until items.length()) {
@@ -4450,19 +4451,21 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                     val appliedSha = item.optString("replacementSha256")
                     val createdAt = item.optLong("createdAtUnixMs", 0L)
                     val status = item.optString("status")
+                    val canRollback = item.optBoolean("canRollback", false)
                     require(id.matches(Regex("^[a-f0-9]{64}$")))
                     require(seenIds.add(id))
                     require(itemProjectPath == response.optString("projectPath"))
                     require(
                         relativePath.isNotBlank() &&
                             !relativePath.startsWith("/") &&
-                            !relativePath.contains("\\\\") &&
+                            !relativePath.contains("\\") &&
                             relativePath.split("/").none { it == "." || it == ".." || it.startsWith(".") }
                     )
                     require(originalSha.matches(Regex("^[a-f0-9]{64}$")))
                     require(appliedSha.matches(Regex("^[a-f0-9]{64}$")))
                     require(createdAt > 0L)
                     require(status in setOf("ready", "changed", "missing-or-unreadable"))
+                    require(canRollback == (status == "ready"))
                     records += RemoteFileBackupRecord(
                         deviceId = deviceId,
                         projectPath = itemProjectPath,
@@ -4471,7 +4474,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                         originalSha256 = originalSha,
                         appliedSha256 = appliedSha,
                         createdAtMs = createdAt,
-                        canRollback = item.optBoolean("canRollback", false) && status == "ready",
+                        canRollback = canRollback,
                         status = status
                     )
                 }
