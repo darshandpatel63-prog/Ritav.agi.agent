@@ -559,7 +559,7 @@ private fun RemoteOsDeviceCard(
                                 Text("Preview Proposed File Edit (no write)", style = MaterialTheme.typography.labelSmall)
                             }
                             Text(
-                                "Requires the separate Preview Project File Edits controller grant and file-content-write desktop-owner grant. Preview only: one existing UTF-8 file, maximum 16 KiB current file and 8 KiB proposed content. No file is changed.",
+                                "Requires the separate Edit Project Files controller grant and file-content-write desktop-owner grant. Preview only: one existing UTF-8 file, maximum 16 KiB current file and 8 KiB proposed content. No file is changed.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
