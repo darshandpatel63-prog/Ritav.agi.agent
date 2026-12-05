@@ -912,12 +912,12 @@ mod tests {
         fs::write(root.join("binary.rs"), b"safe\0binary").unwrap();
         fs::write(root.join("large.rs"), vec![b'a'; MAX_VSCODE_FILE_READ_BYTES as usize + 1]).unwrap();
         let secret_like = format!("{}{}", "ghp_", "x".repeat(24));
-        fs::write(root.join("credential.rs"), secret_like).unwrap();
+        fs::write(root.join("sample.rs"), secret_like).unwrap();
         let project = fs::canonicalize(&root).unwrap();
 
         assert!(read_vscode_file_from_workspace(&project, "binary.rs").is_err());
         assert!(read_vscode_file_from_workspace(&project, "large.rs").is_err());
-        assert!(read_vscode_file_from_workspace(&project, "credential.rs").is_err());
+        assert!(read_vscode_file_from_workspace(&project, "sample.rs").is_err());
         let _ = fs::remove_dir_all(root);
     }
 
