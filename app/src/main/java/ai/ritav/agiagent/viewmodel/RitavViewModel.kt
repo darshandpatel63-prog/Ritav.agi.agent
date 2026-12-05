@@ -4315,6 +4315,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             .put("relativePath", pending.relativePath)
             .put("backupId", backupId)
             .put("expectedCurrentSha256", pending.replacementSha256)
+            .put("originalSha256", pending.sourceSha256)
             .toString()
         val outbound = SecurityEngine.inspectOutboundText("rollback-project-file-edit $target")
         if (!outbound.allowed) {
@@ -4343,8 +4344,10 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                 showBanner("The rollback response could not be verified. Inspect the desktop file before taking another action.")
                 return@launch
             }
+            val alreadyRestored = rollback.optBoolean("alreadyRestored", false)
+            val writePerformed = rollback.optBoolean("writePerformed", false)
             val valid = rollback.optString("adapterId") == "vscode" &&
-                rollback.optBoolean("writePerformed", false) &&
+                (writePerformed || alreadyRestored) &&
                 rollback.optBoolean("verified", false) &&
                 !rollback.optBoolean("rollbackAvailable", true) &&
                 rollback.optString("relativePath") == pending.relativePath &&
@@ -4357,7 +4360,13 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             _uiState.update { it.copy(pendingRemoteFileEditPreview = null) }
-            showBanner("Original file restored and SHA-256 verified. The one-use rollback backup was consumed.")
+            showBanner(
+                if (alreadyRestored) {
+                    "Original file was already restored and SHA-256 verified. Any remaining one-use rollback record was cleaned."
+                } else {
+                    "Original file restored and SHA-256 verified. The one-use rollback backup was consumed."
+                }
+            )
         }
     }
 
