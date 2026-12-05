@@ -54,6 +54,9 @@ import ai.ritav.agiagent.domain.HostCapabilityScope
 import ai.ritav.agiagent.domain.RemoteDeviceBridgeConfig
 import ai.ritav.agiagent.domain.RemoteOsPlatform
 import ai.ritav.agiagent.viewmodel.PendingRemoteFileEditPreview
+import ai.ritav.agiagent.viewmodel.RemoteFileBackupRecord
+import java.text.DateFormat
+import java.util.Date
 import ai.ritav.agiagent.ui.components.LiveStatusBeacon
 import ai.ritav.agiagent.ui.components.ProMaxSectionHeader
 import ai.ritav.agiagent.ui.components.SpatialGlassCard
@@ -78,10 +81,21 @@ fun MultiOsRemoteControlSection(
     onApplyFileEdit: () -> Unit = {},
     onRollbackFileEdit: () -> Unit = {},
     onDismissFileEditPreview: () -> Unit = {},
+    remoteFileBackups: List<RemoteFileBackupRecord> = emptyList(),
+    backupRecoveryDeviceId: String? = null,
+    backupRecoveryProjectPath: String = "",
+    isLoadingRemoteFileBackups: Boolean = false,
+    pendingRemoteFileBackupRestore: RemoteFileBackupRecord? = null,
+    isRestoringRemoteFileBackup: Boolean = false,
+    onLoadRemoteFileBackups: (deviceId: String, projectPath: String) -> Unit = { _, _ -> },
+    onRequestBackupRestore: (backupId: String) -> Unit = {},
+    onConfirmBackupRestore: () -> Unit = {},
+    onDismissBackupRestore: () -> Unit = {},
     onOpenPersonalHostStudio: (() -> Unit)? = null
 ) {
     val glass = LocalRitavGlass.current
     var showAddDialog by remember { mutableStateOf(false) }
+    var showBackupRecoveryDialog by remember { mutableStateOf(false) }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         ProMaxSectionHeader(
@@ -141,12 +155,140 @@ fun MultiOsRemoteControlSection(
                     onPing = { onPingDevice(device.id) },
                     onRemove = { onRemoveDevice(device.id) },
                     onExecute = { action, target -> onExecuteAction(device.id, action, target) },
-                    onPreviewFileEdit = { target -> onPreviewFileEdit(device.id, target) }
+                    onPreviewFileEdit = { target -> onPreviewFileEdit(device.id, target) },
+                    onLoadFileBackups = { projectPath ->
+                        showBackupRecoveryDialog = true
+                        onLoadRemoteFileBackups(device.id, projectPath)
+                    }
                 )
             }
         }
     }
 
+
+    if (showBackupRecoveryDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isLoadingRemoteFileBackups) showBackupRecoveryDialog = false },
+            title = { Text("Protected VS Code backups") },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        "Host: " + (devices.firstOrNull { it.id == backupRecoveryDeviceId }?.name ?: "Paired desktop") +
+                            "\nProject: " + backupRecoveryProjectPath,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (isLoadingRemoteFileBackups) {
+                        Text("Loading backup records from the desktop host…", style = MaterialTheme.typography.bodySmall)
+                    } else if (remoteFileBackups.isEmpty()) {
+                        Text("No protected backups were found for this approved project.", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        remoteFileBackups.forEach { backup ->
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Text(
+                                        backup.relativePath,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        "Saved: " + DateFormat.getDateTimeInstance().format(Date(backup.createdAtMs)),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        "Original SHA-256: " + backup.originalSha256.take(16) +
+                                            "\nApplied SHA-256: " + backup.appliedSha256.take(16) + "…",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        when (backup.status) {
+                                            "ready" -> "Ready — current file still matches the applied hash"
+                                            "changed" -> "Restore blocked — the file has changed since this backup"
+                                            else -> "Restore blocked — the source file is missing or unreadable"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (backup.canRollback) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                                    )
+                                    OutlinedButton(
+                                        onClick = { onRequestBackupRestore(backup.backupId) },
+                                        enabled = backup.canRollback && !isLoadingRemoteFileBackups && !isRestoringRemoteFileBackup,
+                                        modifier = Modifier.fillMaxWidth().testTag("restore_remote_file_backup_${backup.backupId.take(8)}")
+                                    ) {
+                                        Text("Restore Original")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Text(
+                        "Only backup metadata is downloaded. The backup file itself stays on the desktop host. Restore rechecks the current file hash and refuses to overwrite newer edits.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { showBackupRecoveryDialog = false },
+                    enabled = !isLoadingRemoteFileBackups
+                ) {
+                    Text("Close")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        backupRecoveryDeviceId?.let { onLoadRemoteFileBackups(it, backupRecoveryProjectPath) }
+                    },
+                    enabled = !isLoadingRemoteFileBackups && backupRecoveryDeviceId != null
+                ) {
+                    Text("Refresh")
+                }
+            }
+        )
+    }
+
+    if (pendingRemoteFileBackupRestore != null) {
+        AlertDialog(
+            onDismissRequest = { if (!isRestoringRemoteFileBackup) onDismissBackupRestore() },
+            title = { Text("Restore this original file?") },
+            text = {
+                Text(
+                    "Ritav will restore '${pendingRemoteFileBackupRestore.relativePath}' from the protected backup on the paired desktop host. The current file must still match the SHA-256 recorded at apply time. Any newer edit causes the host to refuse the restore. This action replaces the current file with the backed-up original."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = onConfirmBackupRestore,
+                    enabled = !isRestoringRemoteFileBackup,
+                    modifier = Modifier.testTag("confirm_remote_file_backup_restore")
+                ) {
+                    Text(if (isRestoringRemoteFileBackup) "Restoring…" else "Restore Original")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = onDismissBackupRestore,
+                    enabled = !isRestoringRemoteFileBackup
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 
     if (pendingFileEditPreview != null) {
         AlertDialog(
@@ -269,7 +411,8 @@ private fun RemoteOsDeviceCard(
     onPing: () -> Unit,
     onRemove: () -> Unit,
     onExecute: (action: String, target: String) -> Unit,
-    onPreviewFileEdit: (target: String) -> Unit
+    onPreviewFileEdit: (target: String) -> Unit,
+    onLoadFileBackups: (projectPath: String) -> Unit
 ) {
     val glass = LocalRitavGlass.current
     var commandInput by remember(device.id) { mutableStateOf("") }
@@ -288,6 +431,9 @@ private fun RemoteOsDeviceCard(
     } == true
     val supportsVscodeFileEditPreview = device.hostAdapters?.any {
         it.id == "vscode" && it.version in setOf("1.5.0", "1.6.0")
+    } == true
+    val supportsVscodeBackupRecovery = device.hostAdapters?.any {
+        it.id == "vscode" && it.version == "1.6.0"
     } == true
     val desktopPresets = remember(device.platform, detectedAdapterIds) {
         val catalog = DesktopIntegrationCatalog.forPlatform(device.platform)
@@ -558,6 +704,21 @@ private fun RemoteOsDeviceCard(
                             ) {
                                 Text("Preview Proposed File Edit (no write)", style = MaterialTheme.typography.labelSmall)
                             }
+                            OutlinedButton(
+                                onClick = { onLoadFileBackups(projectPathInput.trim()) },
+                                enabled = supportsVscodeBackupRecovery &&
+                                    projectPathInput.isNotBlank() &&
+                                    canUse(HostCapabilityScope.FILE_CONTENT_WRITE),
+                                modifier = Modifier.fillMaxWidth().testTag("find_vscode_file_backups"),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text("Find Protected Backups", style = MaterialTheme.typography.labelSmall)
+                            }
+                            Text(
+                                "Backup recovery is available on host adapter v1.6.0. It lists metadata only; restoring a backup requires a separate confirmation and the current file must still match the applied SHA-256.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                             Text(
                                 "Requires the separate Edit Project Files controller grant and file-content-write desktop-owner grant. Preview only: one existing UTF-8 file, maximum 16 KiB current file and 8 KiB proposed content. No file is changed.",
                                 style = MaterialTheme.typography.labelSmall,
