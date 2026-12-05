@@ -932,7 +932,7 @@ fn atomic_replace_vscode_file(
     }
 
     let revalidated = resolve_vscode_file_path(project, relative_path)?;
-    if revalidated != target {
+    if revalidated.as_path() != target {
         let _ = fs::remove_file(&temporary);
         return Err("Selected file path changed during replacement preparation.".to_string());
     }
@@ -1106,7 +1106,7 @@ pub fn apply_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
         .map_err(|_| "File was applied and verified, but the success response could not be encoded.".to_string())
 }
 
-fn parse_vscode_file_rollback_request(raw_payload: &str) -> Result<(String, String, String, String, String), String> {
+fn parse_vscode_file_rollback_request(raw_payload: &str) -> Result<(String, String, String, String), String> {
     if raw_payload.len() > 4_096 {
         return Err("VS Code rollback request exceeds the size limit.".to_string());
     }
@@ -1135,12 +1135,12 @@ fn parse_vscode_file_rollback_request(raw_payload: &str) -> Result<(String, Stri
     {
         return Err("Rollback path or SHA-256 values are invalid.".to_string());
     }
-    Ok((project, relative, backup_id, expected_sha, "vscode".to_string()))
+    Ok((project, relative, backup_id, expected_sha))
 }
 
 /// Restores a one-use protected backup only when the file still matches the applied SHA.
 pub fn rollback_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
-    let (requested_project, relative_path, backup_id, expected_current_sha, _adapter_id) =
+    let (requested_project, relative_path, backup_id, expected_current_sha) =
         parse_vscode_file_rollback_request(raw_payload)?;
     let roots = env::var_os("RITAV_ALLOWED_PROJECT_ROOTS")
         .map(|value| env::split_paths(&value).collect::<Vec<_>>())
@@ -1190,8 +1190,15 @@ pub fn rollback_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
     {
         return Err("Protected backup file is unsafe or exceeds its size limit.".to_string());
     }
-    let original = fs::read(&backup_path)
+    let mut backup_reader = File::open(&backup_path)
+        .map_err(|_| "Protected backup file could not be opened.".to_string())?
+        .take(MAX_VSCODE_FILE_READ_BYTES + 1);
+    let mut original = Vec::with_capacity(MAX_VSCODE_FILE_READ_BYTES as usize);
+    backup_reader.read_to_end(&mut original)
         .map_err(|_| "Protected backup file could not be read.".to_string())?;
+    if original.len() as u64 > MAX_VSCODE_FILE_READ_BYTES {
+        return Err("Protected backup grew beyond the 16 KiB rollback limit.".to_string());
+    }
     if format!("{:x}", Sha256::digest(&original)) != base_sha {
         return Err("Protected backup integrity check failed; rollback was refused.".to_string());
     }
@@ -1200,7 +1207,11 @@ pub fn rollback_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
     validate_vscode_text_safety(&original_text, "Protected backup")?;
 
     let resolved = resolve_vscode_file_path(&project, &relative_path)?;
-    let current = fs::read(&resolved)
+    let mut current_reader = File::open(&resolved)
+        .map_err(|_| "Current file could not be opened before rollback.".to_string())?
+        .take(MAX_VSCODE_FILE_READ_BYTES + 1);
+    let mut current = Vec::with_capacity(MAX_VSCODE_FILE_READ_BYTES as usize);
+    current_reader.read_to_end(&mut current)
         .map_err(|_| "Current file could not be read before rollback.".to_string())?;
     if current.len() as u64 > MAX_VSCODE_FILE_READ_BYTES {
         return Err("Current file exceeds the 16 KiB rollback limit; no file was changed.".to_string());
