@@ -633,33 +633,8 @@ pub fn read_vscode_file(raw_payload: &str) -> Result<String, String> {
 const MAX_VSCODE_FILE_EDIT_REQUEST_BYTES: usize = 18 * 1024;
 const MAX_VSCODE_FILE_EDIT_CONTENT_BYTES: usize = 8 * 1024;
 
-/// Generates a review-only before/after preview. This function never writes to the workspace.
-pub fn preview_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
-    if raw_payload.len() > MAX_VSCODE_FILE_EDIT_REQUEST_BYTES {
-        return Err("VS Code edit preview request exceeds the size limit.".to_string());
-    }
-    let payload: serde_json::Value = serde_json::from_str(raw_payload)
-        .map_err(|_| "VS Code edit preview request must be valid JSON.".to_string())?;
-    let object = payload.as_object()
-        .ok_or_else(|| "VS Code edit preview request must be a JSON object.".to_string())?;
-    if object.len() != 4 || object.keys().any(|key| {
-        key != "adapterId" && key != "projectPath" &&
-            key != "relativePath" && key != "replacementContent"
-    }) {
-        return Err("Edit preview accepts only adapterId, projectPath, relativePath and replacementContent.".to_string());
-    }
-    if object.get("adapterId").and_then(serde_json::Value::as_str) != Some("vscode") {
-        return Err("File edit preview is currently supported only for VS Code.".to_string());
-    }
-    let requested_project = object.get("projectPath").and_then(serde_json::Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| "Approved VS Code workspace path is missing.".to_string())?;
-    let relative_path = object.get("relativePath").and_then(serde_json::Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| "One relative file path is required.".to_string())?;
-    let replacement = object.get("replacementContent").and_then(serde_json::Value::as_str)
-        .ok_or_else(|| "Replacement text is missing.".to_string())?;
-
+/// Builds a full before/after review. It never writes to the workspace.
+fn build_vscode_file_edit_preview(project: &Path, relative_path: &str, replacement: &str) -> Result<String, String> {
     if replacement.as_bytes().len() > MAX_VSCODE_FILE_EDIT_CONTENT_BYTES {
         return Err("Replacement text is limited to 8 KiB for this preview increment.".to_string());
     }
@@ -672,19 +647,7 @@ pub fn preview_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
         return Err("Replacement text contains a protected secret or payment-card pattern.".to_string());
     }
 
-    let roots = env::var_os("RITAV_ALLOWED_PROJECT_ROOTS")
-        .map(|value| env::split_paths(&value).collect::<Vec<_>>())
-        .unwrap_or_default();
-    if roots.is_empty() {
-        return Err("Desktop owner has not configured RITAV_ALLOWED_PROJECT_ROOTS.".to_string());
-    }
-    let project = validate_project_path("vscode", requested_project, &roots)?;
-    let adapter = find_by_id("vscode")
-        .ok_or_else(|| "VS Code adapter is unavailable.".to_string())?;
-    if !is_installed(adapter, current_platform()) {
-        return Err("Visual Studio Code was not detected as installed on this host.".to_string());
-    }
-    let resolved = resolve_vscode_file_path(&project, relative_path)?;
+    let resolved = resolve_vscode_file_path(project, relative_path)?;
     let before_bytes = fs::read(&resolved)
         .map_err(|_| "The selected source file could not be read for preview.".to_string())?;
     if before_bytes.len() as u64 > MAX_VSCODE_FILE_READ_BYTES {
@@ -726,6 +689,49 @@ pub fn preview_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
     });
     serde_json::to_string(&response)
         .map_err(|_| "Could not encode the VS Code edit preview.".to_string())
+}
+
+/// Generates a review-only before/after preview after the desktop owner has approved
+/// the dedicated file-content-write capability. No file is modified by this endpoint.
+pub fn preview_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
+    if raw_payload.len() > MAX_VSCODE_FILE_EDIT_REQUEST_BYTES {
+        return Err("VS Code edit preview request exceeds the size limit.".to_string());
+    }
+    let payload: serde_json::Value = serde_json::from_str(raw_payload)
+        .map_err(|_| "VS Code edit preview request must be valid JSON.".to_string())?;
+    let object = payload.as_object()
+        .ok_or_else(|| "VS Code edit preview request must be a JSON object.".to_string())?;
+    if object.len() != 4 || object.keys().any(|key| {
+        key != "adapterId" && key != "projectPath" &&
+            key != "relativePath" && key != "replacementContent"
+    }) {
+        return Err("Edit preview accepts only adapterId, projectPath, relativePath and replacementContent.".to_string());
+    }
+    if object.get("adapterId").and_then(serde_json::Value::as_str) != Some("vscode") {
+        return Err("File edit preview is currently supported only for VS Code.".to_string());
+    }
+    let requested_project = object.get("projectPath").and_then(serde_json::Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| "Approved VS Code workspace path is missing.".to_string())?;
+    let relative_path = object.get("relativePath").and_then(serde_json::Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| "One relative file path is required.".to_string())?;
+    let replacement = object.get("replacementContent").and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "Replacement text is missing.".to_string())?;
+
+    let roots = env::var_os("RITAV_ALLOWED_PROJECT_ROOTS")
+        .map(|value| env::split_paths(&value).collect::<Vec<_>>())
+        .unwrap_or_default();
+    if roots.is_empty() {
+        return Err("Desktop owner has not configured RITAV_ALLOWED_PROJECT_ROOTS.".to_string());
+    }
+    let project = validate_project_path("vscode", requested_project, &roots)?;
+    let adapter = find_by_id("vscode")
+        .ok_or_else(|| "VS Code adapter is unavailable.".to_string())?;
+    if !is_installed(adapter, current_platform()) {
+        return Err("Visual Studio Code was not detected as installed on this host.".to_string());
+    }
+    build_vscode_file_edit_preview(&project, relative_path, replacement)
 }
 
 
@@ -1072,6 +1078,57 @@ mod tests {
         assert!(parse_vscode_file_read_request(r#"{"adapterId":"vscode","projectPath":"/tmp/project","relativePath":"src/main.rs","write":true}"#).is_err());
         assert!(parse_vscode_file_read_request(r#"{"adapterId":"vscode","projectPath":"/tmp/project"}"#).is_err());
         assert!(parse_vscode_file_read_request(&" ".repeat(MAX_VSCODE_FILE_READ_REQUEST_BYTES + 1)).is_err());
+    }
+
+
+    #[test]
+    fn vscode_edit_preview_shows_full_before_and_after_and_never_writes() {
+        let root = temp_root("vscode-edit-preview");
+        fs::write(root.join("main.rs"), b"fn main() { println!(\"old\"); }\n").unwrap();
+        let project = fs::canonicalize(&root).unwrap();
+        let output = build_vscode_file_edit_preview(
+            &project,
+            "main.rs",
+            "fn main() { println!(\"new\"); }\n"
+        ).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(json["writePerformed"], false);
+        assert_eq!(json["relativePath"], "main.rs");
+        assert!(json["preview"].as_str().unwrap().contains("CURRENT FILE"));
+        assert!(json["preview"].as_str().unwrap().contains("PROPOSED FILE"));
+        assert!(json["preview"].as_str().unwrap().contains("println!(\"new\")"));
+        assert_eq!(fs::read(root.join("main.rs")).unwrap(), b"fn main() { println!(\"old\"); }\n");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn vscode_edit_preview_rejects_oversized_binary_sensitive_and_unchanged_content() {
+        let root = temp_root("vscode-edit-preview-guards");
+        fs::write(root.join("main.rs"), b"fn main() {}\n").unwrap();
+        let project = fs::canonicalize(&root).unwrap();
+        let oversized = "a".repeat(MAX_VSCODE_FILE_EDIT_CONTENT_BYTES + 1);
+        assert!(build_vscode_file_edit_preview(&project, "main.rs", &oversized).is_err());
+        assert!(build_vscode_file_edit_preview(&project, "main.rs", "unsafe\0binary").is_err());
+        let secret = format!("const token = \"{}{}\";", "ghp_", "x".repeat(24));
+        assert!(build_vscode_file_edit_preview(&project, "main.rs", &secret).is_err());
+        assert!(build_vscode_file_edit_preview(&project, "main.rs", "fn main() {}\n").is_err());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn vscode_edit_preview_rejects_path_traversal_hidden_files_and_symlinks() {
+        let root = temp_root("vscode-edit-preview-paths");
+        fs::write(root.join("main.rs"), b"fn main() {}\n").unwrap();
+        fs::write(root.join(".env"), b"PRIVATE=value").unwrap();
+        let project = fs::canonicalize(&root).unwrap();
+        assert!(build_vscode_file_edit_preview(&project, "../main.rs", "changed").is_err());
+        assert!(build_vscode_file_edit_preview(&project, ".env", "changed").is_err());
+        #[cfg(unix)] {
+            use std::os::unix::fs::symlink;
+            symlink(root.join("main.rs"), root.join("linked.rs")).unwrap();
+            assert!(build_vscode_file_edit_preview(&project, "linked.rs", "changed").is_err());
+        }
+        let _ = fs::remove_dir_all(root);
     }
 
 }
