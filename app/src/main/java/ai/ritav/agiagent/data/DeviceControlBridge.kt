@@ -162,6 +162,12 @@ object DeviceControlBridge {
         if (requiredCapability !in hostCapabilities) {
             return@withContext DeviceActionOutcome(false, "The desktop host owner has not granted '${requiredCapability.label}'.")
         }
+        if (action == "read-project-file") {
+            val firewall = SecurityEngine.inspectOutboundText("$action $target")
+            if (!firewall.allowed) {
+                return@withContext DeviceActionOutcome(false, firewall.reason)
+            }
+        }
 
         val cleanBase = device.hostUrl.trim().trimEnd('/')
         val urlCheck = SecurityEngine.validateEndpointUrl(cleanBase, markedAsLocalServer = true)
