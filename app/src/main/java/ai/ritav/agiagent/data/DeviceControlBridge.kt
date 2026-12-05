@@ -148,7 +148,8 @@ object DeviceControlBridge {
             "run-command" -> ai.ritav.agiagent.domain.HostCapabilityScope.RUN_TERMINAL
             "open-project", "inspect-project" -> ai.ritav.agiagent.domain.HostCapabilityScope.FILE_WORKSPACE
             "read-project-file" -> ai.ritav.agiagent.domain.HostCapabilityScope.FILE_CONTENT_READ
-            "preview-project-file-edit", "apply-project-file-edit", "rollback-project-file-edit" -> ai.ritav.agiagent.domain.HostCapabilityScope.FILE_CONTENT_WRITE
+            "preview-project-file-edit", "apply-project-file-edit", "rollback-project-file-edit",
+            "list-project-file-backups" -> ai.ritav.agiagent.domain.HostCapabilityScope.FILE_CONTENT_WRITE
             "system-info" -> ai.ritav.agiagent.domain.HostCapabilityScope.SYSTEM_TELEMETRY
             else -> return@withContext DeviceActionOutcome(false, "Unsupported remote action.")
         }
@@ -186,10 +187,12 @@ object DeviceControlBridge {
             "preview-project-file-edit" -> "$cleanBase/api/control/preview-project-file-edit"
             "apply-project-file-edit" -> "$cleanBase/api/control/apply-project-file-edit"
             "rollback-project-file-edit" -> "$cleanBase/api/control/rollback-project-file-edit"
+            "list-project-file-backups" -> "$cleanBase/api/control/list-project-file-backups"
             else -> "$cleanBase/api/control/system-info"
         }
         val payload = if (action == "preview-project-file-edit" ||
-            action == "apply-project-file-edit" || action == "rollback-project-file-edit") {
+            action == "apply-project-file-edit" || action == "rollback-project-file-edit" ||
+            action == "list-project-file-backups") {
             // Keep the bounded replacement request nested as JSON; stringifying it again doubles escapes.
             JSONObject().put("target", JSONObject(target)).toString()
         } else if (action == "open-project" || action == "inspect-project" || action == "read-project-file") {
