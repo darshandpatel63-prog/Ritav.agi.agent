@@ -738,7 +738,13 @@ pub fn preview_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
     if !is_installed(adapter, current_platform()) {
         return Err("Visual Studio Code was not detected as installed on this host.".to_string());
     }
-    build_vscode_file_edit_preview(&project, &relative_path, &replacement)
+    let preview = build_vscode_file_edit_preview(&project, &relative_path, &replacement)?;
+    let mut response: serde_json::Value = serde_json::from_str(&preview)
+        .map_err(|_| "Could not prepare the VS Code edit operation.".to_string())?;
+    let operation_id = new_vscode_backup_id()?;
+    response["operationId"] = serde_json::Value::String(operation_id);
+    serde_json::to_string(&response)
+        .map_err(|_| "Could not encode the VS Code edit operation.".to_string())
 }
 
 
@@ -958,7 +964,7 @@ fn atomic_replace_vscode_file(
     Ok(())
 }
 
-fn parse_vscode_file_apply_request(raw_payload: &str) -> Result<(String, String, String, String, String), String> {
+fn parse_vscode_file_apply_request(raw_payload: &str) -> Result<(String, String, String, String, String, String), String> {
     if raw_payload.len() > MAX_VSCODE_FILE_WRITE_REQUEST_BYTES {
         return Err("VS Code file-apply request exceeds the size limit.".to_string());
     }
@@ -966,9 +972,9 @@ fn parse_vscode_file_apply_request(raw_payload: &str) -> Result<(String, String,
         .map_err(|_| "VS Code file-apply request must be valid JSON.".to_string())?;
     let object = payload.as_object()
         .ok_or_else(|| "VS Code file-apply request must be a JSON object.".to_string())?;
-    let expected = ["adapterId", "projectPath", "relativePath", "baseSha256", "replacementSha256", "replacementContent"];
+    let expected = ["adapterId", "projectPath", "relativePath", "baseSha256", "replacementSha256", "replacementContent", "operationId"];
     if object.len() != expected.len() || object.keys().any(|key| !expected.contains(&key.as_str())) {
-        return Err("File apply accepts only adapterId, projectPath, relativePath, baseSha256, replacementSha256 and replacementContent.".to_string());
+        return Err("File apply accepts only adapterId, projectPath, relativePath, baseSha256, replacementSha256, replacementContent and operationId.".to_string());
     }
     if object.get("adapterId").and_then(serde_json::Value::as_str) != Some("vscode") {
         return Err("File apply is currently supported only for VS Code.".to_string());
@@ -983,13 +989,14 @@ fn parse_vscode_file_apply_request(raw_payload: &str) -> Result<(String, String,
     let base_sha = string_field("baseSha256")?;
     let replacement_sha = string_field("replacementSha256")?;
     let replacement = string_field("replacementContent")?;
+    let operation_id = string_field("operationId")?;
     if project.trim().is_empty() || relative.trim().is_empty() {
         return Err("Approved project path and relative file path are required.".to_string());
     }
-    if !is_vscode_sha256(&base_sha) || !is_vscode_sha256(&replacement_sha) {
-        return Err("Preview SHA-256 values must be 64 lowercase hexadecimal characters.".to_string());
+    if !is_vscode_sha256(&base_sha) || !is_vscode_sha256(&replacement_sha) || !is_vscode_sha256(&operation_id) {
+        return Err("Preview SHA-256 values and operation ID must be 64 lowercase hexadecimal characters.".to_string());
     }
-    Ok((project, relative, base_sha, replacement_sha, replacement))
+    Ok((project, relative, base_sha, replacement_sha, replacement, operation_id))
 }
 
 fn is_vscode_sha256(value: &str) -> bool {
@@ -1018,7 +1025,7 @@ fn validate_vscode_edit_text(content: &str, label: &str) -> Result<(), String> {
 /// Applies exactly the reviewed full-file replacement after fresh controller confirmation.
 /// Source and replacement hashes are checked again on the host; the original is backed up first.
 pub fn apply_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
-    let (requested_project, relative_path, base_sha, replacement_sha, replacement) =
+    let (requested_project, relative_path, base_sha, replacement_sha, replacement, operation_id) =
         parse_vscode_file_apply_request(raw_payload)?;
     validate_vscode_edit_text(&replacement, "Replacement text")?;
     if format!("{:x}", Sha256::digest(replacement.as_bytes())) != replacement_sha {
@@ -1054,7 +1061,7 @@ pub fn apply_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
         .permissions();
 
     let backup_directory = vscode_file_backup_directory(&project)?;
-    let backup_id = new_vscode_backup_id()?;
+    let backup_id = operation_id;
     let backup_path = backup_directory.join(format!("{backup_id}.bak"));
     let manifest_path = backup_directory.join(format!("{backup_id}.json"));
     write_new_vscode_file(&backup_path, &before, 0o600)?;
