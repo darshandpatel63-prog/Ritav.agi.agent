@@ -162,6 +162,7 @@ data class PendingRemoteFileEditPreview(
     val replacementContent: String,
     val previewText: String,
     val backupId: String? = null,
+    val applySupported: Boolean = false,
     val isApplying: Boolean = false,
     val isRollingBack: Boolean = false,
     val preparedAtMs: Long = System.currentTimeMillis()
@@ -4203,7 +4204,8 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                         sourceSha256 = baseSha,
                         replacementSha256 = replacementSha,
                         replacementContent = replacement,
-                        previewText = previewText
+                        previewText = previewText,
+                        applySupported = device.hostAdapters?.any { it.id == "vscode" && it.version == "1.6.0" } == true
                     )
                 )
             }
@@ -4213,6 +4215,10 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
 
     fun applyRemoteProjectFileEdit() {
         val pending = _uiState.value.pendingRemoteFileEditPreview ?: return
+        if (!pending.applySupported) {
+            showBanner("Applying edits requires the paired desktop VS Code adapter v1.6.0 or newer.")
+            return
+        }
         if (pending.backupId != null || pending.isApplying || pending.isRollingBack) return
         if (System.currentTimeMillis() - pending.preparedAtMs > 2 * 60 * 1000L) {
             _uiState.update { it.copy(pendingRemoteFileEditPreview = null) }
