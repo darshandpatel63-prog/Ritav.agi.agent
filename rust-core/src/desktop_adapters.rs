@@ -691,9 +691,7 @@ fn build_vscode_file_edit_preview(project: &Path, relative_path: &str, replaceme
         .map_err(|_| "Could not encode the VS Code edit preview.".to_string())
 }
 
-/// Generates a review-only before/after preview after the desktop owner has approved
-/// the dedicated file-content-write capability. No file is modified by this endpoint.
-pub fn preview_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
+fn parse_vscode_file_edit_request(raw_payload: &str) -> Result<(String, String, String), String> {
     if raw_payload.len() > MAX_VSCODE_FILE_EDIT_REQUEST_BYTES {
         return Err("VS Code edit preview request exceeds the size limit.".to_string());
     }
@@ -712,26 +710,35 @@ pub fn preview_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
     }
     let requested_project = object.get("projectPath").and_then(serde_json::Value::as_str)
         .filter(|value| !value.trim().is_empty())
+        .map(str::to_string)
         .ok_or_else(|| "Approved VS Code workspace path is missing.".to_string())?;
     let relative_path = object.get("relativePath").and_then(serde_json::Value::as_str)
         .filter(|value| !value.trim().is_empty())
+        .map(str::to_string)
         .ok_or_else(|| "One relative file path is required.".to_string())?;
     let replacement = object.get("replacementContent").and_then(serde_json::Value::as_str)
-        .ok_or_else(|| "Replacement text is missing.".to_string())?;
+        .ok_or_else(|| "Replacement text is missing.".to_string())?
+        .to_string();
+    Ok((requested_project, relative_path, replacement))
+}
 
+/// Generates a review-only before/after preview after the desktop owner has approved
+/// the dedicated file-content-write capability. No file is modified by this endpoint.
+pub fn preview_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
+    let (requested_project, relative_path, replacement) = parse_vscode_file_edit_request(raw_payload)?;
     let roots = env::var_os("RITAV_ALLOWED_PROJECT_ROOTS")
         .map(|value| env::split_paths(&value).collect::<Vec<_>>())
         .unwrap_or_default();
     if roots.is_empty() {
         return Err("Desktop owner has not configured RITAV_ALLOWED_PROJECT_ROOTS.".to_string());
     }
-    let project = validate_project_path("vscode", requested_project, &roots)?;
+    let project = validate_project_path("vscode", &requested_project, &roots)?;
     let adapter = find_by_id("vscode")
         .ok_or_else(|| "VS Code adapter is unavailable.".to_string())?;
     if !is_installed(adapter, current_platform()) {
         return Err("Visual Studio Code was not detected as installed on this host.".to_string());
     }
-    build_vscode_file_edit_preview(&project, relative_path, replacement)
+    build_vscode_file_edit_preview(&project, &relative_path, &replacement)
 }
 
 
@@ -1129,6 +1136,20 @@ mod tests {
             assert!(build_vscode_file_edit_preview(&project, "linked.rs", "changed").is_err());
         }
         let _ = fs::remove_dir_all(root);
+    }
+
+
+    #[test]
+    fn vscode_edit_preview_request_requires_exact_vscode_fields() {
+        let valid = r#"{"adapterId":"vscode","projectPath":"/tmp/project","relativePath":"src/main.rs","replacementContent":"fn main() {}\n"}"#;
+        assert_eq!(
+            parse_vscode_file_edit_request(valid).unwrap(),
+            ("/tmp/project".to_string(), "src/main.rs".to_string(), "fn main() {}\n".to_string())
+        );
+        assert!(parse_vscode_file_edit_request(r#"{"adapterId":"blender","projectPath":"/tmp/project","relativePath":"src/main.rs","replacementContent":"x"}"#).is_err());
+        assert!(parse_vscode_file_edit_request(r#"{"adapterId":"vscode","projectPath":"/tmp/project","relativePath":"src/main.rs","replacementContent":"x","write":true}"#).is_err());
+        assert!(parse_vscode_file_edit_request(r#"{"adapterId":"vscode","projectPath":"/tmp/project","relativePath":"src/main.rs"}"#).is_err());
+        assert!(parse_vscode_file_edit_request(&" ".repeat(MAX_VSCODE_FILE_EDIT_REQUEST_BYTES + 1)).is_err());
     }
 
 }
