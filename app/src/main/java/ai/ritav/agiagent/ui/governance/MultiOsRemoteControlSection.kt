@@ -75,6 +75,8 @@ fun MultiOsRemoteControlSection(
     onExecuteAction: (deviceId: String, action: String, target: String) -> Unit,
     pendingFileEditPreview: PendingRemoteFileEditPreview? = null,
     onPreviewFileEdit: (deviceId: String, target: String) -> Unit = { _, _ -> },
+    onApplyFileEdit: () -> Unit = {},
+    onRollbackFileEdit: () -> Unit = {},
     onDismissFileEditPreview: () -> Unit = {},
     onOpenPersonalHostStudio: (() -> Unit)? = null
 ) {
@@ -148,15 +150,21 @@ fun MultiOsRemoteControlSection(
 
     if (pendingFileEditPreview != null) {
         AlertDialog(
-            onDismissRequest = onDismissFileEditPreview,
-            title = { Text("Review VS Code edit preview") },
+            onDismissRequest = {
+                if (!pendingFileEditPreview.isApplying && !pendingFileEditPreview.isRollingBack) {
+                    onDismissFileEditPreview()
+                }
+            },
+            title = {
+                Text(if (pendingFileEditPreview.backupId == null) "Review VS Code edit preview" else "VS Code edit applied")
+            },
             text = {
                 Column(
                     modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        "PREVIEW ONLY • NO FILE HAS BEEN CHANGED",
+                        if (pendingFileEditPreview.backupId == null) "PREVIEW ONLY • NO FILE HAS BEEN CHANGED" else "APPLIED • SHA-256 VERIFIED • BACKUP READY",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Bold
@@ -175,18 +183,43 @@ fun MultiOsRemoteControlSection(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        "This increment only prepares a preview. It does not write, execute, stage or commit any file. Close this preview to discard the on-screen review state.",
+                        if (pendingFileEditPreview.backupId == null) {
+                            "No file has changed yet. Apply requires a fresh confirmation; the preview expires after two minutes. The desktop host rechecks both SHA-256 values and creates a protected backup before replacing the file."
+                        } else {
+                            "The file was applied and verified. Backup ID: " + pendingFileEditPreview.backupId +
+                                "\nRollback is allowed only while the file still matches the applied SHA-256. The protected backup is stored outside the project folder."
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             },
             confirmButton = {
+                if (pendingFileEditPreview.backupId == null) {
+                    Button(
+                        onClick = onApplyFileEdit,
+                        enabled = !pendingFileEditPreview.isApplying && !pendingFileEditPreview.isRollingBack,
+                        modifier = Modifier.testTag("apply_vscode_edit")
+                    ) {
+                        Text(if (pendingFileEditPreview.isApplying) "Applying…" else "Apply Reviewed Edit")
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onRollbackFileEdit,
+                        enabled = !pendingFileEditPreview.isApplying && !pendingFileEditPreview.isRollingBack,
+                        modifier = Modifier.testTag("rollback_vscode_edit")
+                    ) {
+                        Text(if (pendingFileEditPreview.isRollingBack) "Restoring…" else "Rollback to Original")
+                    }
+                }
+            },
+            dismissButton = {
                 TextButton(
                     onClick = onDismissFileEditPreview,
+                    enabled = !pendingFileEditPreview.isApplying && !pendingFileEditPreview.isRollingBack,
                     modifier = Modifier.testTag("close_vscode_edit_preview")
                 ) {
-                    Text("Close Preview")
+                    Text("Close")
                 }
             }
         )
