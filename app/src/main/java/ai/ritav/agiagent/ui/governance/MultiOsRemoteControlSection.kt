@@ -195,7 +195,7 @@ fun MultiOsRemoteControlSection(
                 }
             },
             confirmButton = {
-                if (pendingFileEditPreview.backupId == null) {
+                if (pendingFileEditPreview.backupId == null && pendingFileEditPreview.applySupported) {
                     Button(
                         onClick = onApplyFileEdit,
                         enabled = !pendingFileEditPreview.isApplying && !pendingFileEditPreview.isRollingBack,
@@ -203,6 +203,12 @@ fun MultiOsRemoteControlSection(
                     ) {
                         Text(if (pendingFileEditPreview.isApplying) "Applying…" else "Apply Reviewed Edit")
                     }
+                } else if (pendingFileEditPreview.backupId == null) {
+                    Text(
+                        "Preview only — update desktop host to v1.6.0 for Apply/Rollback",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 } else {
                     OutlinedButton(
                         onClick = onRollbackFileEdit,
