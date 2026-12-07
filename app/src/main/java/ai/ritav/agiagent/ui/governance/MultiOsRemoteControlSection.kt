@@ -576,6 +576,7 @@ private fun RemoteOsDeviceCard(
     var showProjectTrustDialog by remember(device.id) { mutableStateOf(false) }
     var projectRelativeFilePathInput by remember(device.id) { mutableStateOf("") }
     var projectReplacementContentInput by remember(device.id) { mutableStateOf("") }
+    var creativeSvgReplacementContentInput by remember(device.id) { mutableStateOf("") }
     var projectStructuredPatchInput by remember(device.id) { mutableStateOf("") }
     var showFileReadTrustDialog by remember(device.id) { mutableStateOf(false) }
     val detectedAdapterIds = device.hostAdapters?.map { it.id }?.toSet()
@@ -778,8 +779,8 @@ private fun RemoteOsDeviceCard(
                     OutlinedTextField(
                         value = projectPathInput,
                         onValueChange = { projectPathInput = it },
-                        label = { Text("Desktop project path") },
-                        placeholder = { Text("Absolute path inside an approved host folder") },
+                        label = { Text(if (projectAdapterId == "inkscape") "Absolute SVG document path" else "Desktop project path") },
+                        placeholder = { Text(if (projectAdapterId == "inkscape") "/approved/artwork/design.svg" else "Absolute path inside an approved host folder") },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
@@ -964,6 +965,42 @@ private fun RemoteOsDeviceCard(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                    }
+                    if (projectAdapterId == "inkscape") {
+                        OutlinedTextField(
+                            value = creativeSvgReplacementContentInput,
+                            onValueChange = { creativeSvgReplacementContentInput = it.take(16 * 1024) },
+                            label = { Text("Proposed complete SVG document") },
+                            placeholder = { Text("Paste the complete replacement SVG markup") },
+                            minLines = 4,
+                            maxLines = 10,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth().testTag("inkscape_svg_replacement_content")
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                val payload = JSONObject()
+                                    .put("adapterId", "inkscape")
+                                    .put("path", projectPathInput.trim())
+                                    .put("replacementContent", creativeSvgReplacementContentInput)
+                                    .toString()
+                                onExecute("preview-creative-document-edit", payload)
+                            },
+                            enabled = supportsProjectWorkspaceVerification &&
+                                projectPathInput.isNotBlank() &&
+                                projectReplacementContentInput.isNotBlank() &&
+                                creativeSvgReplacementContentInput.toByteArray(Charsets.UTF_8).size <= 16 * 1024 &&
+                                canUse(HostCapabilityScope.FILE_CONTENT_WRITE),
+                            modifier = Modifier.fillMaxWidth().testTag("preview_inkscape_svg_edit"),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text("Preview SVG Replacement (no write)", style = MaterialTheme.typography.labelSmall)
+                        }
+                        Text(
+                            "Inkscape SVG preview only: the host reads one approved .svg file (maximum 16 KiB), checks the proposed markup for active scripts, event handlers and external references, and returns before/after hashes. No file is changed yet. Applying and rollback will be added as a separately confirmed step.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                     if (showProjectTrustDialog) {
                         AlertDialog(
