@@ -575,19 +575,19 @@ private fun RemoteOsDeviceCard(
     var showFileReadTrustDialog by remember(device.id) { mutableStateOf(false) }
     val detectedAdapterIds = device.hostAdapters?.map { it.id }?.toSet()
     val supportsVscodeWorkspaceInspection = device.hostAdapters?.any {
-        it.id == "vscode" && it.version in setOf("1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0")
+        it.id == "vscode" && it.version in setOf("1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0")
     } == true
     val supportsVscodeFileRead = device.hostAdapters?.any {
-        it.id == "vscode" && it.version in setOf("1.4.0", "1.5.0", "1.6.0", "1.7.0")
+        it.id == "vscode" && it.version in setOf("1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0")
     } == true
     val supportsVscodeFileEditPreview = device.hostAdapters?.any {
-        it.id == "vscode" && it.version in setOf("1.5.0", "1.6.0", "1.7.0")
+        it.id == "vscode" && it.version in setOf("1.5.0", "1.6.0", "1.7.0", "1.8.0")
     } == true
     val supportsVscodeBackupRecovery = device.hostAdapters?.any {
-        it.id == "vscode" && it.version in setOf("1.6.0", "1.7.0")
+        it.id == "vscode" && it.version in setOf("1.6.0", "1.7.0", "1.8.0")
     } == true
     val supportsVscodeHostWideBackupInventory = device.hostAdapters?.any {
-        it.id == "vscode" && it.version == "1.7.0"
+        it.id == "vscode" && it.version in setOf("1.7.0", "1.8.0")
     } == true
     val desktopPresets = remember(device.platform, detectedAdapterIds) {
         val catalog = DesktopIntegrationCatalog.forPlatform(device.platform)
