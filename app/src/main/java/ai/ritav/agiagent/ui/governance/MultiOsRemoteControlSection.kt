@@ -299,7 +299,7 @@ fun MultiOsRemoteControlSection(
                         }
                     }
                     Text(
-                        "Only backup metadata is downloaded. The backup file itself stays on the desktop host. Restore rechecks the current file hash and refuses to overwrite newer edits.",
+                        "Backup listings contain metadata only. Export Original transfers one verified backup after confirmation and a save-location choice. Restore refuses to overwrite newer edits; Delete removes only the selected backup.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
