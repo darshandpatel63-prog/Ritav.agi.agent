@@ -1050,6 +1050,126 @@ fn parse_vscode_file_edit_request(raw_payload: &str) -> Result<(String, String, 
     Ok((requested_project, relative_path, replacement))
 }
 
+const MAX_INKSCAPE_SVG_BYTES: u64 = 16 * 1024;
+const MAX_CREATIVE_EDIT_REQUEST_BYTES: usize = 20 * 1024;
+
+fn contains_svg_event_handler(lower: &str) -> bool {
+    let bytes = lower.as_bytes();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index].is_ascii_whitespace() {
+            let mut cursor = index + 1;
+            if bytes.get(cursor..cursor + 2) == Some(b"on") {
+                cursor += 2;
+                let name_start = cursor;
+                while bytes.get(cursor).map(|byte| byte.is_ascii_alphanumeric() || *byte == b'-' || *byte == b'_').unwrap_or(false) {
+                    cursor += 1;
+                }
+                if cursor > name_start {
+                    while bytes.get(cursor).map(|byte| byte.is_ascii_whitespace()).unwrap_or(false) { cursor += 1; }
+                    if bytes.get(cursor) == Some(&b'=') { return true; }
+                }
+            }
+        }
+        index += 1;
+    }
+    false
+}
+
+fn validate_inkscape_svg(content: &str, label: &str) -> Result<(), String> {
+    if content.as_bytes().len() > MAX_INKSCAPE_SVG_BYTES as usize {
+        return Err(format!("{label} exceeds the 16 KiB Inkscape SVG preview limit."));
+    }
+    if content.contains('\0') || content.chars().any(|character| character.is_control() && character != '\n' && character != '\r' && character != '\t') {
+        return Err(format!("{label} contains binary or unsupported control characters."));
+    }
+    let lower = content.to_ascii_lowercase();
+    if !lower.contains("<svg") || !lower.contains("</svg>") {
+        return Err(format!("{label} must contain an SVG root and closing tag."));
+    }
+    if ["<!doctype", "<!entity", "<script", "<foreignobject", "javascript:", "data:text/html", "file://", "xlink:href=\"http", "href=\"http", "href='http", "xlink:href='http", "href=\"https", "href='https"]
+        .iter().any(|marker| lower.contains(marker)) || contains_svg_event_handler(&lower)
+    {
+        return Err(format!("{label} contains active script, event-handler, entity or external-reference content; it is not accepted by the safe SVG editor."));
+    }
+    if !inspect_outbound_payload(content).allowed || contains_vscode_secret_marker(content) {
+        return Err(format!("{label} contains a protected sensitive-content pattern."));
+    }
+    Ok(())
+}
+
+/// Produces a review-only Inkscape SVG replacement preview. The file is never modified.
+pub fn preview_inkscape_svg_edit(raw_payload: &str) -> Result<String, String> {
+    if raw_payload.len() > MAX_CREATIVE_EDIT_REQUEST_BYTES {
+        return Err("Creative document edit request exceeds the size limit.".to_string());
+    }
+    let payload: serde_json::Value = serde_json::from_str(raw_payload)
+        .map_err(|_| "Creative document edit request must be valid JSON.".to_string())?;
+    let object = payload.as_object()
+        .ok_or_else(|| "Creative document edit request must be a JSON object.".to_string())?;
+    let expected = ["adapterId", "path", "replacementContent"];
+    if object.len() != expected.len() || object.keys().any(|key| !expected.contains(&key.as_str())) {
+        return Err("Creative document edit accepts only adapterId, path and replacementContent.".to_string());
+    }
+    if object.get("adapterId").and_then(serde_json::Value::as_str) != Some("inkscape") {
+        return Err("This creative document editor currently supports Inkscape SVG only.".to_string());
+    }
+    let requested_path = object.get("path").and_then(serde_json::Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| "One approved absolute SVG file path is required.".to_string())?;
+    let replacement = object.get("replacementContent").and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "Proposed SVG content is missing.".to_string())?;
+    validate_inkscape_svg(replacement, "Proposed SVG")?;
+
+    let roots = env::var_os("RITAV_ALLOWED_PROJECT_ROOTS")
+        .map(|value| env::split_paths(&value).collect::<Vec<_>>())
+        .unwrap_or_default();
+    if roots.is_empty() {
+        return Err("Desktop owner has not configured RITAV_ALLOWED_PROJECT_ROOTS.".to_string());
+    }
+    let requested = Path::new(requested_path.trim());
+    let requested_metadata = fs::symlink_metadata(requested)
+        .map_err(|_| "Selected SVG file cannot be inspected.".to_string())?;
+    if requested_metadata.file_type().is_symlink() || !requested_metadata.is_file() {
+        return Err("Selected SVG must be a regular file, not a symlink or directory.".to_string());
+    }
+    if requested.extension().and_then(|value| value.to_str()).map(|value| value.eq_ignore_ascii_case("svg")) != Some(true) {
+        return Err("The editable Inkscape target must be an uncompressed .svg file; .svgz is verification-only.".to_string());
+    }
+    let project = validate_project_path("inkscape", requested_path, &roots)?;
+    let adapter = find_by_id("inkscape")
+        .ok_or_else(|| "Inkscape adapter is unavailable.".to_string())?;
+    if !is_installed(adapter, current_platform()) {
+        return Err("Inkscape was not detected as installed on this host.".to_string());
+    }
+    let before_bytes = read_vscode_file_bounded(&project, MAX_INKSCAPE_SVG_BYTES, "Selected SVG document")?;
+    let before = String::from_utf8(before_bytes.clone())
+        .map_err(|_| "Only UTF-8 SVG documents can be edited.".to_string())?;
+    validate_inkscape_svg(&before, "Current SVG")?;
+    let base_sha256 = format!("{:x}", Sha256::digest(&before_bytes));
+    let replacement_sha256 = format!("{:x}", Sha256::digest(replacement.as_bytes()));
+    if base_sha256 == replacement_sha256 {
+        return Err("Proposed SVG is identical to the current document; there is nothing to preview.".to_string());
+    }
+    let file_name = project.file_name().and_then(|value| value.to_str()).unwrap_or("document.svg");
+    let preview = format!(
+        "INKSCAPE SVG EDIT PREVIEW — NO FILE HAS BEEN CHANGED\\nFile: {}\\nCurrent SHA-256: {}\\nProposed SHA-256: {}\\n\\n========== CURRENT SVG =========="\\n{}\\n\\n========== PROPOSED SVG =========="\\n{}",
+        file_name, base_sha256, replacement_sha256, before, replacement
+    );
+    let response = serde_json::json!({
+        "previewVersion": "1.0.0",
+        "adapterId": "inkscape",
+        "fileName": file_name,
+        "baseSha256": base_sha256,
+        "replacementSha256": replacement_sha256,
+        "operationId": new_vscode_backup_id()?,
+        "preview": preview,
+        "writePerformed": false
+    });
+    serde_json::to_string(&response)
+        .map_err(|_| "Could not encode the Inkscape SVG edit preview.".to_string())
+}
+
 /// Generates a review-only before/after preview after the desktop owner has approved
 /// the dedicated file-content-write capability. No file is modified by this endpoint.
 pub fn preview_vscode_file_edit(raw_payload: &str) -> Result<String, String> {
