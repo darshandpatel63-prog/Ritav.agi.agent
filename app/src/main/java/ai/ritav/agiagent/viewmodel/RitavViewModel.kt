@@ -182,6 +182,12 @@ data class RemoteFileBackupRecord(
     val status: String
 )
 
+data class RemoteFileBackupExport(
+    val backupId: String,
+    val fileName: String,
+    val content: String
+)
+
 data class PendingWireStart(
     val sourceNodeId: String,
     val sourcePortId: String,
@@ -211,6 +217,11 @@ data class RitavUiState(
     val isLoadingRemoteFileBackups: Boolean = false,
     val pendingRemoteFileBackupRestore: RemoteFileBackupRecord? = null,
     val isRestoringRemoteFileBackup: Boolean = false,
+    val pendingRemoteFileBackupDelete: RemoteFileBackupRecord? = null,
+    val isDeletingRemoteFileBackup: Boolean = false,
+    val pendingRemoteFileBackupExport: RemoteFileBackupRecord? = null,
+    val isExportingRemoteFileBackup: Boolean = false,
+    val readyRemoteFileBackupExport: RemoteFileBackupExport? = null,
     val emergencyStopActive: Boolean = false,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
@@ -4684,6 +4695,203 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                 loadRemoteProjectFileBackups(record.deviceId, record.projectPath)
             }
         }
+    }
+
+    fun requestRemoteFileBackupDelete(backupId: String) {
+        val record = _uiState.value.remoteFileBackups.firstOrNull { it.backupId == backupId } ?: return
+        if (_uiState.value.isDeletingRemoteFileBackup || _uiState.value.isRestoringRemoteFileBackup) return
+        _uiState.update { it.copy(pendingRemoteFileBackupDelete = record) }
+    }
+
+    fun dismissRemoteFileBackupDelete() {
+        if (_uiState.value.isDeletingRemoteFileBackup) return
+        _uiState.update { it.copy(pendingRemoteFileBackupDelete = null) }
+    }
+
+    fun confirmRemoteFileBackupDelete() {
+        val record = _uiState.value.pendingRemoteFileBackupDelete ?: return
+        if (_uiState.value.isDeletingRemoteFileBackup || _uiState.value.isRestoringRemoteFileBackup) return
+        val reloadApprovedRootInventory = _uiState.value.backupRecoveryDeviceId == record.deviceId &&
+            _uiState.value.backupRecoveryProjectPath.isBlank()
+        val device = _uiState.value.workspace.remoteDevices.firstOrNull { it.id == record.deviceId }
+        if (device == null) {
+            showBanner("The paired desktop host is no longer available.")
+            return
+        }
+        if (HostCapabilityScope.FILE_CONTENT_WRITE !in device.allowedCapabilities ||
+            device.hostGrantedCapabilities?.contains(HostCapabilityScope.FILE_CONTENT_WRITE) != true ||
+            device.revoked || device.hostStatus == RemoteHostStatus.REVOKED
+        ) {
+            showBanner("Deleting a protected backup requires both Edit Project Files permissions.")
+            return
+        }
+        val target = JSONObject()
+            .put("adapterId", "vscode")
+            .put("projectPath", record.projectPath)
+            .put("relativePath", record.relativePath)
+            .put("backupId", record.backupId)
+            .put("originalSha256", record.originalSha256)
+            .put("appliedSha256", record.appliedSha256)
+            .toString()
+        val outbound = SecurityEngine.inspectOutboundText("delete-project-file-backup $target")
+        if (!outbound.allowed) {
+            showBanner(outbound.reason)
+            return
+        }
+        _uiState.update { it.copy(isDeletingRemoteFileBackup = true) }
+        viewModelScope.launch {
+            val outcome = DeviceControlBridge.executeRemoteOsControl(device, "delete-project-file-backup", target)
+            if (!outcome.success) {
+                _uiState.update { it.copy(isDeletingRemoteFileBackup = false) }
+                showBanner(outcome.message)
+                return@launch
+            }
+            val deletion = runCatching {
+                val outer = JSONObject(outcome.rawOutput)
+                JSONObject(outer.getString("output"))
+            }.getOrElse {
+                _uiState.update { it.copy(isDeletingRemoteFileBackup = false) }
+                showBanner("The desktop host returned an invalid backup deletion response. Refresh the list.")
+                return@launch
+            }
+            val verified = deletion.optString("backupDeleteVersion") == "1.0.0" &&
+                deletion.optString("adapterId") == "vscode" &&
+                deletion.optString("backupId") == record.backupId &&
+                deletion.optString("projectPath") == record.projectPath &&
+                deletion.optString("relativePath") == record.relativePath &&
+                deletion.optString("originalSha256") == record.originalSha256 &&
+                deletion.optString("appliedSha256") == record.appliedSha256 &&
+                deletion.optBoolean("deleted", false)
+            if (!verified) {
+                _uiState.update { it.copy(isDeletingRemoteFileBackup = false) }
+                showBanner("The backup deletion response failed integrity checks. Refresh the list before retrying.")
+                return@launch
+            }
+            val backupFileRemoved = deletion.optBoolean("backupFileRemoved", false)
+            _uiState.update {
+                it.copy(
+                    remoteFileBackups = it.remoteFileBackups.filterNot { saved -> saved.backupId == record.backupId },
+                    pendingRemoteFileBackupDelete = null,
+                    isDeletingRemoteFileBackup = false
+                )
+            }
+            showBanner(
+                if (backupFileRemoved) "Selected protected backup permanently deleted."
+                else "Backup record deleted. The private orphaned data file is marked for retention cleanup."
+            )
+            if (reloadApprovedRootInventory) loadRemoteApprovedProjectFileBackups(record.deviceId)
+            else loadRemoteProjectFileBackups(record.deviceId, record.projectPath)
+        }
+    }
+
+    fun requestRemoteFileBackupExport(backupId: String) {
+        val record = _uiState.value.remoteFileBackups.firstOrNull { it.backupId == backupId } ?: return
+        if (_uiState.value.isExportingRemoteFileBackup) return
+        _uiState.update { it.copy(pendingRemoteFileBackupExport = record) }
+    }
+
+    fun dismissRemoteFileBackupExport() {
+        if (_uiState.value.isExportingRemoteFileBackup) return
+        _uiState.update {
+            it.copy(
+                pendingRemoteFileBackupExport = null,
+                readyRemoteFileBackupExport = null
+            )
+        }
+    }
+
+    fun confirmRemoteFileBackupExport() {
+        val record = _uiState.value.pendingRemoteFileBackupExport ?: return
+        if (_uiState.value.isExportingRemoteFileBackup) return
+        val device = _uiState.value.workspace.remoteDevices.firstOrNull { it.id == record.deviceId }
+        if (device == null) {
+            showBanner("The paired desktop host is no longer available.")
+            return
+        }
+        if (HostCapabilityScope.FILE_CONTENT_WRITE !in device.allowedCapabilities ||
+            device.hostGrantedCapabilities?.contains(HostCapabilityScope.FILE_CONTENT_WRITE) != true ||
+            device.revoked || device.hostStatus == RemoteHostStatus.REVOKED
+        ) {
+            showBanner("Exporting a protected backup requires both Edit Project Files permissions.")
+            return
+        }
+        val target = JSONObject()
+            .put("adapterId", "vscode")
+            .put("projectPath", record.projectPath)
+            .put("relativePath", record.relativePath)
+            .put("backupId", record.backupId)
+            .put("originalSha256", record.originalSha256)
+            .put("appliedSha256", record.appliedSha256)
+            .toString()
+        val outbound = SecurityEngine.inspectOutboundText("export-project-file-backup $target")
+        if (!outbound.allowed) {
+            showBanner(outbound.reason)
+            return
+        }
+        _uiState.update { it.copy(isExportingRemoteFileBackup = true) }
+        viewModelScope.launch {
+            val outcome = DeviceControlBridge.executeRemoteOsControl(device, "export-project-file-backup", target)
+            if (!outcome.success) {
+                _uiState.update { it.copy(isExportingRemoteFileBackup = false) }
+                showBanner(outcome.message)
+                return@launch
+            }
+            val response = runCatching {
+                val outer = JSONObject(outcome.rawOutput)
+                JSONObject(outer.getString("output"))
+            }.getOrElse {
+                _uiState.update { it.copy(isExportingRemoteFileBackup = false) }
+                showBanner("The desktop host returned an invalid backup export.")
+                return@launch
+            }
+            val content = response.optString("content", "")
+            val contentBytes = content.toByteArray(Charsets.UTF_8)
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(contentBytes)
+                .joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
+            val contentFirewall = SecurityEngine.inspectOutboundText(content)
+            val verified = response.optString("backupExportVersion") == "1.0.0" &&
+                response.optString("adapterId") == "vscode" &&
+                response.optString("backupId") == record.backupId &&
+                response.optString("projectPath") == record.projectPath &&
+                response.optString("relativePath") == record.relativePath &&
+                response.optString("originalSha256") == record.originalSha256 &&
+                response.optInt("contentBytes", -1) == contentBytes.size &&
+                contentBytes.isNotEmpty() &&
+                contentBytes.size <= 16 * 1024 &&
+                digest == record.originalSha256 &&
+                contentFirewall.allowed
+            if (!verified) {
+                _uiState.update { it.copy(isExportingRemoteFileBackup = false) }
+                showBanner(
+                    if (!contentFirewall.allowed) contentFirewall.reason
+                    else "Backup export failed size, scope or SHA-256 verification; no file was saved."
+                )
+                return@launch
+            }
+            val safeName = record.relativePath.substringAfterLast('/')
+                .filter { it.isLetterOrDigit() || it in "._-" }
+                .take(120)
+                .ifBlank { "ritav-vscode-backup.txt" }
+            _uiState.update {
+                it.copy(
+                    pendingRemoteFileBackupExport = null,
+                    isExportingRemoteFileBackup = false,
+                    readyRemoteFileBackupExport = RemoteFileBackupExport(
+                        backupId = record.backupId,
+                        fileName = safeName,
+                        content = content
+                    )
+                )
+            }
+            showBanner("Backup verified. Choose a save location on this device.")
+        }
+    }
+
+    fun finishRemoteFileBackupExport(saved: Boolean) {
+        if (_uiState.value.isExportingRemoteFileBackup) return
+        _uiState.update { it.copy(readyRemoteFileBackupExport = null) }
+        showBanner(if (saved) "Protected backup exported to the selected location." else "Backup export was not saved.")
     }
 
     fun dismissRemoteFileEditPreview() {
