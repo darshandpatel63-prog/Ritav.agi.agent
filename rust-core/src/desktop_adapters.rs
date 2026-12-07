@@ -27,6 +27,7 @@ pub enum ProjectKind {
     File(&'static [&'static str]),
     UnrealProject,
     GodotProject,
+    UnityProject,
     Unsupported,
 }
 
@@ -69,7 +70,7 @@ const CATALOG: [DesktopAdapterDefinition; 18] = [
     DesktopAdapterDefinition { id: "obs-studio", display_name: "OBS Studio", windows_target: "obs64.exe", macos_bundle: "OBS", linux_target: "obs", project_kind: ProjectKind::Unsupported },
     DesktopAdapterDefinition { id: "postman", display_name: "Postman", windows_target: "Postman.exe", macos_bundle: "Postman", linux_target: "postman", project_kind: ProjectKind::Unsupported },
     DesktopAdapterDefinition { id: "insomnia", display_name: "Insomnia", windows_target: "Insomnia.exe", macos_bundle: "Insomnia", linux_target: "insomnia", project_kind: ProjectKind::Unsupported },
-    DesktopAdapterDefinition { id: "unity", display_name: "Unity Hub", windows_target: "Unity Hub.exe", macos_bundle: "Unity Hub", linux_target: "unityhub", project_kind: ProjectKind::Unsupported },
+    DesktopAdapterDefinition { id: "unity", display_name: "Unity Hub", windows_target: "Unity Hub.exe", macos_bundle: "Unity Hub", linux_target: "unityhub", project_kind: ProjectKind::UnityProject },
     DesktopAdapterDefinition { id: "unreal", display_name: "Unreal Editor", windows_target: "UnrealEditor.exe", macos_bundle: "Unreal Editor", linux_target: "UnrealEditor", project_kind: ProjectKind::UnrealProject },
     DesktopAdapterDefinition { id: "godot", display_name: "Godot", windows_target: "Godot.exe", macos_bundle: "Godot", linux_target: "godot", project_kind: ProjectKind::GodotProject },
     DesktopAdapterDefinition { id: "steam", display_name: "Steam", windows_target: "steam.exe", macos_bundle: "Steam", linux_target: "steam", project_kind: ProjectKind::Unsupported },
@@ -159,6 +160,18 @@ pub fn detect_installed_adapters() -> Vec<DesktopAdapterInfo> {
 }
 
 /// Validates a project against canonicalized owner-approved roots and adapter-specific project types.
+fn is_safe_project_directory(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+fn is_safe_project_file(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|metadata| metadata.is_file() && !metadata.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
 pub fn validate_project_path(
     adapter_id: &str,
     requested_path: &str,
@@ -206,7 +219,16 @@ pub fn validate_project_path(
                     .map(|extension| extension.eq_ignore_ascii_case("uproject"))
                     .unwrap_or(false)
         }
-        ProjectKind::GodotProject => metadata.is_dir() && canonical.join("project.godot").is_file(),
+        ProjectKind::GodotProject => metadata.is_dir() && is_safe_project_file(&canonical.join("project.godot")),
+        ProjectKind::UnityProject => {
+            metadata.is_dir()
+                && is_safe_project_directory(&canonical.join("Assets"))
+                && is_safe_project_directory(&canonical.join("ProjectSettings"))
+                && (
+                    is_safe_project_file(&canonical.join("ProjectSettings").join("ProjectVersion.txt"))
+                    || is_safe_project_file(&canonical.join("Packages").join("manifest.json"))
+                )
+        }
         ProjectKind::Unsupported => false,
     };
     if !valid_type {
@@ -409,9 +431,9 @@ fn parse_project_inspection_request(raw_payload: &str) -> Result<(String, String
         return Err("Project inspection accepts only adapterId and path.".to_string());
     }
     let adapter_id = object.get("adapterId").and_then(serde_json::Value::as_str)
-        .filter(|id| matches!(*id, "vscode" | "android-studio" | "intellij-idea" | "pycharm" | "webstorm" | "rider"))
+        .filter(|id| matches!(*id, "vscode" | "android-studio" | "intellij-idea" | "pycharm" | "webstorm" | "rider" | "blender" | "unity" | "godot" | "krita" | "gimp" | "inkscape" | "audacity"))
         .map(str::to_string)
-        .ok_or_else(|| "Read-only project verification currently supports VS Code and JetBrains IDE adapters only.".to_string())?;
+        .ok_or_else(|| "Read-only verification supports VS Code, JetBrains IDEs, Blender, Unity, Godot and selected creative-document adapters only.".to_string())?;
     let path = object.get("path").and_then(serde_json::Value::as_str)
         .filter(|path| !path.trim().is_empty())
         .map(str::to_string)
@@ -427,8 +449,56 @@ fn parse_vscode_inspection_path(raw_payload: &str) -> Result<String, String> {
     Ok(path)
 }
 
-/// Verifies a VS Code or JetBrains workspace using bounded file metadata only.
-/// No source/config contents are opened, and no build system or project command is executed.
+const MAX_CREATIVE_DOCUMENT_HEADER_BYTES: u64 = 4 * 1024;
+
+fn read_creative_document_header(path: &Path) -> Option<Vec<u8>> {
+    let metadata = fs::symlink_metadata(path).ok()?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return None;
+    }
+    let file = File::open(path).ok()?;
+    let opened_metadata = file.metadata().ok()?;
+    if !opened_metadata.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_CREATIVE_DOCUMENT_HEADER_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_CREATIVE_DOCUMENT_HEADER_BYTES {
+        return None;
+    }
+    Some(bytes)
+}
+
+fn has_prefix(bytes: &[u8], signature: &[u8]) -> bool {
+    bytes.starts_with(signature)
+}
+
+fn document_signature_summary(adapter_id: &str, path: &Path) -> &'static str {
+    let Some(header) = read_creative_document_header(path) else {
+        return "File header could not be checked safely";
+    };
+    match adapter_id {
+        "blender" if has_prefix(&header, b"BLENDER") => "Blender .blend header recognized",
+        "blender" => "File extension accepted; Blender header not confirmed",
+        "krita" if has_prefix(&header, b"PK\x03\x04") => "Krita/OpenRaster ZIP container signature recognized",
+        "krita" => "File extension accepted; Krita/OpenRaster container signature not confirmed",
+        "gimp" if has_prefix(&header, b"gimp xcf ") => "GIMP XCF signature recognized",
+        "gimp" => "File extension accepted; GIMP XCF signature not confirmed",
+        "inkscape" if path.extension().and_then(|value| value.to_str()).map(|value| value.eq_ignore_ascii_case("svgz")).unwrap_or(false)
+            && has_prefix(&header, b"\x1f\x8b") => "Compressed SVG gzip signature recognized; document was not decompressed",
+        "inkscape" if String::from_utf8_lossy(&header).contains("<svg") => "SVG root marker found in bounded header",
+        "inkscape" => "File extension accepted; SVG root marker not confirmed in bounded header",
+        "audacity" if has_prefix(&header, b"SQLite format 3\0") => "Audacity SQLite project signature recognized",
+        "audacity" if String::from_utf8_lossy(&header).contains("<audacityproject") => "Legacy Audacity project marker found in bounded header",
+        "audacity" => "File extension accepted; Audacity project signature not confirmed",
+        _ => "Creative document header check not defined for this adapter",
+    }
+}
+
+/// Verifies supported IDE workspaces, game-engine projects and creative documents.
+/// Project scans use bounded metadata only; creative documents expose only a fixed header signature.
 pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     let (adapter_id, requested_path) = parse_project_inspection_request(raw_payload)?;
     let roots = env::var_os("RITAV_ALLOWED_PROJECT_ROOTS")
@@ -444,11 +514,21 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
         return Err(format!("{} was not detected as installed on this host.", adapter.display_name));
     }
 
-    let (files, mut truncated) = collect_vscode_workspace_metadata(&project)?;
+    let project_metadata = fs::symlink_metadata(&project)
+        .map_err(|_| "Selected project metadata could not be inspected.".to_string())?;
+    let (files, mut truncated) = if project_metadata.is_dir() {
+        collect_vscode_workspace_metadata(&project)?
+    } else if project_metadata.is_file() && !project_metadata.file_type().is_symlink() {
+        let file_name = project.file_name().map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "document".to_string());
+        (vec![(file_name, project_metadata.len())], false)
+    } else {
+        return Err("Selected project must be a regular approved directory or supported document file.".to_string());
+    };
     let workspace_name = project.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "workspace".to_string());
-    let is_jetbrains = adapter_id != "vscode";
+    let is_jetbrains = matches!(adapter_id.as_str(), "android-studio" | "intellij-idea" | "pycharm" | "webstorm" | "rider");
     let idea_path = project.join(".idea");
     let idea_metadata = fs::symlink_metadata(&idea_path).ok();
     let has_idea_directory = idea_metadata
@@ -497,6 +577,28 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     if has_idea_directory { markers.insert("JetBrains .idea metadata directory"); }
     if iml_count > 0 { markers.insert("JetBrains module file(s)"); }
 
+    match adapter_id.as_str() {
+        "blender" | "krita" | "gimp" | "inkscape" | "audacity" => {
+            markers.insert(document_signature_summary(&adapter_id, &project));
+        }
+        "unity" => {
+            if is_safe_project_directory(&project.join("Assets")) { markers.insert("Unity Assets directory"); }
+            if is_safe_project_directory(&project.join("ProjectSettings")) { markers.insert("Unity ProjectSettings directory"); }
+            if is_safe_project_file(&project.join("ProjectSettings").join("ProjectVersion.txt")) {
+                markers.insert("Unity ProjectVersion.txt manifest");
+            }
+            if is_safe_project_file(&project.join("Packages").join("manifest.json")) {
+                markers.insert("Unity Packages manifest");
+            }
+        }
+        "godot" => {
+            if is_safe_project_file(&project.join("project.godot")) {
+                markers.insert("Godot project.godot manifest");
+            }
+        }
+        _ => {}
+    }
+
     let mut output = format!(
         "{} workspace verification v{}\nWorkspace: {}\nAdapter: {}\n{} source/config/module file path(s) • metadata only • contents not read\n",
         adapter.display_name,
@@ -513,7 +615,12 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
         output.push_str(&format!("\nJetBrains metadata: .idea directory {}; {} .iml module file(s) detected.",
             if has_idea_directory { "present" } else { "not found" }, iml_count));
     }
-    output.push_str("\nChecks: owner-approved workspace path; bounded metadata scan; symlinks and generated/dependency paths skipped; no source contents read and no build or project commands executed.\n");
+    let creative_file = matches!(adapter_id.as_str(), "blender" | "krita" | "gimp" | "inkscape" | "audacity");
+    output.push_str(if creative_file {
+        "\nChecks: owner-approved document path; only a bounded file header signature was read; no document content was parsed, edited, uploaded or executed.\n"
+    } else {
+        "\nChecks: owner-approved project path; bounded metadata scan; symlinks and generated/dependency paths skipped; no source contents read and no build or project commands executed.\n"
+    });
     for (relative_path, size_bytes) in files {
         let line = format!("{} • {} bytes\n", relative_path, size_bytes);
         if output.len().saturating_add(line.len()).saturating_add(64) > MAX_VSCODE_INSPECTION_OUTPUT_BYTES {
