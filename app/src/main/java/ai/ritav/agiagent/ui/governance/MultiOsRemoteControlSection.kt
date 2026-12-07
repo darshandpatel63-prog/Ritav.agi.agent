@@ -579,7 +579,11 @@ private fun RemoteOsDeviceCard(
     var projectStructuredPatchInput by remember(device.id) { mutableStateOf("") }
     var showFileReadTrustDialog by remember(device.id) { mutableStateOf(false) }
     val detectedAdapterIds = device.hostAdapters?.map { it.id }?.toSet()
-    val supportedWorkspaceVerifierIds = setOf("vscode", "android-studio", "intellij-idea", "pycharm", "webstorm", "rider")
+    val supportedWorkspaceVerifierIds = setOf(
+        "vscode", "android-studio", "intellij-idea", "pycharm", "webstorm", "rider",
+        "blender", "unity", "godot", "krita", "gimp", "inkscape", "audacity"
+    )
+    val supportedCreativeDocumentVerifierIds = setOf("blender", "krita", "gimp", "inkscape", "audacity")
     val supportsProjectWorkspaceVerification = device.hostAdapters?.any {
         it.id == projectAdapterId && it.version in setOf("1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0")
     } == true && projectAdapterId in supportedWorkspaceVerifierIds
@@ -776,7 +780,8 @@ private fun RemoteOsDeviceCard(
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Button(
                             onClick = { showProjectTrustDialog = true },
-                            enabled = projectAdapterId.isNotBlank() && projectPathInput.isNotBlank() && canUse(HostCapabilityScope.FILE_WORKSPACE),
+                            enabled = projectAdapterId.isNotBlank() && projectAdapterId != "unity" &&
+                                projectPathInput.isNotBlank() && canUse(HostCapabilityScope.FILE_WORKSPACE),
                             modifier = Modifier.fillMaxWidth(),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                         ) {
@@ -797,16 +802,23 @@ private fun RemoteOsDeviceCard(
                                 modifier = Modifier.fillMaxWidth().testTag("inspect_ide_workspace_readonly"),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                             ) {
-                                Text("Verify IDE Workspace (read-only)", style = MaterialTheme.typography.labelSmall)
+                                Text("Verify Project / Document (read-only)", style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }
                     if (projectAdapterId in supportedWorkspaceVerifierIds) {
                         Text(
-                            if (supportsProjectWorkspaceVerification) {
-                                "Bounded metadata-only verification identifies common project markers and source kinds. JetBrains checks also report .idea directory and .iml module metadata. It does not read source contents, run build commands or change project files; hidden, dependency, build and likely credential paths are skipped."
-                            } else {
-                                "Read-only verification requires this IDE adapter to be reported by the paired desktop host. Update the desktop host and tap Ping to refresh its adapter list."
+                            when {
+                                !supportsProjectWorkspaceVerification ->
+                                    "Read-only verification requires this app adapter to be reported by the paired desktop host. Update the desktop host and tap Ping to refresh its adapter list."
+                                projectAdapterId in supportedCreativeDocumentVerifierIds ->
+                                    "Creative-document verification reads at most a 4 KiB file header to check format signatures for Blender, Krita, GIMP, Inkscape or Audacity. It does not parse, edit, upload or execute document content."
+                                projectAdapterId == "unity" ->
+                                    "Unity verification checks the Assets and ProjectSettings directories plus a Unity project manifest, then lists bounded source/config metadata. Unity Hub project launching is not enabled here."
+                                projectAdapterId == "godot" ->
+                                    "Godot verification requires a regular project.godot manifest and lists bounded project metadata. It does not run the game, editor scripts or build commands."
+                                else ->
+                                    "Bounded metadata-only verification identifies common project markers and source kinds. JetBrains checks also report .idea directory and .iml module metadata. It does not read source contents, run build commands or change project files; hidden, dependency, build and likely credential paths are skipped."
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
