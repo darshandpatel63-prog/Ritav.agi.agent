@@ -150,6 +150,7 @@ import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -4249,6 +4250,82 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             showBanner("Edit preview ready. No file was changed; review it and explicitly confirm Apply.")
+        }
+    }
+
+    fun previewRemoteProjectFilePatch(deviceId: String, target: String) {
+        val device = _uiState.value.workspace.remoteDevices.firstOrNull { it.id == deviceId } ?: return
+        if (target.length > 18 * 1024) {
+            showBanner("Structured patch request is too large.")
+            return
+        }
+        val outbound = SecurityEngine.inspectOutboundText(target)
+        if (!outbound.allowed) {
+            showBanner(outbound.reason)
+            return
+        }
+        val request = runCatching { JSONObject(target) }.getOrElse {
+            showBanner("Structured patch request is malformed.")
+            return
+        }
+        val projectPath = request.optString("projectPath")
+        val relativePath = request.optString("relativePath")
+        if (projectPath.isBlank() || relativePath.isBlank() || !request.has("patch")) {
+            showBanner("Choose an approved project file and provide structured patch operations.")
+            return
+        }
+        viewModelScope.launch {
+            val outcome = DeviceControlBridge.executeRemoteOsControl(device, "preview-project-file-patch", target)
+            if (!outcome.success) {
+                showBanner(outcome.message)
+                return@launch
+            }
+            val preview = runCatching {
+                val outer = JSONObject(outcome.rawOutput)
+                JSONObject(outer.getString("output"))
+            }.getOrElse {
+                showBanner("The desktop host returned an invalid structured patch preview.")
+                return@launch
+            }
+            val previewText = preview.optString("preview")
+            val replacement = preview.optString("replacementContent")
+            val baseSha = preview.optString("baseSha256")
+            val replacementSha = preview.optString("replacementSha256")
+            val responsePath = preview.optString("relativePath")
+            val operationId = preview.optString("operationId")
+            if (preview.optString("adapterId") != "vscode" ||
+                preview.optString("patchVersion") != "1.0.0" ||
+                preview.optString("editMode") != "structured-line-patch" ||
+                preview.optBoolean("writePerformed", true) ||
+                responsePath != relativePath ||
+                replacement.isEmpty() || previewText.isBlank() ||
+                !baseSha.matches(Regex("^[a-f0-9]{64}$")) ||
+                !replacementSha.matches(Regex("^[a-f0-9]{64}$")) ||
+                !operationId.matches(Regex("^[a-f0-9]{64}$")) ||
+                MessageDigest.getInstance("SHA-256").digest(replacement.toByteArray(Charsets.UTF_8))
+                    .joinToString("") { "%02x".format(it) } != replacementSha
+            ) {
+                showBanner("The structured patch preview failed integrity checks.")
+                return@launch
+            }
+            _uiState.update {
+                it.copy(
+                    pendingRemoteFileEditPreview = PendingRemoteFileEditPreview(
+                        deviceId = deviceId,
+                        projectPath = projectPath,
+                        relativePath = relativePath,
+                        sourceSha256 = baseSha,
+                        replacementSha256 = replacementSha,
+                        replacementContent = replacement,
+                        previewText = previewText,
+                        operationId = operationId,
+                        applySupported = device.hostAdapters?.any { adapter ->
+                            adapter.id == "vscode" && adapter.version in setOf("1.6.0", "1.7.0", "1.8.0")
+                        } == true
+                    )
+                )
+            }
+            showBanner("Structured patch preview ready. No file was changed; review and explicitly confirm Apply.")
         }
     }
 
