@@ -751,7 +751,7 @@ fn handle_client(
     let result = match request.path.as_str() {
         "/api/control/open-app" => open_native_app(target),
         "/api/control/open-project" => desktop_adapters::open_project(target),
-        "/api/control/inspect-project" => desktop_adapters::inspect_vscode_workspace(target),
+        "/api/control/inspect-project" => desktop_adapters::inspect_project_workspace(target),
         "/api/control/read-project-file" => desktop_adapters::read_vscode_file(target),
         "/api/control/preview-project-file-edit" => desktop_adapters::preview_vscode_file_edit(target),
         "/api/control/preview-project-file-patch" => desktop_adapters::preview_vscode_structured_file_patch(target),
