@@ -1161,6 +1161,7 @@ pub fn preview_inkscape_svg_edit(raw_payload: &str) -> Result<String, String> {
         "previewVersion": "1.0.0",
         "adapterId": "inkscape",
         "fileName": file_name,
+        "path": project.to_string_lossy(),
         "baseSha256": base_sha256,
         "replacementSha256": replacement_sha256,
         "operationId": new_vscode_backup_id()?,
@@ -1170,6 +1171,464 @@ pub fn preview_inkscape_svg_edit(raw_payload: &str) -> Result<String, String> {
     serde_json::to_string(&response)
         .map_err(|_| "Could not encode the Inkscape SVG edit preview.".to_string())
 }
+
+
+const MAX_INKSCAPE_WRITE_REQUEST_BYTES: usize = 20 * 1024;
+const MAX_INKSCAPE_BACKUP_SCAN_ENTRIES: usize = 128;
+const MAX_INKSCAPE_BACKUP_RECORDS: usize = 20;
+const MAX_INKSCAPE_BACKUP_STORE_BYTES: u64 = 512 * 1024;
+const MAX_INKSCAPE_BACKUP_AGE_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
+
+fn resolve_inkscape_svg_target(requested_path: &str) -> Result<(PathBuf, Vec<PathBuf>), String> {
+    let roots = env::var_os("RITAV_ALLOWED_PROJECT_ROOTS")
+        .map(|value| env::split_paths(&value).collect::<Vec<_>>())
+        .unwrap_or_default();
+    if roots.is_empty() {
+        return Err("Desktop owner has not configured RITAV_ALLOWED_PROJECT_ROOTS.".to_string());
+    }
+    let requested = Path::new(requested_path.trim());
+    let metadata = fs::symlink_metadata(requested)
+        .map_err(|_| "Selected SVG document cannot be inspected.".to_string())?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err("Selected SVG must be a regular file, not a symlink or directory.".to_string());
+    }
+    let canonical = validate_project_path("inkscape", requested_path, &roots)?;
+    if canonical.extension().and_then(|value| value.to_str())
+        .map(|value| value.eq_ignore_ascii_case("svg")) != Some(true)
+    {
+        return Err("Only uncompressed .svg files can be edited; .svgz is verification-only.".to_string());
+    }
+    let adapter = find_by_id("inkscape").ok_or_else(|| "Inkscape adapter is unavailable.".to_string())?;
+    if !is_installed(adapter, current_platform()) {
+        return Err("Inkscape was not detected as installed on this host.".to_string());
+    }
+    Ok((canonical, roots))
+}
+
+fn read_inkscape_svg_target(path: &Path, label: &str) -> Result<Vec<u8>, String> {
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|_| format!("{label} cannot be inspected."))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(format!("{label} must remain a regular non-symlink file."));
+    }
+    let bytes = read_vscode_file_bounded(path, MAX_INKSCAPE_SVG_BYTES, label)?;
+    let content = String::from_utf8(bytes.clone())
+        .map_err(|_| format!("{label} must be UTF-8 SVG text."))?;
+    validate_inkscape_svg(&content, label)?;
+    Ok(bytes)
+}
+
+/// Inkscape recovery records are kept in their own namespace and never masquerade as VS Code edits.
+fn inkscape_svg_backup_directory(project: &Path, roots: &[PathBuf]) -> Result<PathBuf, String> {
+    let shared = vscode_file_backup_directory(project)?;
+    let path = shared.join("inkscape-svg");
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            return Err("Inkscape backup storage must be a real owner-private directory.".to_string());
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir(&path)
+                .map_err(|_| "Could not create the Inkscape backup namespace.".to_string())?;
+        }
+        Err(_) => return Err("Could not inspect the Inkscape backup namespace.".to_string()),
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))
+            .map_err(|_| "Could not restrict Inkscape backup storage to owner-only access.".to_string())?;
+        let mode = fs::metadata(&path)
+            .map_err(|_| "Could not verify Inkscape backup permissions.".to_string())?
+            .permissions().mode();
+        if mode & 0o077 != 0 {
+            return Err("Inkscape backup storage is accessible to other users; refusing edits.".to_string());
+        }
+    }
+    let canonical = fs::canonicalize(&path)
+        .map_err(|_| "Could not resolve the Inkscape backup namespace.".to_string())?;
+    for root in roots {
+        let approved = fs::canonicalize(root)
+            .map_err(|_| "An approved project root could not be resolved.".to_string())?;
+        if canonical.starts_with(&approved) || approved.starts_with(&canonical) {
+            return Err("Inkscape backups must remain outside every owner-approved project root.".to_string());
+        }
+    }
+    Ok(canonical)
+}
+
+fn ensure_inkscape_backup_capacity(directory: &Path, new_backup_bytes: u64) -> Result<(), String> {
+    let now_ms = current_unix_time_ms()?;
+    let mut records: std::collections::BTreeMap<String, (Option<PathBuf>, Option<PathBuf>)> =
+        std::collections::BTreeMap::new();
+    let mut scanned = 0usize;
+    for entry in fs::read_dir(directory)
+        .map_err(|_| "Could not inspect the protected Inkscape backup store.".to_string())?
+    {
+        scanned += 1;
+        if scanned > MAX_INKSCAPE_BACKUP_SCAN_ENTRIES {
+            return Err("Inkscape backup storage exceeds its bounded entry limit.".to_string());
+        }
+        let entry = entry.map_err(|_| "Could not inspect an Inkscape backup entry.".to_string())?;
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_str().ok_or_else(|| "Inkscape backup filename is invalid.".to_string())?;
+        let (id, extension) = name.rsplit_once('.')
+            .ok_or_else(|| "Unexpected entry in the Inkscape backup namespace.".to_string())?;
+        if !is_vscode_sha256(id) || !matches!(extension, "bak" | "json") {
+            return Err("Unexpected entry in the Inkscape backup namespace; no new edit was started.".to_string());
+        }
+        let metadata = fs::symlink_metadata(&path)
+            .map_err(|_| "Could not inspect an Inkscape backup entry.".to_string())?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err("Inkscape backup entries must be regular non-symlink files.".to_string());
+        }
+        if (extension == "bak" && metadata.len() > MAX_INKSCAPE_SVG_BYTES)
+            || (extension == "json" && metadata.len() > BACKUP_MANIFEST_MAX_BYTES)
+        {
+            return Err("An Inkscape backup entry exceeds its size limit.".to_string());
+        }
+        let pair = records.entry(id.to_string()).or_insert((None, None));
+        let slot = if extension == "bak" { &mut pair.0 } else { &mut pair.1 };
+        if slot.is_some() {
+            return Err("Duplicate Inkscape backup entry detected.".to_string());
+        }
+        *slot = Some(path);
+    }
+
+    let mut active_records = 0usize;
+    let mut active_bytes = 0u64;
+    for (id, (backup_path, manifest_path)) in records {
+        let (Some(backup_path), Some(manifest_path)) = (backup_path, manifest_path) else {
+            return Err("An incomplete Inkscape backup record needs manual inspection; no new edit was started.".to_string());
+        };
+        let manifest_bytes = read_vscode_file_bounded(
+            &manifest_path, BACKUP_MANIFEST_MAX_BYTES, "Inkscape backup manifest"
+        )?;
+        let manifest: serde_json::Value = serde_json::from_slice(&manifest_bytes)
+            .map_err(|_| "An Inkscape backup manifest is invalid.".to_string())?;
+        let object = manifest.as_object()
+            .ok_or_else(|| "An Inkscape backup manifest is invalid.".to_string())?;
+        let base_sha = manifest.get("baseSha256").and_then(serde_json::Value::as_str)
+            .filter(|value| is_vscode_sha256(value))
+            .ok_or_else(|| "An Inkscape backup manifest has an invalid original hash.".to_string())?;
+        if object.len() != 7
+            || manifest.get("backupVersion").and_then(serde_json::Value::as_str) != Some("1.0.0")
+            || manifest.get("adapterId").and_then(serde_json::Value::as_str) != Some("inkscape")
+            || manifest.get("backupId").and_then(serde_json::Value::as_str) != Some(id.as_str())
+            || manifest.get("filePath").and_then(serde_json::Value::as_str).map(str::is_empty) != Some(false)
+            || !manifest.get("replacementSha256").and_then(serde_json::Value::as_str)
+                .map(is_vscode_sha256).unwrap_or(false)
+        {
+            return Err("An Inkscape backup manifest failed its schema check.".to_string());
+        }
+        let created_at = manifest.get("createdAtUnixMs").and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| "An Inkscape backup manifest has no valid timestamp.".to_string())?;
+        if now_ms.saturating_sub(created_at) > MAX_INKSCAPE_BACKUP_AGE_MS {
+            fs::remove_file(&manifest_path)
+                .map_err(|_| "Could not remove an expired Inkscape backup manifest.".to_string())?;
+            fs::remove_file(&backup_path)
+                .map_err(|_| "Could not remove an expired Inkscape backup file.".to_string())?;
+            continue;
+        }
+        let backup = read_vscode_file_bounded(&backup_path, MAX_INKSCAPE_SVG_BYTES, "Inkscape backup file")?;
+        if format!("{:x}", Sha256::digest(&backup)) != base_sha {
+            return Err("An Inkscape backup failed its SHA-256 integrity check.".to_string());
+        }
+        active_records += 1;
+        active_bytes = active_bytes
+            .saturating_add(fs::metadata(&backup_path).map_err(|_| "Could not inspect backup size.".to_string())?.len())
+            .saturating_add(fs::metadata(&manifest_path).map_err(|_| "Could not inspect manifest size.".to_string())?.len());
+    }
+    let projected_bytes = active_bytes.saturating_add(new_backup_bytes).saturating_add(1_024);
+    if active_records >= MAX_INKSCAPE_BACKUP_RECORDS || projected_bytes > MAX_INKSCAPE_BACKUP_STORE_BYTES {
+        return Err("Protected Inkscape backup storage is full. Restore or remove older backups before applying another edit.".to_string());
+    }
+    Ok(())
+}
+
+fn parse_inkscape_file_apply_request(raw_payload: &str) -> Result<(String, String, String, String, String), String> {
+    if raw_payload.len() > MAX_INKSCAPE_WRITE_REQUEST_BYTES {
+        return Err("Inkscape apply request exceeds the size limit.".to_string());
+    }
+    let payload: serde_json::Value = serde_json::from_str(raw_payload)
+        .map_err(|_| "Inkscape apply request must be valid JSON.".to_string())?;
+    let object = payload.as_object()
+        .ok_or_else(|| "Inkscape apply request must be a JSON object.".to_string())?;
+    let expected = ["adapterId", "path", "baseSha256", "replacementSha256", "replacementContent", "operationId"];
+    if object.len() != expected.len() || object.keys().any(|key| !expected.contains(&key.as_str())) {
+        return Err("Inkscape apply accepts only adapterId, path, baseSha256, replacementSha256, replacementContent and operationId.".to_string());
+    }
+    if object.get("adapterId").and_then(serde_json::Value::as_str) != Some("inkscape") {
+        return Err("This apply endpoint supports Inkscape SVG only.".to_string());
+    }
+    let field = |key: &str| -> Result<String, String> {
+        object.get(key).and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| format!("Required Inkscape apply field '{key}' is missing or invalid."))
+    };
+    let path = field("path")?;
+    let base_sha = field("baseSha256")?;
+    let replacement_sha = field("replacementSha256")?;
+    let replacement = field("replacementContent")?;
+    let operation_id = field("operationId")?;
+    if path.trim().is_empty() || !is_vscode_sha256(&base_sha)
+        || !is_vscode_sha256(&replacement_sha) || !is_vscode_sha256(&operation_id)
+    {
+        return Err("Inkscape path, preview hashes or operation ID are invalid.".to_string());
+    }
+    Ok((path, base_sha, replacement_sha, replacement, operation_id))
+}
+
+fn atomic_replace_inkscape_svg(
+    target: &Path,
+    replacement: &[u8],
+    expected_current_sha256: &str,
+    roots: &[PathBuf],
+) -> Result<(), String> {
+    let requested = target.to_str()
+        .ok_or_else(|| "The SVG path is not valid UTF-8.".to_string())?;
+    let revalidated = validate_project_path("inkscape", requested, roots)?;
+    if revalidated != target {
+        return Err("The approved SVG path changed during replacement preparation.".to_string());
+    }
+    let parent = target.parent().ok_or_else(|| "SVG file has no parent directory.".to_string())?;
+    let name = target.file_name().and_then(|value| value.to_str())
+        .ok_or_else(|| "SVG filename is not valid UTF-8.".to_string())?;
+    let temporary = parent.join(format!(".{name}.ritav-{}.tmp", new_vscode_backup_id()?));
+    write_new_vscode_file(&temporary, replacement, 0o600)?;
+    let _cleanup = VscodeTemporaryFileCleanup(temporary.clone());
+    let permissions = fs::metadata(target)
+        .map_err(|_| "Could not inspect the SVG file permissions.".to_string())?.permissions();
+    fs::set_permissions(&temporary, permissions)
+        .map_err(|_| "Could not preserve the SVG file permissions.".to_string())?;
+    let metadata = fs::symlink_metadata(target)
+        .map_err(|_| "SVG file disappeared before replacement.".to_string())?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err("SVG file became a symlink or non-regular file; replacement was refused.".to_string());
+    }
+    let current = read_inkscape_svg_target(target, "Current SVG before replacement")?;
+    if format!("{:x}", Sha256::digest(&current)) != expected_current_sha256 {
+        return Err("SVG changed after preview. Create a fresh preview before applying.".to_string());
+    }
+    replace_vscode_file_atomically(&temporary, target)
+}
+
+pub fn apply_inkscape_svg_edit(raw_payload: &str) -> Result<String, String> {
+    let (requested_path, base_sha, replacement_sha, replacement, operation_id) =
+        parse_inkscape_file_apply_request(raw_payload)?;
+    validate_inkscape_svg(&replacement, "Replacement SVG")?;
+    if format!("{:x}", Sha256::digest(replacement.as_bytes())) != replacement_sha {
+        return Err("Replacement SVG no longer matches the SHA-256 shown in the preview.".to_string());
+    }
+    let (target, roots) = resolve_inkscape_svg_target(&requested_path)?;
+    let before = read_inkscape_svg_target(&target, "Current SVG")?;
+    let current_sha = format!("{:x}", Sha256::digest(&before));
+    if current_sha != base_sha {
+        return Err("SVG changed after preview. Create a fresh preview before applying.".to_string());
+    }
+    if current_sha == replacement_sha {
+        return Err("The SVG already matches the proposed content; no edit is required.".to_string());
+    }
+    let backup_directory = inkscape_svg_backup_directory(&target, &roots)?;
+    ensure_inkscape_backup_capacity(&backup_directory, before.len() as u64)?;
+    let backup_path = backup_directory.join(format!("{operation_id}.bak"));
+    let manifest_path = backup_directory.join(format!("{operation_id}.json"));
+    write_new_vscode_file(&backup_path, &before, 0o600)?;
+    let created_at = current_unix_time_ms()?;
+    let manifest = serde_json::json!({
+        "backupVersion": "1.0.0",
+        "adapterId": "inkscape",
+        "backupId": operation_id,
+        "filePath": target.to_string_lossy(),
+        "baseSha256": base_sha,
+        "replacementSha256": replacement_sha,
+        "createdAtUnixMs": created_at
+    });
+    let manifest_bytes = serde_json::to_vec(&manifest)
+        .map_err(|_| "Could not encode the protected Inkscape rollback manifest.".to_string())?;
+    if let Err(error) = write_new_vscode_file(&manifest_path, &manifest_bytes, 0o600) {
+        let _ = fs::remove_file(&backup_path);
+        return Err(error);
+    }
+    sync_vscode_directory(&backup_directory, "Inkscape backup")?;
+    if let Err(error) = atomic_replace_inkscape_svg(&target, replacement.as_bytes(), &base_sha, &roots) {
+        let unchanged = read_inkscape_svg_target(&target, "SVG after failed apply").ok()
+            .map(|bytes| format!("{:x}", Sha256::digest(&bytes)) == base_sha)
+            .unwrap_or(false);
+        if unchanged {
+            let _ = fs::remove_file(&backup_path);
+            let _ = fs::remove_file(&manifest_path);
+            let _ = sync_vscode_directory(&backup_directory, "Inkscape backup");
+        }
+        return Err(error);
+    }
+    let applied = read_inkscape_svg_target(&target, "SVG after apply verification")
+        .map_err(|_| "SVG may have been replaced, but post-write verification failed. The protected rollback backup was retained.".to_string())?;
+    let applied_sha = format!("{:x}", Sha256::digest(&applied));
+    if applied_sha != replacement_sha {
+        return Err("Post-write SHA-256 verification failed. The protected rollback backup was retained.".to_string());
+    }
+    serde_json::to_string(&serde_json::json!({
+        "applyVersion": "1.0.0",
+        "adapterId": "inkscape",
+        "path": target.to_string_lossy(),
+        "baseSha256": base_sha,
+        "replacementSha256": replacement_sha,
+        "backupId": operation_id,
+        "writePerformed": true,
+        "verified": true,
+        "rollbackAvailable": true
+    })).map_err(|_| "SVG was applied and verified, but the confirmation response could not be encoded.".to_string())
+}
+
+fn parse_inkscape_file_rollback_request(raw_payload: &str) -> Result<(String, String, String, String), String> {
+    if raw_payload.len() > 4_096 {
+        return Err("Inkscape rollback request exceeds the size limit.".to_string());
+    }
+    let payload: serde_json::Value = serde_json::from_str(raw_payload)
+        .map_err(|_| "Inkscape rollback request must be valid JSON.".to_string())?;
+    let object = payload.as_object()
+        .ok_or_else(|| "Inkscape rollback request must be a JSON object.".to_string())?;
+    let expected = ["adapterId", "path", "backupId", "expectedCurrentSha256", "originalSha256"];
+    if object.len() != expected.len() || object.keys().any(|key| !expected.contains(&key.as_str())) {
+        return Err("Inkscape rollback accepts only adapterId, path, backupId, expectedCurrentSha256 and originalSha256.".to_string());
+    }
+    if object.get("adapterId").and_then(serde_json::Value::as_str) != Some("inkscape") {
+        return Err("This rollback endpoint supports Inkscape SVG only.".to_string());
+    }
+    let field = |key: &str| -> Result<String, String> {
+        object.get(key).and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| format!("Required Inkscape rollback field '{key}' is missing or invalid."))
+    };
+    let path = field("path")?;
+    let backup_id = field("backupId")?;
+    let expected_sha = field("expectedCurrentSha256")?;
+    let original_sha = field("originalSha256")?;
+    if path.trim().is_empty() || !is_vscode_sha256(&backup_id)
+        || !is_vscode_sha256(&expected_sha) || !is_vscode_sha256(&original_sha)
+    {
+        return Err("Inkscape rollback path, backup ID or SHA-256 values are invalid.".to_string());
+    }
+    Ok((path, backup_id, expected_sha, original_sha))
+}
+
+pub fn rollback_inkscape_svg_edit(raw_payload: &str) -> Result<String, String> {
+    let (requested_path, backup_id, expected_sha, original_sha) =
+        parse_inkscape_file_rollback_request(raw_payload)?;
+    let (target, roots) = resolve_inkscape_svg_target(&requested_path)?;
+    let backup_directory = inkscape_svg_backup_directory(&target, &roots)?;
+    let backup_path = backup_directory.join(format!("{backup_id}.bak"));
+    let manifest_path = backup_directory.join(format!("{backup_id}.json"));
+    let manifest_metadata = match fs::symlink_metadata(&manifest_path) {
+        Ok(metadata) => metadata,
+        Err(_) => {
+            let current = read_inkscape_svg_target(&target, "Current SVG during rollback recovery")?;
+            let current_sha = format!("{:x}", Sha256::digest(&current));
+            if current_sha == original_sha {
+                return serde_json::to_string(&serde_json::json!({
+                    "rollbackVersion": "1.0.0",
+                    "adapterId": "inkscape",
+                    "path": target.to_string_lossy(),
+                    "restoredSha256": current_sha,
+                    "writePerformed": false,
+                    "alreadyRestored": true,
+                    "verified": true,
+                    "rollbackAvailable": false
+                })).map_err(|_| "Already-restored response could not be encoded.".to_string());
+            }
+            return Err("Protected Inkscape rollback record was not found and the SVG does not match the original hash.".to_string());
+        }
+    };
+    if manifest_metadata.file_type().is_symlink() || !manifest_metadata.is_file()
+        || manifest_metadata.len() > BACKUP_MANIFEST_MAX_BYTES
+    {
+        return Err("Protected Inkscape rollback manifest is unsafe or oversized.".to_string());
+    }
+    let manifest_bytes = read_vscode_file_bounded(&manifest_path, BACKUP_MANIFEST_MAX_BYTES, "Inkscape rollback manifest")?;
+    let manifest: serde_json::Value = serde_json::from_slice(&manifest_bytes)
+        .map_err(|_| "Protected Inkscape rollback manifest is invalid.".to_string())?;
+    let object = manifest.as_object().ok_or_else(|| "Protected Inkscape rollback manifest is invalid.".to_string())?;
+    if object.len() != 7
+        || manifest.get("backupVersion").and_then(serde_json::Value::as_str) != Some("1.0.0")
+        || manifest.get("adapterId").and_then(serde_json::Value::as_str) != Some("inkscape")
+        || manifest.get("backupId").and_then(serde_json::Value::as_str) != Some(backup_id.as_str())
+        || manifest.get("filePath").and_then(serde_json::Value::as_str) != Some(target.to_string_lossy().as_ref())
+    {
+        return Err("Protected Inkscape rollback manifest does not match this SVG and backup ID.".to_string());
+    }
+    let created_at = manifest.get("createdAtUnixMs").and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| "Protected Inkscape rollback manifest has an invalid timestamp.".to_string())?;
+    if current_unix_time_ms()?.saturating_sub(created_at) > MAX_INKSCAPE_BACKUP_AGE_MS {
+        return Err("This Inkscape rollback backup has expired under the 30-day retention policy.".to_string());
+    }
+    let base_sha = manifest.get("baseSha256").and_then(serde_json::Value::as_str)
+        .filter(|value| is_vscode_sha256(value))
+        .ok_or_else(|| "Protected Inkscape backup has an invalid original hash.".to_string())?;
+    let replacement_sha = manifest.get("replacementSha256").and_then(serde_json::Value::as_str)
+        .filter(|value| is_vscode_sha256(value))
+        .ok_or_else(|| "Protected Inkscape backup has an invalid applied hash.".to_string())?;
+    if base_sha != original_sha || replacement_sha != expected_sha {
+        return Err("Rollback confirmation hashes do not match the original Inkscape preview.".to_string());
+    }
+    let current = read_inkscape_svg_target(&target, "Current SVG before rollback")?;
+    let current_sha = format!("{:x}", Sha256::digest(&current));
+    if current_sha == base_sha {
+        let _ = fs::remove_file(&backup_path);
+        let _ = fs::remove_file(&manifest_path);
+        sync_vscode_directory(&backup_directory, "Inkscape backup")?;
+        return serde_json::to_string(&serde_json::json!({
+            "rollbackVersion": "1.0.0",
+            "adapterId": "inkscape",
+            "path": target.to_string_lossy(),
+            "restoredSha256": current_sha,
+            "writePerformed": false,
+            "alreadyRestored": true,
+            "verified": true,
+            "rollbackAvailable": false
+        })).map_err(|_| "Already-restored response could not be encoded.".to_string());
+    }
+    if current_sha != expected_sha {
+        return Err("The SVG changed after apply. Rollback would overwrite newer edits, so it was refused.".to_string());
+    }
+    let backup_metadata = fs::symlink_metadata(&backup_path)
+        .map_err(|_| "Protected Inkscape backup was not found or was already consumed.".to_string())?;
+    if backup_metadata.file_type().is_symlink() || !backup_metadata.is_file()
+        || backup_metadata.len() > MAX_INKSCAPE_SVG_BYTES
+    {
+        return Err("Protected Inkscape backup is unsafe or oversized.".to_string());
+    }
+    let original = read_vscode_file_bounded(&backup_path, MAX_INKSCAPE_SVG_BYTES, "Protected Inkscape backup")?;
+    if format!("{:x}", Sha256::digest(&original)) != base_sha {
+        return Err("Protected Inkscape backup failed its SHA-256 integrity check.".to_string());
+    }
+    let original_text = String::from_utf8(original.clone())
+        .map_err(|_| "Protected Inkscape backup is not UTF-8.".to_string())?;
+    validate_inkscape_svg(&original_text, "Protected original SVG")?;
+    atomic_replace_inkscape_svg(&target, &original, &expected_sha, &roots)?;
+    let restored = read_inkscape_svg_target(&target, "Restored SVG during rollback verification")?;
+    let restored_sha = format!("{:x}", Sha256::digest(&restored));
+    if restored_sha != base_sha {
+        return Err("Inkscape rollback verification failed. The protected backup was retained.".to_string());
+    }
+    fs::remove_file(&backup_path)
+        .map_err(|_| "SVG was restored, but the consumed backup file could not be removed.".to_string())?;
+    fs::remove_file(&manifest_path)
+        .map_err(|_| "SVG was restored, but the consumed rollback manifest could not be removed.".to_string())?;
+    sync_vscode_directory(&backup_directory, "Inkscape backup")?;
+    serde_json::to_string(&serde_json::json!({
+        "rollbackVersion": "1.0.0",
+        "adapterId": "inkscape",
+        "path": target.to_string_lossy(),
+        "restoredSha256": restored_sha,
+        "writePerformed": true,
+        "alreadyRestored": false,
+        "verified": true,
+        "rollbackAvailable": false
+    })).map_err(|_| "Inkscape rollback completed and verified, but its response could not be encoded.".to_string())
+}
+
 
 /// Generates a review-only before/after preview after the desktop owner has approved
 /// the dedicated file-content-write capability. No file is modified by this endpoint.
@@ -2766,6 +3225,27 @@ mod tests {
     fn inkscape_svg_editor_rejects_oversized_replacement() {
         let oversized = format!("<svg>{}</svg>", "x".repeat(MAX_INKSCAPE_SVG_BYTES as usize));
         assert!(validate_inkscape_svg(&oversized, "SVG").unwrap_err().contains("8 KiB"));
+    }
+
+    #[test]
+    fn inkscape_apply_and_rollback_parsers_require_exact_adapter_bound_hash_fields() {
+        let hash = "a".repeat(64);
+        let apply = format!(
+            r#"{{"adapterId":"inkscape","path":"/tmp/design.svg","baseSha256":"{hash}","replacementSha256":"{hash}","replacementContent":"<svg></svg>","operationId":"{hash}"}}"#
+        );
+        assert!(parse_inkscape_file_apply_request(&apply).is_ok());
+        let apply_extra = apply.replace(r#""operationId""#, r#""extra":true,"operationId""#);
+        assert!(parse_inkscape_file_apply_request(&apply_extra).is_err());
+        let wrong_apply = apply.replace(r#""inkscape""#, r#""vscode""#);
+        assert!(parse_inkscape_file_apply_request(&wrong_apply).is_err());
+        let rollback = format!(
+            r#"{{"adapterId":"inkscape","path":"/tmp/design.svg","backupId":"{hash}","expectedCurrentSha256":"{hash}","originalSha256":"{hash}"}}"#
+        );
+        assert!(parse_inkscape_file_rollback_request(&rollback).is_ok());
+        let rollback_extra = rollback.replace(r#""originalSha256""#, r#""extra":true,"originalSha256""#);
+        assert!(parse_inkscape_file_rollback_request(&rollback_extra).is_err());
+        let wrong_rollback = rollback.replace(r#""inkscape""#, r#""vscode""#);
+        assert!(parse_inkscape_file_rollback_request(&wrong_rollback).is_err());
     }
 
     #[test]
