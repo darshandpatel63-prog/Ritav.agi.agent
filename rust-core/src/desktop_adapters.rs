@@ -301,7 +301,7 @@ fn include_vscode_inspection_file(name: &str) -> bool {
             "cpp" | "hpp" | "cs" | "html" | "css" | "scss" | "sass" | "vue" |
             "svelte" | "json" | "jsonc" | "md" | "txt" | "yaml" | "yml" |
             "toml" | "xml" | "gradle" | "properties" | "sql" | "graphql" |
-            "gql" | "sh" | "ps1" | "bat" | "cmd" | "dart" | "ex" | "exs" |
+            "gql" | "sh" | "ps1" | "bat" | "cmd" | "dart" | "iml" | "sln" | "slnx" | "csproj" | "ex" | "exs" |
             "erl" | "hs" | "lua" | "tf" | "proto" | "ipynb"
         )
     ) || matches!(
@@ -397,49 +397,71 @@ fn collect_vscode_workspace_metadata(
     Ok((files, truncated))
 }
 
-fn parse_vscode_inspection_path(raw_payload: &str) -> Result<String, String> {
+fn parse_project_inspection_request(raw_payload: &str) -> Result<(String, String), String> {
     if raw_payload.len() > 4_096 {
-        return Err("VS Code inspection request exceeds the size limit.".to_string());
+        return Err("Project inspection request exceeds the size limit.".to_string());
     }
     let payload: serde_json::Value = serde_json::from_str(raw_payload)
-        .map_err(|_| "VS Code inspection request must be valid JSON.".to_string())?;
+        .map_err(|_| "Project inspection request must be valid JSON.".to_string())?;
     let object = payload.as_object()
-        .ok_or_else(|| "VS Code inspection request must be a JSON object.".to_string())?;
+        .ok_or_else(|| "Project inspection request must be a JSON object.".to_string())?;
     if object.len() != 2 || object.keys().any(|key| key != "adapterId" && key != "path") {
-        return Err("VS Code inspection accepts only adapterId and path.".to_string());
+        return Err("Project inspection accepts only adapterId and path.".to_string());
     }
-    if object.get("adapterId").and_then(serde_json::Value::as_str) != Some("vscode") {
-        return Err("Read-only workspace inspection is currently supported only for VS Code.".to_string());
-    }
-    object.get("path").and_then(serde_json::Value::as_str)
+    let adapter_id = object.get("adapterId").and_then(serde_json::Value::as_str)
+        .filter(|id| matches!(*id, "vscode" | "android-studio" | "intellij-idea" | "pycharm" | "webstorm" | "rider"))
         .map(str::to_string)
-        .ok_or_else(|| "VS Code workspace path is missing.".to_string())
+        .ok_or_else(|| "Read-only project verification currently supports VS Code and JetBrains IDE adapters only.".to_string())?;
+    let path = object.get("path").and_then(serde_json::Value::as_str)
+        .filter(|path| !path.trim().is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| "Approved project workspace path is missing.".to_string())?;
+    Ok((adapter_id, path))
 }
 
-/// Inspects a VS Code project without opening file contents or changing the workspace.
-/// The path must be within the desktop owner's independently configured project roots.
-pub fn inspect_vscode_workspace(raw_payload: &str) -> Result<String, String> {
-    let requested_path = parse_vscode_inspection_path(raw_payload)?;
+fn parse_vscode_inspection_path(raw_payload: &str) -> Result<String, String> {
+    let (adapter_id, path) = parse_project_inspection_request(raw_payload)?;
+    if adapter_id != "vscode" {
+        return Err("This compatibility parser accepts VS Code only.".to_string());
+    }
+    Ok(path)
+}
+
+/// Verifies a VS Code or JetBrains workspace using bounded file metadata only.
+/// No source/config contents are opened, and no build system or project command is executed.
+pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
+    let (adapter_id, requested_path) = parse_project_inspection_request(raw_payload)?;
     let roots = env::var_os("RITAV_ALLOWED_PROJECT_ROOTS")
         .map(|value| env::split_paths(&value).collect::<Vec<_>>())
         .unwrap_or_default();
     if roots.is_empty() {
         return Err("Desktop owner has not configured RITAV_ALLOWED_PROJECT_ROOTS.".to_string());
     }
-    let project = validate_project_path("vscode", &requested_path, &roots)?;
-    let adapter = find_by_id("vscode")
-        .ok_or_else(|| "VS Code adapter is unavailable.".to_string())?;
+    let project = validate_project_path(&adapter_id, &requested_path, &roots)?;
+    let adapter = find_by_id(&adapter_id)
+        .ok_or_else(|| "Selected IDE adapter is unavailable.".to_string())?;
     if !is_installed(adapter, current_platform()) {
-        return Err("Visual Studio Code was not detected as installed on this host.".to_string());
+        return Err(format!("{} was not detected as installed on this host.", adapter.display_name));
     }
 
     let (files, mut truncated) = collect_vscode_workspace_metadata(&project)?;
     let workspace_name = project.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "workspace".to_string());
+    let is_jetbrains = adapter_id != "vscode";
+    let idea_path = project.join(".idea");
+    let idea_metadata = fs::symlink_metadata(&idea_path).ok();
+    let has_idea_directory = idea_metadata
+        .as_ref()
+        .map(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink())
+        .unwrap_or(false);
+    let iml_count = files.iter().filter(|(path, _)| {
+        Path::new(path).extension().and_then(|value| value.to_str())
+            .map(|extension| extension.eq_ignore_ascii_case("iml"))
+            .unwrap_or(false)
+    }).count();
 
-    // Metadata-only checks: marker filenames and source extensions are inspected;
-    // file contents, build scripts and project commands are never opened or executed.
+    // Marker filenames and source extensions are metadata only.
     let mut markers = std::collections::BTreeSet::new();
     let mut source_kinds = std::collections::BTreeSet::new();
     for (relative_path, _) in &files {
@@ -472,18 +494,26 @@ pub fn inspect_vscode_workspace(raw_payload: &str) -> Result<String, String> {
         };
         if let Some(value) = kind { source_kinds.insert(value); }
     }
+    if has_idea_directory { markers.insert("JetBrains .idea metadata directory"); }
+    if iml_count > 0 { markers.insert("JetBrains module file(s)"); }
 
     let mut output = format!(
-        "VS Code workspace verification v{}\nWorkspace: {}\n{} source/config file path(s) • metadata only • contents not read\n",
+        "{} workspace verification v{}\nWorkspace: {}\nAdapter: {}\n{} source/config/module file path(s) • metadata only • contents not read\n",
+        adapter.display_name,
         ADAPTER_VERSION,
         workspace_name,
+        adapter_id,
         files.len()
     );
     output.push_str("Detected project markers: ");
     output.push_str(if markers.is_empty() { "none recognized" } else { &markers.into_iter().collect::<Vec<_>>().join(", ") });
     output.push_str("\nDetected source kinds: ");
     output.push_str(if source_kinds.is_empty() { "none recognized" } else { &source_kinds.into_iter().collect::<Vec<_>>().join(", ") });
-    output.push_str("\nChecks: owner-approved workspace path; bounded metadata scan; no source contents read and no build or project commands executed.\n");
+    if is_jetbrains {
+        output.push_str(&format!("\nJetBrains metadata: .idea directory {}; {} .iml module file(s) detected.",
+            if has_idea_directory { "present" } else { "not found" }, iml_count));
+    }
+    output.push_str("\nChecks: owner-approved workspace path; bounded metadata scan; symlinks and generated/dependency paths skipped; no source contents read and no build or project commands executed.\n");
     for (relative_path, size_bytes) in files {
         let line = format!("{} • {} bytes\n", relative_path, size_bytes);
         if output.len().saturating_add(line.len()).saturating_add(64) > MAX_VSCODE_INSPECTION_OUTPUT_BYTES {
@@ -492,26 +522,19 @@ pub fn inspect_vscode_workspace(raw_payload: &str) -> Result<String, String> {
         }
         output.push_str(&line);
     }
-    if truncated {
-        output.push_str("… results bounded; some entries were omitted");
-    }
+    if truncated { output.push_str("… results bounded; some entries were omitted"); }
     Ok(output)
 }
 
+/// Kept as a source-compatible wrapper for existing callers.
+pub fn inspect_vscode_workspace(raw_payload: &str) -> Result<String, String> {
+    let (adapter_id, _) = parse_project_inspection_request(raw_payload)?;
+    if adapter_id != "vscode" {
+        return Err("This compatibility endpoint accepts VS Code only.".to_string());
+    }
+    inspect_project_workspace(raw_payload)
+}
 
-
-const VSCODE_SECRET_PREFIXES: [(&str, usize); 10] = [
-    ("sk-", 20),
-    ("AIza", 28),
-    ("ghp_", 24),
-    ("gho_", 24),
-    ("ghu_", 24),
-    ("ghs_", 24),
-    ("github_pat_", 24),
-    ("xoxb-", 20),
-    ("xoxp-", 20),
-    ("glpat-", 20),
-];
 
 fn contains_vscode_secret_marker(content: &str) -> bool {
     VSCODE_SECRET_PREFIXES.iter().any(|(prefix, minimum_suffix)| {
