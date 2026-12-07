@@ -688,6 +688,135 @@ fn build_vscode_file_edit_preview(project: &Path, relative_path: &str, replaceme
         .map_err(|_| "Could not encode the VS Code edit preview.".to_string())
 }
 
+const MAX_VSCODE_STRUCTURED_PATCH_BYTES: usize = 8 * 1024;
+const MAX_VSCODE_PATCH_OPERATIONS: usize = 64;
+
+/// Applies bounded, line-addressed patch operations only when every expected source
+/// line still matches. Operations are applied from bottom to top to keep line indexes stable.
+fn apply_vscode_structured_patch(source: &str, patch: &serde_json::Value) -> Result<String, String> {
+    let operations = patch.as_array()
+        .ok_or_else(|| "Structured patch must be an array of line operations.".to_string())?;
+    if operations.is_empty() || operations.len() > MAX_VSCODE_PATCH_OPERATIONS {
+        return Err("Structured patch must contain between 1 and 64 operations.".to_string());
+    }
+    if serde_json::to_vec(patch).map(|bytes| bytes.len()).unwrap_or(usize::MAX) > MAX_VSCODE_STRUCTURED_PATCH_BYTES {
+        return Err("Structured patch exceeds the 8 KiB limit.".to_string());
+    }
+
+    let mut parsed = Vec::with_capacity(operations.len());
+    let mut previous_end = 0usize;
+    for operation in operations {
+        let object = operation.as_object()
+            .ok_or_else(|| "Each patch operation must be an object.".to_string())?;
+        if object.len() != 3 || object.keys().any(|key| {
+            key != "startLine" && key != "expectedLines" && key != "replacementLines"
+        }) {
+            return Err("Patch operations accept only startLine, expectedLines and replacementLines.".to_string());
+        }
+        let start = object.get("startLine").and_then(serde_json::Value::as_u64)
+            .filter(|value| *value > 0)
+            .ok_or_else(|| "Patch startLine must be a positive 1-based line number.".to_string())? as usize;
+        let expected = object.get("expectedLines").and_then(serde_json::Value::as_array)
+            .ok_or_else(|| "Patch expectedLines must be an array.".to_string())?
+            .iter().map(|line| line.as_str().map(str::to_string)
+                .ok_or_else(|| "Patch lines must be UTF-8 strings.".to_string()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let replacement = object.get("replacementLines").and_then(serde_json::Value::as_array)
+            .ok_or_else(|| "Patch replacementLines must be an array.".to_string())?
+            .iter().map(|line| line.as_str().map(str::to_string)
+                .ok_or_else(|| "Patch lines must be UTF-8 strings.".to_string()))
+            .collect::<Result<Vec<_>, _>>()?;
+        if expected.is_empty() || expected.len() > 256 || replacement.len() > 256 ||
+            expected.iter().chain(replacement.iter()).any(|line| line.contains('\n') || line.contains('\r') || line.contains('\0'))
+        {
+            return Err("Each patch operation needs 1–256 expected lines and at most 256 replacement lines without embedded line breaks.".to_string());
+        }
+        let end = start.checked_add(expected.len())
+            .ok_or_else(|| "Patch line range overflowed.".to_string())?;
+        if start <= previous_end {
+            return Err("Patch operations must be ordered and must not overlap.".to_string());
+        }
+        previous_end = end;
+        parsed.push((start - 1, expected, replacement));
+    }
+
+    let had_trailing_newline = source.ends_with('\n');
+    let mut lines: Vec<String> = source.split('\n').map(str::to_string).collect();
+    if had_trailing_newline { lines.pop(); }
+    for (start, expected, replacement) in parsed.into_iter().rev() {
+        let end = start.checked_add(expected.len())
+            .ok_or_else(|| "Patch line range overflowed.".to_string())?;
+        if end > lines.len() || lines[start..end] != expected[..] {
+            return Err(format!("Patch context mismatch at line {}. Refresh the file and create a new patch.", start + 1));
+        }
+        lines.splice(start..end, replacement);
+    }
+    let mut output = lines.join("\n");
+    if had_trailing_newline { output.push('\n'); }
+    if output.as_bytes().len() > MAX_VSCODE_FILE_EDIT_CONTENT_BYTES {
+        return Err("Patched file exceeds the 8 KiB replacement limit.".to_string());
+    }
+    Ok(output)
+}
+
+fn parse_vscode_structured_patch_request(raw_payload: &str) -> Result<(String, String, serde_json::Value), String> {
+    if raw_payload.len() > MAX_VSCODE_FILE_EDIT_REQUEST_BYTES {
+        return Err("Structured patch request exceeds the size limit.".to_string());
+    }
+    let payload: serde_json::Value = serde_json::from_str(raw_payload)
+        .map_err(|_| "Structured patch request must be valid JSON.".to_string())?;
+    let object = payload.as_object()
+        .ok_or_else(|| "Structured patch request must be a JSON object.".to_string())?;
+    let expected = ["adapterId", "projectPath", "relativePath", "patch"];
+    if object.len() != expected.len() || object.keys().any(|key| !expected.contains(&key.as_str())) {
+        return Err("Structured patch accepts only adapterId, projectPath, relativePath and patch.".to_string());
+    }
+    if object.get("adapterId").and_then(serde_json::Value::as_str) != Some("vscode") {
+        return Err("Structured patch is currently supported only for VS Code.".to_string());
+    }
+    let project = object.get("projectPath").and_then(serde_json::Value::as_str)
+        .filter(|value| !value.trim().is_empty()).map(str::to_string)
+        .ok_or_else(|| "Approved VS Code workspace path is missing.".to_string())?;
+    let relative = object.get("relativePath").and_then(serde_json::Value::as_str)
+        .filter(|value| !value.trim().is_empty()).map(str::to_string)
+        .ok_or_else(|| "One relative file path is required.".to_string())?;
+    let patch = object.get("patch").cloned()
+        .ok_or_else(|| "Structured patch operations are missing.".to_string())?;
+    Ok((project, relative, patch))
+}
+
+/// Creates the same hash-bound, review-only preview as full-file editing, but derives
+/// the proposed text from exact expected-line operations. No write occurs here.
+pub fn preview_vscode_structured_file_patch(raw_payload: &str) -> Result<String, String> {
+    let (requested_project, relative_path, patch) = parse_vscode_structured_patch_request(raw_payload)?;
+    let roots = env::var_os("RITAV_ALLOWED_PROJECT_ROOTS")
+        .map(|value| env::split_paths(&value).collect::<Vec<_>>())
+        .unwrap_or_default();
+    if roots.is_empty() {
+        return Err("Desktop owner has not configured RITAV_ALLOWED_PROJECT_ROOTS.".to_string());
+    }
+    let project = validate_project_path("vscode", &requested_project, &roots)?;
+    let adapter = find_by_id("vscode")
+        .ok_or_else(|| "VS Code adapter is unavailable.".to_string())?;
+    if !is_installed(adapter, current_platform()) {
+        return Err("Visual Studio Code was not detected as installed on this host.".to_string());
+    }
+    let resolved = resolve_vscode_file_path(&project, &relative_path)?;
+    let before_bytes = read_vscode_file_bounded(&resolved, MAX_VSCODE_FILE_READ_BYTES, "The selected source file")?;
+    let before = String::from_utf8(before_bytes)
+        .map_err(|_| "Only UTF-8 source files can be patched.".to_string())?;
+    validate_vscode_text_safety(&before, "Current file")?;
+    let replacement = apply_vscode_structured_patch(&before, &patch)?;
+    let preview = build_vscode_file_edit_preview(&project, &relative_path, &replacement)?;
+    let mut response: serde_json::Value = serde_json::from_str(&preview)
+        .map_err(|_| "Could not prepare the structured patch preview.".to_string())?;
+    response["patchVersion"] = serde_json::Value::String("1.0.0".to_string());
+    response["editMode"] = serde_json::Value::String("structured-line-patch".to_string());
+    response["operationId"] = serde_json::Value::String(new_vscode_backup_id()?);
+    serde_json::to_string(&response)
+        .map_err(|_| "Could not encode the structured patch preview.".to_string())
+}
+
 fn parse_vscode_file_edit_request(raw_payload: &str) -> Result<(String, String, String), String> {
     if raw_payload.len() > MAX_VSCODE_FILE_EDIT_REQUEST_BYTES {
         return Err("VS Code edit preview request exceeds the size limit.".to_string());
@@ -2431,6 +2560,41 @@ mod tests {
         assert!(parse_vscode_file_read_request(&" ".repeat(MAX_VSCODE_FILE_READ_REQUEST_BYTES + 1)).is_err());
     }
 
+
+    #[test]
+    fn vscode_structured_patch_requires_exact_context_and_preserves_newlines() {
+        let source = "alpha\nbeta\ngamma\n";
+        let patch = serde_json::json!([
+            {"startLine": 2, "expectedLines": ["beta"], "replacementLines": ["BETA", "between"]}
+        ]);
+        assert_eq!(
+            apply_vscode_structured_patch(source, &patch).unwrap(),
+            "alpha\nBETA\nbetween\ngamma\n"
+        );
+
+        let stale = serde_json::json!([
+            {"startLine": 2, "expectedLines": ["old-beta"], "replacementLines": ["BETA"]}
+        ]);
+        assert!(apply_vscode_structured_patch(source, &stale).is_err());
+    }
+
+    #[test]
+    fn vscode_structured_patch_rejects_overlaps_extra_fields_and_traversal_shape() {
+        let source = "one\ntwo\nthree";
+        let overlap = serde_json::json!([
+            {"startLine": 1, "expectedLines": ["one", "two"], "replacementLines": ["x"]},
+            {"startLine": 2, "expectedLines": ["two"], "replacementLines": ["y"]}
+        ]);
+        assert!(apply_vscode_structured_patch(source, &overlap).is_err());
+
+        let extra = serde_json::json!([
+            {"startLine": 1, "expectedLines": ["one"], "replacementLines": ["x"], "path": "../secrets"}
+        ]);
+        assert!(apply_vscode_structured_patch(source, &extra).is_err());
+
+        let empty = serde_json::json!([]);
+        assert!(apply_vscode_structured_patch(source, &empty).is_err());
+    }
 
     #[test]
     fn vscode_edit_preview_shows_full_before_and_after_and_never_writes() {
