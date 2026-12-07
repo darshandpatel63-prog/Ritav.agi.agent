@@ -467,10 +467,10 @@ fn read_creative_document_header(path: &Path) -> Option<Vec<u8>> {
         return None;
     }
     let mut bytes = Vec::new();
-    file.take(MAX_CREATIVE_DOCUMENT_HEADER_BYTES + 1)
+    file.take(MAX_CREATIVE_DOCUMENT_HEADER_BYTES)
         .read_to_end(&mut bytes)
         .ok()?;
-    if bytes.len() as u64 > MAX_CREATIVE_DOCUMENT_HEADER_BYTES {
+    if bytes.is_empty() {
         return None;
     }
     Some(bytes)
@@ -2599,7 +2599,7 @@ mod tests {
         let gimp = root.join("image.xcf");
         let svg = root.join("art.svg");
         let audacity = root.join("audio.aup3");
-        fs::write(&blender, b"BLENDER-v300").unwrap();
+        fs::write(&blender, [b"BLENDER-v300".as_slice(), vec![b'x'; 8 * 1024].as_slice()].concat()).unwrap();
         fs::write(&krita, b"PK\x03\x04archive").unwrap();
         fs::write(&gimp, b"gimp xcf v001\0").unwrap();
         fs::write(&svg, b"<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"></svg>").unwrap();
