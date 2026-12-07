@@ -4904,8 +4904,12 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
 
     fun finishRemoteFileBackupExport(saved: Boolean) {
         if (_uiState.value.isExportingRemoteFileBackup) return
-        _uiState.update { it.copy(readyRemoteFileBackupExport = null) }
-        showBanner(if (saved) "Protected backup exported to the selected location." else "Backup export was not saved.")
+        if (saved) {
+            _uiState.update { it.copy(readyRemoteFileBackupExport = null) }
+            showBanner("Protected backup exported to the selected location.")
+        } else {
+            showBanner("The backup could not be saved. The verified export is still available; choose another location or cancel.")
+        }
     }
 
     fun dismissRemoteFileEditPreview() {
