@@ -1434,8 +1434,8 @@ pub fn apply_inkscape_svg_edit(raw_payload: &str) -> Result<String, String> {
     ensure_inkscape_backup_capacity(&backup_directory, before.len() as u64)?;
     let backup_path = backup_directory.join(format!("{operation_id}.bak"));
     let manifest_path = backup_directory.join(format!("{operation_id}.json"));
-    write_new_vscode_file(&backup_path, &before, 0o600)?;
     let created_at = current_unix_time_ms()?;
+    write_new_vscode_file(&backup_path, &before, 0o600)?;
     let manifest = serde_json::json!({
         "backupVersion": "1.0.0",
         "adapterId": "inkscape",
