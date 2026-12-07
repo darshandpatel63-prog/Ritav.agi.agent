@@ -270,7 +270,8 @@ fun MultiOsRemoteControlSection(
                                     )
                                     OutlinedButton(
                                         onClick = { onRequestBackupRestore(backup.backupId) },
-                                        enabled = backup.canRollback && !isLoadingRemoteFileBackups && !isRestoringRemoteFileBackup,
+                                        enabled = backup.canRollback && !isLoadingRemoteFileBackups && !isRestoringRemoteFileBackup &&
+                                            !isDeletingRemoteFileBackup && !isExportingRemoteFileBackup,
                                         modifier = Modifier.fillMaxWidth().testTag("restore_remote_file_backup_${backup.backupId.take(8)}")
                                     ) {
                                         Text("Restore Original")
@@ -340,7 +341,7 @@ fun MultiOsRemoteControlSection(
             confirmButton = {
                 Button(
                     onClick = onConfirmBackupRestore,
-                    enabled = !isRestoringRemoteFileBackup,
+                    enabled = !isRestoringRemoteFileBackup && !isDeletingRemoteFileBackup && !isExportingRemoteFileBackup,
                     modifier = Modifier.testTag("confirm_remote_file_backup_restore")
                 ) {
                     Text(if (isRestoringRemoteFileBackup) "Restoring…" else "Restore Original")
@@ -369,7 +370,7 @@ fun MultiOsRemoteControlSection(
             confirmButton = {
                 Button(
                     onClick = onConfirmBackupDelete,
-                    enabled = !isDeletingRemoteFileBackup && !isRestoringRemoteFileBackup,
+                    enabled = !isDeletingRemoteFileBackup && !isRestoringRemoteFileBackup && !isExportingRemoteFileBackup,
                     modifier = Modifier.testTag("confirm_remote_file_backup_delete")
                 ) {
                     Text(if (isDeletingRemoteFileBackup) "Deleting…" else "Permanently Delete")
@@ -398,7 +399,7 @@ fun MultiOsRemoteControlSection(
             confirmButton = {
                 Button(
                     onClick = onConfirmBackupExport,
-                    enabled = !isExportingRemoteFileBackup && !isDeletingRemoteFileBackup,
+                    enabled = !isExportingRemoteFileBackup && !isDeletingRemoteFileBackup && !isRestoringRemoteFileBackup,
                     modifier = Modifier.testTag("confirm_remote_file_backup_export")
                 ) {
                     Text(if (isExportingRemoteFileBackup) "Verifying…" else "Verify & Prepare Export")
