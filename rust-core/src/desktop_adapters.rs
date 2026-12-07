@@ -733,7 +733,7 @@ fn apply_vscode_structured_patch(source: &str, patch: &serde_json::Value) -> Res
         }
         let end = start.checked_add(expected.len())
             .ok_or_else(|| "Patch line range overflowed.".to_string())?;
-        if start <= previous_end {
+        if start < previous_end {
             return Err("Patch operations must be ordered and must not overlap.".to_string());
         }
         previous_end = end;
