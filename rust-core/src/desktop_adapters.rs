@@ -2597,10 +2597,10 @@ mod tests {
         let svg = root.join("art.svg");
         let audacity = root.join("audio.aup3");
         fs::write(&blender, b"BLENDER-v300").unwrap();
-        fs::write(&krita, b"PK\\x03\\x04archive").unwrap();
-        fs::write(&gimp, b"gimp xcf v001\\0").unwrap();
-        fs::write(&svg, b"<?xml version=\\"1.0\\"?><svg xmlns=\\"http://www.w3.org/2000/svg\\"></svg>").unwrap();
-        fs::write(&audacity, b"SQLite format 3\\0database").unwrap();
+        fs::write(&krita, b"PK\x03\x04archive").unwrap();
+        fs::write(&gimp, b"gimp xcf v001\0").unwrap();
+        fs::write(&svg, b"<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"></svg>").unwrap();
+        fs::write(&audacity, b"SQLite format 3\0database").unwrap();
 
         assert_eq!(document_signature_summary("blender", &blender), "Blender .blend header recognized");
         assert_eq!(document_signature_summary("krita", &krita), "Krita/OpenRaster ZIP container signature recognized");
