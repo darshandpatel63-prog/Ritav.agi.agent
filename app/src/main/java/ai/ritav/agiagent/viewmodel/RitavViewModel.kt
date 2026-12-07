@@ -4245,7 +4245,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                         replacementContent = replacement,
                         previewText = previewText,
                         operationId = operationId,
-                        applySupported = device.hostAdapters?.any { it.id == "vscode" && it.version in setOf("1.6.0", "1.7.0", "1.8.0") } == true
+                        applySupported = device.hostAdapters?.any { it.id == "vscode" && it.version in setOf("1.6.0", "1.7.0", "1.8.0", "1.9.0") } == true
                     )
                 )
             }
@@ -4320,7 +4320,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                         previewText = previewText,
                         operationId = operationId,
                         applySupported = device.hostAdapters?.any { adapter ->
-                            adapter.id == "vscode" && adapter.version in setOf("1.6.0", "1.7.0", "1.8.0")
+                            adapter.id == "vscode" && adapter.version in setOf("1.6.0", "1.7.0", "1.8.0", "1.9.0")
                         } == true
                     )
                 )
