@@ -301,6 +301,18 @@ fun ApprovalsConnectorsScreen(
                 onRequestBackupRestore = { viewModel.requestRemoteFileBackupRestore(it) },
                 onConfirmBackupRestore = { viewModel.confirmRemoteFileBackupRestore() },
                 onDismissBackupRestore = { viewModel.dismissRemoteFileBackupRestore() },
+                pendingRemoteFileBackupDelete = uiState.pendingRemoteFileBackupDelete,
+                isDeletingRemoteFileBackup = uiState.isDeletingRemoteFileBackup,
+                pendingRemoteFileBackupExport = uiState.pendingRemoteFileBackupExport,
+                isExportingRemoteFileBackup = uiState.isExportingRemoteFileBackup,
+                readyRemoteFileBackupExport = uiState.readyRemoteFileBackupExport,
+                onRequestBackupDelete = { viewModel.requestRemoteFileBackupDelete(it) },
+                onConfirmBackupDelete = { viewModel.confirmRemoteFileBackupDelete() },
+                onDismissBackupDelete = { viewModel.dismissRemoteFileBackupDelete() },
+                onRequestBackupExport = { viewModel.requestRemoteFileBackupExport(it) },
+                onConfirmBackupExport = { viewModel.confirmRemoteFileBackupExport() },
+                onDismissBackupExport = { viewModel.dismissRemoteFileBackupExport() },
+                onBackupExportSaved = { viewModel.finishRemoteFileBackupExport(it) },
                 onOpenPersonalHostStudio = { showPersonalHostDialog = true }
             )
         }
