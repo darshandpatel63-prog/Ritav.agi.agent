@@ -276,7 +276,7 @@ A paired host may include an optional `adapters` array in its authenticated `/ap
 
 The host-side launcher allowlist is implemented in `rust-core/src/desktop_adapters.rs`. It starts no shell and supplies no caller-controlled arguments. App-launch permission still requires both controller and host-owner grants; discovery metadata alone is not authorization. VS Code has a scoped file read/edit/backup path. Read-only project verification now covers VS Code/JetBrains, Unity/Godot project markers and bounded creative-document format signatures; this is not general-purpose creative editing, scene automation or game control.
 
-## Project and creative-document verification (read-only, adapter v1.8.0)
+## Project and creative-document verification (read-only, adapter v1.9.0)
 
 The paired desktop host exposes one explicit action for VS Code, JetBrains IDEs (Android Studio, IntelliJ IDEA, PyCharm, WebStorm and Rider), Blender, Unity, Godot, Krita, GIMP, Inkscape and Audacity. The selected `adapterId` must match an installed host-reported adapter. The request accepts exactly `adapterId` and `path`, and the target must remain inside one of the desktop owner's canonical `RITAV_ALLOWED_PROJECT_ROOTS`.
 
