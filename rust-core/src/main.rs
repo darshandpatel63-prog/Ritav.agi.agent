@@ -153,6 +153,8 @@ fn required_host_capability(path: &str) -> Option<&'static str> {
         "/api/control/rollback-project-file-edit" => Some("file-content-write"),
         "/api/control/list-project-file-backups" => Some("file-content-write"),
         "/api/control/list-approved-project-file-backups" => Some("file-content-write"),
+        "/api/control/export-project-file-backup" => Some("file-content-write"),
+        "/api/control/delete-project-file-backup" => Some("file-content-write"),
         "/api/control/browser-action" => Some("browser-control"),
         _ => None,
     }
@@ -755,6 +757,8 @@ fn handle_client(
         "/api/control/rollback-project-file-edit" => desktop_adapters::rollback_vscode_file_edit(target),
         "/api/control/list-project-file-backups" => desktop_adapters::list_vscode_file_backups(target),
         "/api/control/list-approved-project-file-backups" => desktop_adapters::list_vscode_file_backups_for_approved_roots(target),
+        "/api/control/export-project-file-backup" => desktop_adapters::export_vscode_file_backup(target),
+        "/api/control/delete-project-file-backup" => desktop_adapters::delete_vscode_file_backup(target),
         "/api/control/open-url" => open_url_in_os_browser(target),
         "/api/control/run-command" => run_safe_command(target),
         "/api/control/browser-action" => {
