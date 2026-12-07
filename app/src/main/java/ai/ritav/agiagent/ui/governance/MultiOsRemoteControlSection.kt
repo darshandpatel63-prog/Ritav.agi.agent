@@ -57,6 +57,7 @@ import ai.ritav.agiagent.domain.HostCapabilityScope
 import ai.ritav.agiagent.domain.RemoteDeviceBridgeConfig
 import ai.ritav.agiagent.domain.RemoteOsPlatform
 import ai.ritav.agiagent.viewmodel.PendingRemoteFileEditPreview
+import ai.ritav.agiagent.viewmodel.PendingInkscapeSvgEdit
 import ai.ritav.agiagent.viewmodel.RemoteFileBackupRecord
 import ai.ritav.agiagent.viewmodel.RemoteFileBackupExport
 import java.text.DateFormat
@@ -81,6 +82,11 @@ fun MultiOsRemoteControlSection(
     onPingDevice: (String) -> Unit,
     onExecuteAction: (deviceId: String, action: String, target: String) -> Unit,
     pendingFileEditPreview: PendingRemoteFileEditPreview? = null,
+    pendingInkscapeSvgEdit: PendingInkscapeSvgEdit? = null,
+    onApplyInkscapeSvgEdit: () -> Unit = {},
+    onRollbackInkscapeSvgEdit: () -> Unit = {},
+    onDismissInkscapeSvgEdit: () -> Unit = {},
+    onReopenInkscapeSvgEdit: () -> Unit = {},
     onPreviewFileEdit: (deviceId: String, target: String) -> Unit = { _, _ -> },
     onPreviewFilePatch: (deviceId: String, target: String) -> Unit = { _, _ -> },
     onApplyFileEdit: () -> Unit = {},
@@ -546,6 +552,109 @@ fun MultiOsRemoteControlSection(
         )
     }
 
+    if (pendingInkscapeSvgEdit != null && pendingInkscapeSvgEdit.isVisible) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!pendingInkscapeSvgEdit.isApplying && !pendingInkscapeSvgEdit.isRollingBack) {
+                    onDismissInkscapeSvgEdit()
+                }
+            },
+            title = {
+                Text(
+                    when {
+                        pendingInkscapeSvgEdit.backupId != null -> "Inkscape SVG applied"
+                        pendingInkscapeSvgEdit.applyAttempted -> "Check SVG apply / recover"
+                        else -> "Review Inkscape SVG replacement"
+                    }
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        when {
+                            pendingInkscapeSvgEdit.backupId != null -> "APPLIED • SHA-256 VERIFIED • PROTECTED BACKUP READY"
+                            pendingInkscapeSvgEdit.applyAttempted -> "APPLY RESULT NOT VERIFIED • CHECK RECOVERY"
+                            else -> "PREVIEW ONLY • NO SVG FILE HAS BEEN CHANGED"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "SVG: " + pendingInkscapeSvgEdit.path +
+                            "\nCurrent SHA-256: " + pendingInkscapeSvgEdit.sourceSha256 +
+                            "\nProposed SHA-256: " + pendingInkscapeSvgEdit.replacementSha256,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        pendingInkscapeSvgEdit.previewText,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        when {
+                            pendingInkscapeSvgEdit.backupId != null ->
+                                "A protected original SVG backup is stored outside the approved project roots. Rollback is one-use and refuses to overwrite newer SVG changes."
+                            pendingInkscapeSvgEdit.applyAttempted ->
+                                "The apply request was sent but its result was not verified. Check / Roll Back asks the host to verify the operation ID and restore only when the SVG still matches the proposed SHA-256."
+                            else ->
+                                "No write has occurred. Apply is a separate explicit action and this preview expires after two minutes. The desktop owner must independently grant file-content-write."
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                if (pendingInkscapeSvgEdit.backupId != null ||
+                    (pendingInkscapeSvgEdit.applyAttempted && !pendingInkscapeSvgEdit.isApplying)
+                ) {
+                    OutlinedButton(
+                        onClick = onRollbackInkscapeSvgEdit,
+                        enabled = !pendingInkscapeSvgEdit.isApplying && !pendingInkscapeSvgEdit.isRollingBack,
+                        modifier = Modifier.testTag("rollback_inkscape_svg_edit")
+                    ) {
+                        Text(
+                            when {
+                                pendingInkscapeSvgEdit.isRollingBack -> "Restoring…"
+                                pendingInkscapeSvgEdit.backupId == null -> "Check / Roll Back"
+                                else -> "Rollback Original SVG"
+                            }
+                        )
+                    }
+                } else if (pendingInkscapeSvgEdit.applySupported) {
+                    Button(
+                        onClick = onApplyInkscapeSvgEdit,
+                        enabled = !pendingInkscapeSvgEdit.isApplying && !pendingInkscapeSvgEdit.isRollingBack,
+                        modifier = Modifier.testTag("apply_inkscape_svg_edit")
+                    ) {
+                        Text(if (pendingInkscapeSvgEdit.isApplying) "Applying…" else "Apply Reviewed SVG")
+                    }
+                } else {
+                    Text(
+                        "Preview only — update desktop host to Inkscape adapter v1.9.0 for Apply / Rollback",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = onDismissInkscapeSvgEdit,
+                    enabled = !pendingInkscapeSvgEdit.isApplying && !pendingInkscapeSvgEdit.isRollingBack,
+                    modifier = Modifier.testTag("close_inkscape_svg_review")
+                ) {
+                    Text("Close")
+                }
+            }
+        )
+    }
+
     if (showAddDialog) {
         PairRemoteOsDeviceDialog(
             onPair = { name, platform, url, token ->
@@ -967,6 +1076,24 @@ private fun RemoteOsDeviceCard(
                         }
                     }
                     if (projectAdapterId == "inkscape") {
+                        if (pendingInkscapeSvgEdit != null &&
+                            pendingInkscapeSvgEdit.deviceId == device.id &&
+                            !pendingInkscapeSvgEdit.isVisible
+                        ) {
+                            OutlinedButton(
+                                onClick = onReopenInkscapeSvgEdit,
+                                modifier = Modifier.fillMaxWidth().testTag("reopen_inkscape_svg_recovery")
+                            ) {
+                                Text(
+                                    if (pendingInkscapeSvgEdit.backupId != null || pendingInkscapeSvgEdit.applyAttempted) {
+                                        "Review / Recover Last SVG Edit"
+                                    } else {
+                                        "Review Pending SVG Preview"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                        }
                         OutlinedTextField(
                             value = creativeSvgReplacementContentInput,
                             onValueChange = { creativeSvgReplacementContentInput = it.take(8 * 1024) },
@@ -997,7 +1124,7 @@ private fun RemoteOsDeviceCard(
                             Text("Preview SVG Replacement (no write)", style = MaterialTheme.typography.labelSmall)
                         }
                         Text(
-                            "Inkscape SVG preview only: the host reads one approved .svg file (maximum 16 KiB), checks the proposed markup for active scripts, event handlers and external references, and returns before/after hashes. No file is changed yet. Applying and rollback will be added as a separately confirmed step.",
+                            "Inkscape editing is limited to one approved uncompressed .svg (8 KiB). The preview blocks common active content. Apply requires a separate tap within two minutes, rechecks both hashes and creates an owner-private backup; rollback is allowed only while the file still matches the applied hash.",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
