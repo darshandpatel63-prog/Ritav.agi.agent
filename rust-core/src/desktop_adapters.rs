@@ -226,7 +226,10 @@ pub fn validate_project_path(
                 && is_safe_project_directory(&canonical.join("ProjectSettings"))
                 && (
                     is_safe_project_file(&canonical.join("ProjectSettings").join("ProjectVersion.txt"))
-                    || is_safe_project_file(&canonical.join("Packages").join("manifest.json"))
+                    || (
+                        is_safe_project_directory(&canonical.join("Packages"))
+                            && is_safe_project_file(&canonical.join("Packages").join("manifest.json"))
+                    )
                 )
         }
         ProjectKind::Unsupported => false,
