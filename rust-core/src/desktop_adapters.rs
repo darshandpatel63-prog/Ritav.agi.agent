@@ -812,6 +812,7 @@ pub fn preview_vscode_structured_file_patch(raw_payload: &str) -> Result<String,
         .map_err(|_| "Could not prepare the structured patch preview.".to_string())?;
     response["patchVersion"] = serde_json::Value::String("1.0.0".to_string());
     response["editMode"] = serde_json::Value::String("structured-line-patch".to_string());
+    response["replacementContent"] = serde_json::Value::String(replacement);
     response["operationId"] = serde_json::Value::String(new_vscode_backup_id()?);
     serde_json::to_string(&response)
         .map_err(|_| "Could not encode the structured patch preview.".to_string())
