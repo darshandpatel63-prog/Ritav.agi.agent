@@ -1050,7 +1050,7 @@ fn parse_vscode_file_edit_request(raw_payload: &str) -> Result<(String, String, 
     Ok((requested_project, relative_path, replacement))
 }
 
-const MAX_INKSCAPE_SVG_BYTES: u64 = 16 * 1024;
+const MAX_INKSCAPE_SVG_BYTES: u64 = 8 * 1024;
 const MAX_CREATIVE_EDIT_REQUEST_BYTES: usize = 20 * 1024;
 
 fn contains_svg_event_handler(lower: &str) -> bool {
@@ -1078,7 +1078,7 @@ fn contains_svg_event_handler(lower: &str) -> bool {
 
 fn validate_inkscape_svg(content: &str, label: &str) -> Result<(), String> {
     if content.as_bytes().len() > MAX_INKSCAPE_SVG_BYTES as usize {
-        return Err(format!("{label} exceeds the 16 KiB Inkscape SVG preview limit."));
+        return Err(format!("{label} exceeds the 8 KiB Inkscape SVG preview limit."));
     }
     if content.contains('\0') || content.chars().any(|character| character.is_control() && character != '\n' && character != '\r' && character != '\t') {
         return Err(format!("{label} contains binary or unsupported control characters."));
@@ -2764,7 +2764,7 @@ mod tests {
     #[test]
     fn inkscape_svg_editor_rejects_oversized_replacement() {
         let oversized = format!("<svg>{}</svg>", "x".repeat(MAX_INKSCAPE_SVG_BYTES as usize));
-        assert!(validate_inkscape_svg(&oversized, "SVG").unwrap_err().contains("16 KiB"));
+        assert!(validate_inkscape_svg(&oversized, "SVG").unwrap_err().contains("8 KiB"));
     }
 
     #[test]
