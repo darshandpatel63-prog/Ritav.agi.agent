@@ -151,6 +151,7 @@ object DeviceControlBridge {
             "preview-project-file-edit", "apply-project-file-edit", "rollback-project-file-edit",
             "list-project-file-backups" -> ai.ritav.agiagent.domain.HostCapabilityScope.FILE_CONTENT_WRITE
             "list-approved-project-file-backups" -> ai.ritav.agiagent.domain.HostCapabilityScope.FILE_CONTENT_WRITE
+            "export-project-file-backup", "delete-project-file-backup" -> ai.ritav.agiagent.domain.HostCapabilityScope.FILE_CONTENT_WRITE
             "system-info" -> ai.ritav.agiagent.domain.HostCapabilityScope.SYSTEM_TELEMETRY
             else -> return@withContext DeviceActionOutcome(false, "Unsupported remote action.")
         }
@@ -167,7 +168,8 @@ object DeviceControlBridge {
         }
         if (action == "read-project-file" || action == "preview-project-file-edit" ||
             action == "apply-project-file-edit" || action == "rollback-project-file-edit" ||
-            action == "list-project-file-backups" || action == "list-approved-project-file-backups") {
+            action == "list-project-file-backups" || action == "list-approved-project-file-backups" ||
+            action == "export-project-file-backup" || action == "delete-project-file-backup") {
             val firewall = SecurityEngine.inspectOutboundText("$action $target")
             if (!firewall.allowed) {
                 return@withContext DeviceActionOutcome(false, firewall.reason)
@@ -191,11 +193,14 @@ object DeviceControlBridge {
             "rollback-project-file-edit" -> "$cleanBase/api/control/rollback-project-file-edit"
             "list-project-file-backups" -> "$cleanBase/api/control/list-project-file-backups"
             "list-approved-project-file-backups" -> "$cleanBase/api/control/list-approved-project-file-backups"
+            "export-project-file-backup" -> "$cleanBase/api/control/export-project-file-backup"
+            "delete-project-file-backup" -> "$cleanBase/api/control/delete-project-file-backup"
             else -> "$cleanBase/api/control/system-info"
         }
         val payload = if (action == "preview-project-file-edit" ||
             action == "apply-project-file-edit" || action == "rollback-project-file-edit" ||
-            action == "list-project-file-backups" || action == "list-approved-project-file-backups") {
+            action == "list-project-file-backups" || action == "list-approved-project-file-backups" ||
+            action == "export-project-file-backup" || action == "delete-project-file-backup") {
             // Keep the bounded replacement request nested as JSON; stringifying it again doubles escapes.
             JSONObject().put("target", JSONObject(target)).toString()
         } else if (action == "open-project" || action == "inspect-project" || action == "read-project-file") {
