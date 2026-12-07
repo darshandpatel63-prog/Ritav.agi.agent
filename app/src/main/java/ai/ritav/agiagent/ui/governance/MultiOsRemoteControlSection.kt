@@ -988,7 +988,7 @@ private fun RemoteOsDeviceCard(
                             },
                             enabled = supportsProjectWorkspaceVerification &&
                                 projectPathInput.isNotBlank() &&
-                                projectReplacementContentInput.isNotBlank() &&
+                                creativeSvgReplacementContentInput.isNotBlank() &&
                                 creativeSvgReplacementContentInput.toByteArray(Charsets.UTF_8).size <= 16 * 1024 &&
                                 canUse(HostCapabilityScope.FILE_CONTENT_WRITE),
                             modifier = Modifier.fillMaxWidth().testTag("preview_inkscape_svg_edit"),
