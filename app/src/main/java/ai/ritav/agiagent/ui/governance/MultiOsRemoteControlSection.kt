@@ -803,7 +803,7 @@ private fun RemoteOsDeviceCard(
                     if (projectAdapterId == "vscode") {
                         Text(
                             if (supportsVscodeWorkspaceInspection) {
-                                "Read-only inspection lists up to 60 source/config paths and sizes. It does not read file contents or change files; hidden, dependency, build and likely credential paths are skipped."
+                                "Read-only verification reports up to 60 source/config paths and sizes plus recognized project markers/language types. It does not read file contents, run build commands or change files; hidden, dependency, build and likely credential paths are skipped."
                             } else {
                                 "Read-only inspection requires a paired desktop host with VS Code adapter v1.3.0. Update the desktop host to enable it."
                             },
