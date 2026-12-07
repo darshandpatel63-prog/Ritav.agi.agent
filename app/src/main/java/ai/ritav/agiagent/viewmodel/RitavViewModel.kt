@@ -5002,12 +5002,40 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             showBanner("Enter an app name, URL, or command for ${device.name}.")
             return
         }
-        if (action == "read-project-file") {
-            // File content is returned only to this transient UI banner. Never persist it in
-            // remoteTaskLogs, workspace audit events, chat messages, or workflow context.
+        if (action == "read-project-file" || action == "preview-creative-document-edit") {
+            // Sensitive file/document content is returned only to transient UI. Never persist it
+            // in remoteTaskLogs, workspace audit events, chat messages, or workflow context.
             viewModelScope.launch {
                 val outcome = DeviceControlBridge.executeRemoteOsControl(device, action, cleanTarget)
-                showBanner(outcome.message)
+                if (!outcome.success) {
+                    showBanner(outcome.message)
+                    return@launch
+                }
+                if (action == "read-project-file") {
+                    showBanner(outcome.message)
+                    return@launch
+                }
+                val preview = runCatching {
+                    val outer = JSONObject(outcome.rawOutput)
+                    JSONObject(outer.getString("output"))
+                }.getOrElse {
+                    showBanner("The desktop host returned an invalid creative-document preview.")
+                    return@launch
+                }
+                val baseSha = preview.optString("baseSha256")
+                val replacementSha = preview.optString("replacementSha256")
+                if (preview.optString("adapterId") != "inkscape" ||
+                    preview.optBoolean("writePerformed", true) ||
+                    preview.optString("previewVersion") != "1.0.0" ||
+                    preview.optString("preview").isBlank() ||
+                    !baseSha.matches(Regex("^[a-f0-9]{64}$")) ||
+                    !replacementSha.matches(Regex("^[a-f0-9]{64}$")) ||
+                    !preview.optString("operationId").matches(Regex("^[a-f0-9]{64}$"))
+                ) {
+                    showBanner("The Inkscape SVG preview failed its integrity checks.")
+                    return@launch
+                }
+                showBanner(preview.optString("preview"))
             }
             return
         }
