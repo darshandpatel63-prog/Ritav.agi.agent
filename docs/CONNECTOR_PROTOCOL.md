@@ -289,6 +289,16 @@ The paired desktop host exposes one explicit action for VS Code, JetBrains IDEs 
 - No build commands, scripts, editor extensions or scenes are executed, and no project/document is changed. Results are transient and are not written to Room, workspace history, workflow logs, chat or host audit records. Host audit stores only the request digest.
 - The separate `open-project` action still requires its own trust confirmation. Verification does not establish that a project builds, compiles, opens successfully or is free of defects; it is bounded marker/signature identification only.
 
+## Inkscape SVG replacement preview (read-only, adapter v1.9.0)
+
+A dedicated creative-document preview is available for one uncompressed Inkscape `.svg` file. It is deliberately separate from VS Code workspace editing and is not yet an apply/rollback endpoint.
+
+- The Android controller must grant **Edit Project Files** and the desktop owner must grant `file-content-write`; the host grant is default-denied. The user explicitly taps **Preview SVG Replacement (no write)**.
+- The request accepts exactly `adapterId: "inkscape"`, an absolute `path`, and `replacementContent`. The path must resolve to a regular, non-symlink `.svg` file inside the desktop owner's canonical `RITAV_ALLOWED_PROJECT_ROOTS`; compressed `.svgz` remains verification-only. Inkscape must be detected as installed.
+- Current and proposed documents are limited to 16 KiB UTF-8. The guard requires an SVG root and closing tag and rejects DTD/entities, scripts, foreignObject, event-handler attributes, JavaScript, file URLs, and common external URL references. This conservative lexical filter is not a complete XML parser or a formal SVG sanitizer; users should review only trusted, simple SVG documents.
+- The host returns the file name, before/after SHA-256 values, an operation ID and a complete before/after preview. It performs no write, backup creation, import into Inkscape, script execution, decompression or provider upload.
+- Apply and rollback are intentionally not enabled by this preview-only increment. A later step must add a separate fresh-confirmation apply route, protected backup and hash-bound rollback before any SVG file can be changed.
+
 ## VS Code one-file content inspection (read-only, adapter v1.4.0)
 
 A separate direct-user action can read one selected VS Code workspace text file after a confirmation dialog. This is not an agent tool, workflow node, background scanner or write API.
