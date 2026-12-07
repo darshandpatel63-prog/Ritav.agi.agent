@@ -1854,6 +1854,7 @@ pub fn export_vscode_file_backup(raw_payload: &str) -> Result<String, String> {
         "projectPath": verified.project.to_string_lossy(),
         "relativePath": verified.relative_path,
         "originalSha256": verified.original_sha256,
+        "appliedSha256": verified.applied_sha256,
         "contentBytes": content.as_bytes().len(),
         "content": content
     })).map_err(|_| "Could not encode the verified backup export.".to_string())
