@@ -604,13 +604,16 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
         _ => {}
     }
 
+    let creative_file = matches!(adapter_id.as_str(), "blender" | "krita" | "gimp" | "inkscape" | "audacity");
+    let inspection_mode = if creative_file { "bounded 4 KiB file-header check" } else { "metadata only; file contents not read" };
     let mut output = format!(
-        "{} workspace verification v{}\nWorkspace: {}\nAdapter: {}\n{} source/config/module file path(s) • metadata only • contents not read\n",
+        "{} project/document verification v{}\nTarget: {}\nAdapter: {}\n{} metadata entry(s) • {}\n",
         adapter.display_name,
         ADAPTER_VERSION,
         workspace_name,
         adapter_id,
-        files.len()
+        files.len(),
+        inspection_mode
     );
     output.push_str("Detected project markers: ");
     output.push_str(if markers.is_empty() { "none recognized" } else { &markers.into_iter().collect::<Vec<_>>().join(", ") });
@@ -620,7 +623,6 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
         output.push_str(&format!("\nJetBrains metadata: .idea directory {}; {} .iml module file(s) detected.",
             if has_idea_directory { "present" } else { "not found" }, iml_count));
     }
-    let creative_file = matches!(adapter_id.as_str(), "blender" | "krita" | "gimp" | "inkscape" | "audacity");
     output.push_str(if creative_file {
         "\nChecks: owner-approved document path; only a bounded file header signature was read; no document content was parsed, edited, uploaded or executed.\n"
     } else {
