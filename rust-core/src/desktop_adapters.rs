@@ -2529,6 +2529,14 @@ mod tests {
             parse_vscode_inspection_path(r#"{"adapterId":"vscode","path":"/tmp/project"}"#).unwrap(),
             "/tmp/project"
         );
+        assert_eq!(
+            parse_project_inspection_request(r#"{"adapterId":"intellij-idea","path":"/tmp/idea-project"}"#).unwrap(),
+            ("intellij-idea".to_string(), "/tmp/idea-project".to_string())
+        );
+        for unsupported in ["blender", "unity", "godot", "steam"] {
+            let payload = format!(r#"{{"adapterId":"{}","path":"/tmp/project"}}"#, unsupported);
+            assert!(parse_project_inspection_request(&payload).is_err());
+        }
         assert!(include_vscode_inspection_file("main.rs"));
         assert!(!include_vscode_inspection_file(".env"));
         assert!(!include_vscode_inspection_file("service-credentials.json"));
