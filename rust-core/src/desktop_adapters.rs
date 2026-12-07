@@ -437,12 +437,53 @@ pub fn inspect_vscode_workspace(raw_payload: &str) -> Result<String, String> {
     let workspace_name = project.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "workspace".to_string());
+
+    // Metadata-only checks: marker filenames and source extensions are inspected;
+    // file contents, build scripts and project commands are never opened or executed.
+    let mut markers = std::collections::BTreeSet::new();
+    let mut source_kinds = std::collections::BTreeSet::new();
+    for (relative_path, _) in &files {
+        let lower = relative_path.to_ascii_lowercase();
+        let file_name = lower.rsplit('/').next().unwrap_or(&lower);
+        let marker = match file_name {
+            "cargo.toml" => Some("Rust / Cargo"),
+            "package.json" => Some("JavaScript / Node.js"),
+            "pyproject.toml" | "requirements.txt" => Some("Python"),
+            "go.mod" => Some("Go"),
+            "pom.xml" | "build.gradle" | "build.gradle.kts" | "settings.gradle" | "settings.gradle.kts" => Some("JVM / Gradle or Maven"),
+            "gemfile" => Some("Ruby"),
+            "composer.json" => Some("PHP / Composer"),
+            "pubspec.yaml" => Some("Dart / Flutter"),
+            _ => None,
+        };
+        if let Some(value) = marker { markers.insert(value); }
+        let extension = file_name.rsplit('.').next().unwrap_or("");
+        let kind = match extension {
+            "rs" => Some("Rust"),
+            "kt" | "kts" | "java" => Some("Kotlin / Java"),
+            "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" => Some("JavaScript / TypeScript"),
+            "py" => Some("Python"),
+            "go" => Some("Go"),
+            "cs" => Some("C#"),
+            "cpp" | "cc" | "c" | "h" | "hpp" => Some("C / C++"),
+            "swift" => Some("Swift"),
+            "dart" => Some("Dart"),
+            _ => None,
+        };
+        if let Some(value) = kind { source_kinds.insert(value); }
+    }
+
     let mut output = format!(
-        "VS Code workspace inspection v{}\nWorkspace: {}\n{} source/config file path(s) • metadata only • contents not read\n",
+        "VS Code workspace verification v{}\nWorkspace: {}\n{} source/config file path(s) • metadata only • contents not read\n",
         ADAPTER_VERSION,
         workspace_name,
         files.len()
     );
+    output.push_str("Detected project markers: ");
+    output.push_str(if markers.is_empty() { "none recognized" } else { &markers.into_iter().collect::<Vec<_>>().join(", ") });
+    output.push_str("\nDetected source kinds: ");
+    output.push_str(if source_kinds.is_empty() { "none recognized" } else { &source_kinds.into_iter().collect::<Vec<_>>().join(", ") });
+    output.push_str("\nChecks: owner-approved workspace path; bounded metadata scan; no source contents read and no build or project commands executed.\n");
     for (relative_path, size_bytes) in files {
         let line = format!("{} • {} bytes\n", relative_path, size_bytes);
         if output.len().saturating_add(line.len()).saturating_add(64) > MAX_VSCODE_INSPECTION_OUTPUT_BYTES {
