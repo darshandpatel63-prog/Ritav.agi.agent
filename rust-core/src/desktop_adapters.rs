@@ -2746,6 +2746,28 @@ mod tests {
     }
 
     #[test]
+    fn inkscape_svg_editor_accepts_benign_svg_and_rejects_active_content() {
+        let safe = r#"<svg xmlns="http://www.w3.org/2000/svg"><rect width="20" height="10" fill="#fff"/></svg>"#;
+        assert!(validate_inkscape_svg(safe, "SVG").is_ok());
+
+        let script = r#"<svg><script>alert(1)</script></svg>"#;
+        assert!(validate_inkscape_svg(script, "SVG").is_err());
+        let event = r#"<svg><rect onload = "alert(1)"/></svg>"#;
+        assert!(validate_inkscape_svg(event, "SVG").is_err());
+        let external = r#"<svg><image href = "https://example.invalid/a.png"/></svg>"#;
+        assert!(validate_inkscape_svg(external, "SVG").is_err());
+        let doctype = r#"<!DOCTYPE svg [<!ENTITY x "y">]><svg>&x;</svg>"#;
+        assert!(validate_inkscape_svg(doctype, "SVG").is_err());
+        assert!(validate_inkscape_svg("<svg>", "SVG").is_err());
+    }
+
+    #[test]
+    fn inkscape_svg_editor_rejects_oversized_replacement() {
+        let oversized = format!("<svg>{}</svg>", "x".repeat(MAX_INKSCAPE_SVG_BYTES as usize));
+        assert!(validate_inkscape_svg(&oversized, "SVG").unwrap_err().contains("16 KiB"));
+    }
+
+    #[test]
     fn creative_document_header_checks_recognize_supported_container_signatures() {
         let root = temp_root("creative-signatures");
         let blender = root.join("scene.blend");
