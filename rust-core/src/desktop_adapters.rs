@@ -290,7 +290,9 @@ fn skip_vscode_inspection_directory(name: &str) -> bool {
         lower.as_str(),
         "node_modules" | "vendor" | "target" | "build" | "dist" | "out" |
         "coverage" | ".next" | ".turbo" | ".gradle" | ".venv" | "venv" |
-        "__pycache__" | ".dart_tool" | "pods" | "deriveddata"
+        "__pycache__" | ".dart_tool" | "pods" | "deriveddata" | "library" |
+        "temp" | "obj" | "logs" | "usersettings" | "memorycaptures" |
+        "recordings" | "builds" | "exportedproject"
     )
 }
 
@@ -1958,6 +1960,9 @@ pub fn open_project(raw_payload: &str) -> Result<String, String> {
     }
     let adapter_id = object.get("adapterId").and_then(serde_json::Value::as_str)
         .ok_or_else(|| "Project adapter ID is missing.".to_string())?;
+    if adapter_id == "unity" {
+        return Err("Unity project launch through Unity Hub is not enabled; use read-only project verification.".to_string());
+    }
     let requested_path = object.get("path").and_then(serde_json::Value::as_str)
         .ok_or_else(|| "Project path is missing.".to_string())?;
     let adapter = find_by_id(adapter_id)
@@ -2561,13 +2566,47 @@ mod tests {
     }
 
     #[test]
-    fn godot_project_requires_its_project_manifest() {
+    fn godot_project_requires_a_regular_project_manifest() {
         let root = temp_root("godot");
         let project = root.join("game");
         fs::create_dir_all(&project).unwrap();
         assert!(validate_project_path("godot", project.to_str().unwrap(), &[root.clone()]).is_err());
         fs::write(project.join("project.godot"), b"config_version=5").unwrap();
         assert!(validate_project_path("godot", project.to_str().unwrap(), &[root.clone()]).is_ok());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn unity_project_requires_standard_project_markers_without_running_editor() {
+        let root = temp_root("unity");
+        let project = root.join("game");
+        fs::create_dir_all(project.join("Assets")).unwrap();
+        fs::create_dir_all(project.join("ProjectSettings")).unwrap();
+        assert!(validate_project_path("unity", project.to_str().unwrap(), &[root.clone()]).is_err());
+        fs::write(project.join("ProjectSettings").join("ProjectVersion.txt"), b"m_EditorVersion: 2022.3").unwrap();
+        assert!(validate_project_path("unity", project.to_str().unwrap(), &[root.clone()]).is_ok());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn creative_document_header_checks_recognize_supported_container_signatures() {
+        let root = temp_root("creative-signatures");
+        let blender = root.join("scene.blend");
+        let krita = root.join("image.kra");
+        let gimp = root.join("image.xcf");
+        let svg = root.join("art.svg");
+        let audacity = root.join("audio.aup3");
+        fs::write(&blender, b"BLENDER-v300").unwrap();
+        fs::write(&krita, b"PK\\x03\\x04archive").unwrap();
+        fs::write(&gimp, b"gimp xcf v001\\0").unwrap();
+        fs::write(&svg, b"<?xml version=\\"1.0\\"?><svg xmlns=\\"http://www.w3.org/2000/svg\\"></svg>").unwrap();
+        fs::write(&audacity, b"SQLite format 3\\0database").unwrap();
+
+        assert_eq!(document_signature_summary("blender", &blender), "Blender .blend header recognized");
+        assert_eq!(document_signature_summary("krita", &krita), "Krita/OpenRaster ZIP container signature recognized");
+        assert_eq!(document_signature_summary("gimp", &gimp), "GIMP XCF signature recognized");
+        assert_eq!(document_signature_summary("inkscape", &svg), "SVG root marker found in bounded header");
+        assert_eq!(document_signature_summary("audacity", &audacity), "Audacity SQLite project signature recognized");
         let _ = fs::remove_dir_all(root);
     }
 
@@ -2654,7 +2693,11 @@ mod tests {
             parse_project_inspection_request(r#"{"adapterId":"intellij-idea","path":"/tmp/idea-project"}"#).unwrap(),
             ("intellij-idea".to_string(), "/tmp/idea-project".to_string())
         );
-        for unsupported in ["blender", "unity", "godot", "steam"] {
+        for supported in ["blender", "unity", "godot", "krita", "gimp", "inkscape", "audacity"] {
+            let payload = format!(r#"{{"adapterId":"{}","path":"/tmp/project"}}"#, supported);
+            assert!(parse_project_inspection_request(&payload).is_ok());
+        }
+        for unsupported in ["obs-studio", "steam"] {
             let payload = format!(r#"{{"adapterId":"{}","path":"/tmp/project"}}"#, unsupported);
             assert!(parse_project_inspection_request(&payload).is_err());
         }
