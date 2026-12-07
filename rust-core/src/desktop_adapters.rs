@@ -2591,6 +2591,29 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn unity_project_rejects_a_symlinked_packages_manifest_parent() {
+        use std::os::unix::fs::symlink;
+        let root = temp_root("unity-symlink");
+        let project = root.join("game");
+        let outside = temp_root("unity-packages-outside");
+        fs::create_dir_all(project.join("Assets")).unwrap();
+        fs::create_dir_all(project.join("ProjectSettings")).unwrap();
+        fs::create_dir_all(outside.join("Packages")).unwrap();
+        fs::write(outside.join("Packages").join("manifest.json"), b"{}").unwrap();
+        symlink(outside.join("Packages"), project.join("Packages")).unwrap();
+        assert!(validate_project_path("unity", project.to_str().unwrap(), &[root.clone()]).is_err());
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(outside);
+    }
+
+    #[test]
+    fn unity_hub_open_project_is_explicitly_disabled() {
+        let result = open_project(r#"{"adapterId":"unity","path":"/tmp/UnityProject"}"#);
+        assert!(result.unwrap_err().contains("read-only project verification"));
+    }
+
     #[test]
     fn creative_document_header_checks_recognize_supported_container_signatures() {
         let root = temp_root("creative-signatures");
