@@ -2100,6 +2100,32 @@ mod tests {
     }
 
     #[test]
+    fn vscode_backup_action_parser_requires_exact_fields_and_safe_relative_paths() {
+        let hash = "a".repeat(64);
+        let valid = format!(
+            r#"{{"adapterId":"vscode","projectPath":"/tmp/project","relativePath":"src/main.rs","backupId":"{hash}","originalSha256":"{hash}","appliedSha256":"{hash}"}}"#
+        );
+        assert!(parse_vscode_backup_action_request(&valid).is_ok());
+
+        let extra_field = format!(
+            r#"{{"adapterId":"vscode","projectPath":"/tmp/project","relativePath":"src/main.rs","backupId":"{hash}","originalSha256":"{hash}","appliedSha256":"{hash}","extra":true}}"#
+        );
+        assert!(parse_vscode_backup_action_request(&extra_field).is_err());
+
+        let traversal = format!(
+            r#"{{"adapterId":"vscode","projectPath":"/tmp/project","relativePath":"../secrets.txt","backupId":"{hash}","originalSha256":"{hash}","appliedSha256":"{hash}"}}"#
+        );
+        assert!(parse_vscode_backup_action_request(&traversal).is_err());
+
+        let wrong_adapter = valid.replace(r#""adapterId":"vscode""#, r#""adapterId":"blender""#);
+        assert!(parse_vscode_backup_action_request(&wrong_adapter).is_err());
+
+        assert!(parse_vscode_backup_action_request(
+            &" ".repeat(MAX_VSCODE_BACKUP_ACTION_REQUEST_BYTES + 1)
+        ).is_err());
+    }
+
+    #[test]
     fn vscode_backup_inventory_only_accepts_existing_projects_inside_approved_roots() {
         let root = temp_root("vscode-inventory-approved");
         let project = root.join("project");
