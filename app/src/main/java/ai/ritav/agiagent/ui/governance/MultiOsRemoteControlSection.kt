@@ -363,7 +363,7 @@ fun MultiOsRemoteControlSection(
             title = { Text("Permanently delete this backup?") },
             text = {
                 Text(
-                    "Project: \${pendingRemoteFileBackupDelete.projectPath}\nFile: '\${pendingRemoteFileBackupDelete.relativePath}'\nThis removes the selected protected original backup from the paired desktop host. The current project file is not changed, but this backup cannot be used for recovery after deletion."
+                    "Project: ${pendingRemoteFileBackupDelete.projectPath}\nFile: '${pendingRemoteFileBackupDelete.relativePath}'\nThis removes the selected protected original backup from the paired desktop host. The current project file is not changed, but this backup cannot be used for recovery after deletion."
                 )
             },
             confirmButton = {
@@ -392,7 +392,7 @@ fun MultiOsRemoteControlSection(
             title = { Text("Export this original backup?") },
             text = {
                 Text(
-                    "Project: \${pendingRemoteFileBackupExport.projectPath}\nFile: '\${pendingRemoteFileBackupExport.relativePath}'\nRitav will transfer the verified backup text from the paired desktop to this Android device. The backup is checked against its original SHA-256 and sensitive-content filters before export. Nothing is saved automatically or added to chat/workspace history. Continue only on a trusted private network."
+                    "Project: ${pendingRemoteFileBackupExport.projectPath}\nFile: '${pendingRemoteFileBackupExport.relativePath}'\nRitav will transfer the verified backup text from the paired desktop to this Android device. The backup is checked against its original SHA-256 and sensitive-content filters before export. Nothing is saved automatically or added to chat/workspace history. Continue only on a trusted private network."
                 )
             },
             confirmButton = {
@@ -421,7 +421,7 @@ fun MultiOsRemoteControlSection(
             title = { Text("Save verified backup") },
             text = {
                 Text(
-                    "The backup passed SHA-256 and content checks. Choose a location on this device to save '\${readyRemoteFileBackup.fileName}'. The file will be written only after you select a destination."
+                    "The backup passed SHA-256 and content checks. Choose a location on this device to save '${readyRemoteFileBackup.fileName}'. The file will be written only after you select a destination."
                 )
             },
             confirmButton = {
