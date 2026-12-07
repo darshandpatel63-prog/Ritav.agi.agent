@@ -243,7 +243,7 @@ The remote-host panel offers curated launch hints for common IDEs (VS Code, Andr
 - The paired Rust host accepts only the eighteen curated catalog targets; arbitrary executable names, paths, arguments and shell payloads are rejected.
 - Installation detection is conservative: Windows/Linux check exact executable names on PATH; macOS checks /Applications and ~/Applications app bundles. Undetected apps are not shown as installed even if they may exist elsewhere.
 - iOS does not receive desktop-only presets.
-- The current bridge exposes generic app launch, not application-specific project editing or scene automation. Dedicated VS Code, Blender, Unity, Unreal, Godot and game adapters still require separately versioned host-side adapters with explicit file/project scopes and verification. A quick-launch hint is not an editor/game-engine plugin.
+- The current bridge exposes generic app launch, not application-specific project editing or scene automation. Read-only metadata/signature verification now exists for VS Code/JetBrains, Blender, Unity and Godot project/document targets. Dedicated editing, scene automation, build validation and game-control adapters still require separately versioned host-side protocols with explicit file/project scopes and approval. A quick-launch hint is not an editor/game-engine plugin.
 
 Postman and Insomnia are API-client desktop launch targets only. Ritav does not read their local collections, environment variables, cookies or credentials, and they are not eligible for `open-project` through this catalog.
 
@@ -274,18 +274,20 @@ A paired host may include an optional `adapters` array in its authenticated `/ap
 - Discovery is informational metadata only. It does not grant file, project, editor, scene, terminal or game-control permissions, and it does not prove that an application-specific adapter can execute operations.
 - Any future editor/engine action must use a separately versioned, paired-host protocol with explicit project/file scopes, capability checks, approval for writes, audit logs and revocation.
 
-The host-side launcher allowlist is implemented in `rust-core/src/desktop_adapters.rs`. It starts no shell and supplies no caller-controlled arguments. App-launch permission still requires both controller and host-owner grants; discovery metadata alone is not authorization. VS Code has a scoped file read/edit/backup path, while IDE-aware verification is metadata-only. Creative-document editing, engine-scene editing and game control still require separate audited adapters.
+The host-side launcher allowlist is implemented in `rust-core/src/desktop_adapters.rs`. It starts no shell and supplies no caller-controlled arguments. App-launch permission still requires both controller and host-owner grants; discovery metadata alone is not authorization. VS Code has a scoped file read/edit/backup path. Read-only project verification now covers VS Code/JetBrains, Unity/Godot project markers and bounded creative-document format signatures; this is not general-purpose creative editing, scene automation or game control.
 
-## IDE workspace verification (read-only, adapter v1.8.0)
+## Project and creative-document verification (read-only, adapter v1.8.0)
 
-The paired desktop host exposes one explicit, read-only workspace verification action for VS Code and the supported JetBrains IDEs: Android Studio, IntelliJ IDEA, PyCharm, WebStorm and Rider. The selected `adapterId` is bound to the reported installed host adapter; this action is separate from project opening.
+The paired desktop host exposes one explicit action for VS Code, JetBrains IDEs (Android Studio, IntelliJ IDEA, PyCharm, WebStorm and Rider), Blender, Unity, Godot, Krita, GIMP, Inkscape and Audacity. The selected `adapterId` must match an installed host-reported adapter. The request accepts exactly `adapterId` and `path`, and the target must remain inside one of the desktop owner's canonical `RITAV_ALLOWED_PROJECT_ROOTS`.
 
 - The Android controller must grant **Workspace Files** and the desktop owner must grant `file-workspace` in `RITAV_ALLOWED_CAPABILITIES`. This remains a default-denied host capability.
-- The request accepts exactly `adapterId` and `path`. The path must resolve to an existing project inside one of the desktop owner's canonical `RITAV_ALLOWED_PROJECT_ROOTS`; the selected IDE must be present on the paired host.
-- The scan is bounded to 60 source/config/module files, 80 directories, 4,000 directory entries, depth 5, 8 MiB per candidate file, 180 characters per relative path and a 7 KiB response. Hidden directories/files, common generated/dependency folders, likely credentials and symlinks are skipped. Only the JetBrains `.idea` directory's existence/type is checked; its contents are not read.
-- The summary recognizes common project markers (Cargo, Node.js, Python, Go, Gradle/Maven, Ruby, PHP and Flutter/Dart), source-language extensions and JetBrains `.idea` / `.iml` metadata. It reports file paths and sizes, not file contents.
-- No source/config contents are opened, build commands/scripts or editor extensions are executed, and project files are not changed. The result is transient and is not written to Room, workspace history, workflow logs, chat or host audit records. Host audit stores only the request digest.
-- The separate `open-project` action still requires its own trust confirmation. Verification does not establish that a project builds, compiles or is free of defects; it is metadata-level project identification only.
+- VS Code/JetBrains scans are bounded to 60 source/config/module files, 80 directories, 4,000 directory entries, depth 5, 8 MiB per candidate file, 180 characters per relative path and a 7 KiB response. Hidden directories/files, common generated/dependency folders, likely credentials and symlinks are skipped.
+- Unity requires a regular `Assets` directory, a regular `ProjectSettings` directory and either `ProjectSettings/ProjectVersion.txt` or `Packages/manifest.json`. The verifier reports the safe marker presence and bounded source/config file metadata. Unity Hub project opening remains disabled; this action does not invoke Unity.
+- Godot requires a regular, non-symlink `project.godot` manifest. The verifier does not launch the game/editor or run project scripts.
+- Blender `.blend`, Krita `.kra` / OpenRaster `.ora`, GIMP `.xcf`, Inkscape `.svg` / `.svgz` and Audacity `.aup3` / `.aup` files receive a fixed header check capped at 4 KiB. The verifier checks format signatures only; it does not parse or decompress the document, and it does not make an invalid file valid merely because its extension is accepted.
+- JetBrains reports only whether the `.idea` directory exists and the number of `.iml` module files in the bounded listing. The contents of `.idea` are not opened. Project and source file contents are not sent to Ritav, any model or provider.
+- No build commands, scripts, editor extensions or scenes are executed, and no project/document is changed. Results are transient and are not written to Room, workspace history, workflow logs, chat or host audit records. Host audit stores only the request digest.
+- The separate `open-project` action still requires its own trust confirmation. Verification does not establish that a project builds, compiles, opens successfully or is free of defects; it is bounded marker/signature identification only.
 
 ## VS Code one-file content inspection (read-only, adapter v1.4.0)
 
