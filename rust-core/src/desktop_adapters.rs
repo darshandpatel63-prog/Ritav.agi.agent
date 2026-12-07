@@ -2768,6 +2768,17 @@ mod tests {
     }
 
     #[test]
+    fn inkscape_svg_preview_requires_exact_adapter_and_request_fields() {
+        assert!(preview_inkscape_svg_edit("{}").is_err());
+        assert!(preview_inkscape_svg_edit(
+            r#"{"adapterId":"vscode","path":"/tmp/design.svg","replacementContent":"<svg></svg>"}"#
+        ).unwrap_err().contains("Inkscape SVG only"));
+        assert!(preview_inkscape_svg_edit(
+            r#"{"adapterId":"inkscape","path":"/tmp/design.svg","replacementContent":"<svg></svg>","unexpected":true}"#
+        ).unwrap_err().contains("only adapterId, path and replacementContent"));
+    }
+
+    #[test]
     fn creative_document_header_checks_recognize_supported_container_signatures() {
         let root = temp_root("creative-signatures");
         let blender = root.join("scene.blend");
