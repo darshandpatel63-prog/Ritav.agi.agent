@@ -333,6 +333,16 @@ Adapter v1.6.0 extends the v1.5 preview flow with two separate host routes: appl
 
 
 
+## VS Code structured line-patch preview (adapter v1.8.0)
+
+The paired host exposes `POST /api/control/preview-project-file-patch`, separately gated by the default-denied desktop-owner `file-content-write` capability and Android **Edit Project Files** controller grant. This is a review-only operation; it never writes a file.
+
+- The exact request fields are `adapterId: "vscode"`, `projectPath`, `relativePath` and `patch`. The patch is an array of 1–64 operations; each operation contains only `startLine` (positive, 1-based), `expectedLines` and `replacementLines`. The encoded patch is limited to 8 KiB; each operation is bounded to 256 expected and replacement lines.
+- Operations must be ordered and non-overlapping. Before applying an operation, the host compares every expected line against the current source at the requested line range. Any stale context, invalid range, overlap, extra field or malformed line fails closed. Operations are applied bottom-up so earlier line indexes remain stable.
+- The host reads only one approved, safe, bounded UTF-8 file and applies the existing sensitive-content and binary/control-character checks to source and result. It preserves whether the source ended in a newline and caps the resulting replacement at 8 KiB.
+- A successful preview returns the normal before/after text and SHA-256 values, plus `patchVersion: "1.0.0"`, `editMode: "structured-line-patch"`, a transient replacement text and a one-use operation ID. Android verifies the returned path, adapter, mode, hashes and replacement SHA-256 before placing the result in the existing two-minute confirmation flow. Apply still uses the existing atomic replacement, protected backup and source-hash conflict guard.
+- Structured patch preview is a deterministic line-edit primitive, not a semantic AST merge or a sandbox. It does not execute code, and it does not yet provide language-specific project verification.
+
 ## VS Code host-persisted backup discovery and recovery manager (adapter v1.8.0)
 
 The Android controller can discover host-persisted backups after an app restart without saving file content or backup IDs to workspace history. Adapter v1.6.0 supports explicit per-project discovery; adapter v1.7.0 adds host-wide metadata discovery across the desktop owner's currently approved project roots; adapter v1.8.0 adds explicitly confirmed per-record export and delete actions. Backup management is a direct user action, not an agent/workflow tool.
