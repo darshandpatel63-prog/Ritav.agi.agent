@@ -161,7 +161,7 @@ def verify_personal_host_security() -> list[str]:
         "desktop host records metadata-only audit": "append_host_audit" in source and "target_sha256" in source and "audit.jsonl" in source,
         "health reports host capabilities and no bundled relay": '"capabilities": configured_host_capabilities()' in source and '"relay_supported": false' in source,
         "desktop adapter discovery is host-reported": '"adapters": desktop_adapters::detect_installed_adapters()' in source and "detect_installed_adapters" in desktop_adapters,
-        "desktop adapter catalog version reflects the versioned VS Code workspace adapter": 'const ADAPTER_VERSION: &str = "1.7.0";' in desktop_adapters,
+        "desktop adapter catalog version reflects the versioned VS Code backup manager v1.8 adapter": 'const ADAPTER_VERSION: &str = "1.8.0";' in desktop_adapters,
         "VS Code inspection route is guarded by the existing file-workspace host capability": '"/api/control/inspect-project" => Some("file-workspace")' in source and '"/api/control/inspect-project" => desktop_adapters::inspect_vscode_workspace(target)' in source,
         "desktop app launch uses the curated identifier catalog": "desktop_adapters::launch(app_name)" in source and "find_by_target" in desktop_adapters,
         "expanded desktop adapter catalog remains bounded and synchronized": "CATALOG: [DesktopAdapterDefinition; 18]" in desktop_adapters and all(f'id: "{app_id}"' in desktop_adapters and f'DesktopIntegrationPreset("{app_id}"' in (ROOT / "app/src/main/java/ai/ritav/agiagent/data/DesktopIntegrationCatalog.kt").read_text(encoding="utf-8") for app_id in ["pycharm", "webstorm", "rider", "inkscape", "audacity", "obs-studio", "postman", "insomnia"]),
