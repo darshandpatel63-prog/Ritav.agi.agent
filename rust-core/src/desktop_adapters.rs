@@ -328,7 +328,8 @@ fn include_vscode_inspection_file(name: &str) -> bool {
             "cpp" | "hpp" | "cs" | "html" | "css" | "scss" | "sass" | "vue" |
             "svelte" | "json" | "jsonc" | "md" | "txt" | "yaml" | "yml" |
             "toml" | "xml" | "gradle" | "properties" | "sql" | "graphql" |
-            "gql" | "sh" | "ps1" | "bat" | "cmd" | "dart" | "iml" | "sln" | "slnx" | "csproj" | "ex" | "exs" |
+            "gql" | "sh" | "ps1" | "bat" | "cmd" | "dart" | "iml" | "sln" | "slnx" | "csproj" |
+            "gd" | "gdshader" | "tscn" | "tres" | "shader" | "compute" | "hlsl" | "cginc" | "asmdef" | "asset" | "ex" | "exs" |
             "erl" | "hs" | "lua" | "tf" | "proto" | "ipynb"
         )
     ) || matches!(
@@ -575,6 +576,12 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
             "cpp" | "cc" | "c" | "h" | "hpp" => Some("C / C++"),
             "swift" => Some("Swift"),
             "dart" => Some("Dart"),
+            "gd" => Some("Godot GDScript"),
+            "gdshader" => Some("Godot Shader"),
+            "tscn" => Some("Godot Scene"),
+            "tres" => Some("Godot Resource"),
+            "shader" | "compute" | "hlsl" | "cginc" => Some("Unity/Graphics Shader"),
+            "asmdef" => Some("Unity Assembly Definition"),
             _ => None,
         };
         if let Some(value) = kind { source_kinds.insert(value); }
@@ -2745,6 +2752,10 @@ mod tests {
         assert!(include_vscode_inspection_file("app.iml"));
         assert!(include_vscode_inspection_file("solution.sln"));
         assert!(include_vscode_inspection_file("Project.csproj"));
+        assert!(include_vscode_inspection_file("player.gd"));
+        assert!(include_vscode_inspection_file("world.tscn"));
+        assert!(include_vscode_inspection_file("terrain.compute"));
+        assert!(include_vscode_inspection_file("Game.asmdef"));
     }
 
 
