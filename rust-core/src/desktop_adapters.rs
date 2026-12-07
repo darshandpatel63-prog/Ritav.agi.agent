@@ -47,7 +47,7 @@ pub struct DesktopAdapterInfo {
     pub version: &'static str,
 }
 
-const ADAPTER_VERSION: &str = "1.7.0";
+const ADAPTER_VERSION: &str = "1.8.0";
 const BLENDER_EXTENSIONS: &[&str] = &["blend"];
 const KRITA_EXTENSIONS: &[&str] = &["kra", "ora"];
 const GIMP_EXTENSIONS: &[&str] = &["xcf"];
@@ -1688,6 +1688,199 @@ pub fn launch(target: &str) -> Result<String, String> {
 
 
 /// Parses the intentionally narrow host-wide inventory request.
+
+const MAX_VSCODE_BACKUP_ACTION_REQUEST_BYTES: usize = 4 * 1024;
+
+#[derive(Debug)]
+struct VerifiedVscodeBackup {
+    project: PathBuf,
+    backup_directory: PathBuf,
+    manifest_path: PathBuf,
+    backup_path: PathBuf,
+    relative_path: String,
+    backup_id: String,
+    original_sha256: String,
+    applied_sha256: String,
+    backup_bytes: Vec<u8>,
+}
+
+fn parse_vscode_backup_action_request(
+    raw_payload: &str,
+) -> Result<(String, String, String, String, String), String> {
+    if raw_payload.len() > MAX_VSCODE_BACKUP_ACTION_REQUEST_BYTES {
+        return Err("VS Code backup action request exceeds the size limit.".to_string());
+    }
+    let payload: serde_json::Value = serde_json::from_str(raw_payload)
+        .map_err(|_| "VS Code backup action request must be valid JSON.".to_string())?;
+    let object = payload.as_object()
+        .ok_or_else(|| "VS Code backup action request must be a JSON object.".to_string())?;
+    let expected = ["adapterId", "projectPath", "relativePath", "backupId", "originalSha256", "appliedSha256"];
+    if object.len() != expected.len() || object.keys().any(|key| !expected.contains(&key.as_str())) {
+        return Err("Backup actions accept only adapterId, projectPath, relativePath, backupId, originalSha256 and appliedSha256.".to_string());
+    }
+    if object.get("adapterId").and_then(serde_json::Value::as_str) != Some("vscode") {
+        return Err("Protected backup actions are currently supported only for VS Code.".to_string());
+    }
+    let field = |key: &str| -> Result<String, String> {
+        object.get(key).and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| format!("Required backup field '{key}' is missing or invalid."))
+    };
+    let project = field("projectPath")?;
+    let relative = field("relativePath")?;
+    let backup_id = field("backupId")?;
+    let original_sha = field("originalSha256")?;
+    let applied_sha = field("appliedSha256")?;
+    if project.trim().is_empty()
+        || project.len() > 2_048
+        || project.chars().any(|character| character.is_control())
+        || relative.trim().is_empty()
+        || relative.chars().count() > MAX_VSCODE_FILE_READ_PATH_CHARS
+        || relative.starts_with('/')
+        || relative.ends_with('/')
+        || relative.contains('\\')
+        || relative.contains(':')
+        || relative.chars().any(|character| character.is_control())
+        || relative.split('/').any(|part| part.is_empty() || part == "." || part == ".." || part.starts_with('.'))
+        || !is_vscode_sha256(&backup_id)
+        || !is_vscode_sha256(&original_sha)
+        || !is_vscode_sha256(&applied_sha)
+    {
+        return Err("Backup project path, relative path, ID or SHA-256 values are invalid.".to_string());
+    }
+    Ok((project, relative, backup_id, original_sha, applied_sha))
+}
+
+/// Reopens one selected record from the owner-private store and verifies every binding
+/// before export or deletion. No caller-supplied filesystem path is used for the backup files.
+fn load_verified_vscode_backup(raw_payload: &str) -> Result<VerifiedVscodeBackup, String> {
+    let (requested_project, relative_path, backup_id, requested_original_sha, requested_applied_sha) =
+        parse_vscode_backup_action_request(raw_payload)?;
+    let roots = env::var_os("RITAV_ALLOWED_PROJECT_ROOTS")
+        .map(|value| env::split_paths(&value).collect::<Vec<_>>())
+        .unwrap_or_default();
+    if roots.is_empty() {
+        return Err("Desktop owner has not configured RITAV_ALLOWED_PROJECT_ROOTS.".to_string());
+    }
+    let project = validate_project_path("vscode", &requested_project, &roots)?;
+    let backup_directory = vscode_file_backup_directory(&project)?;
+    let manifest_path = backup_directory.join(format!("{backup_id}.json"));
+    let backup_path = backup_directory.join(format!("{backup_id}.bak"));
+
+    let manifest_metadata = fs::symlink_metadata(&manifest_path)
+        .map_err(|_| "Selected protected backup record was not found.".to_string())?;
+    if manifest_metadata.file_type().is_symlink()
+        || !manifest_metadata.is_file()
+        || manifest_metadata.len() > BACKUP_MANIFEST_MAX_BYTES
+    {
+        return Err("Selected protected backup record is unsafe or exceeds its size limit.".to_string());
+    }
+    let manifest_bytes = read_vscode_file_bounded(
+        &manifest_path,
+        BACKUP_MANIFEST_MAX_BYTES,
+        "Protected backup record",
+    )?;
+    let manifest: serde_json::Value = serde_json::from_slice(&manifest_bytes)
+        .map_err(|_| "Selected protected backup record is invalid.".to_string())?;
+    let object = manifest.as_object()
+        .ok_or_else(|| "Selected protected backup record is invalid.".to_string())?;
+    if object.len() != 8
+        || manifest.get("backupVersion").and_then(serde_json::Value::as_str) != Some("1.0.0")
+        || manifest.get("adapterId").and_then(serde_json::Value::as_str) != Some("vscode")
+        || manifest.get("backupId").and_then(serde_json::Value::as_str) != Some(backup_id.as_str())
+        || manifest.get("projectPath").and_then(serde_json::Value::as_str) != Some(project.to_string_lossy().as_ref())
+        || manifest.get("relativePath").and_then(serde_json::Value::as_str) != Some(relative_path.as_str())
+    {
+        return Err("Selected protected backup does not match this approved project and file.".to_string());
+    }
+    let created_at = manifest.get("createdAtUnixMs").and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| "Selected protected backup has no valid creation time.".to_string())?;
+    if current_unix_time_ms()?.saturating_sub(created_at) > MAX_VSCODE_BACKUP_AGE_MS {
+        return Err("Selected protected backup has expired under the 30-day retention policy.".to_string());
+    }
+    let original_sha256 = manifest.get("baseSha256").and_then(serde_json::Value::as_str)
+        .filter(|value| is_vscode_sha256(value))
+        .ok_or_else(|| "Selected protected backup has an invalid original hash.".to_string())?
+        .to_string();
+    let applied_sha256 = manifest.get("replacementSha256").and_then(serde_json::Value::as_str)
+        .filter(|value| is_vscode_sha256(value))
+        .ok_or_else(|| "Selected protected backup has an invalid applied hash.".to_string())?
+        .to_string();
+    if original_sha256 != requested_original_sha || applied_sha256 != requested_applied_sha {
+        return Err("Selected backup hashes do not match the displayed record.".to_string());
+    }
+
+    let backup_metadata = fs::symlink_metadata(&backup_path)
+        .map_err(|_| "Selected protected backup data file was not found.".to_string())?;
+    if backup_metadata.file_type().is_symlink()
+        || !backup_metadata.is_file()
+        || backup_metadata.len() > MAX_VSCODE_FILE_READ_BYTES
+    {
+        return Err("Selected protected backup data file is unsafe or exceeds its size limit.".to_string());
+    }
+    let backup_bytes = read_vscode_file_bounded(
+        &backup_path,
+        MAX_VSCODE_FILE_READ_BYTES,
+        "Protected backup file",
+    )?;
+    if format!("{:x}", Sha256::digest(&backup_bytes)) != original_sha256 {
+        return Err("Selected protected backup failed its original SHA-256 integrity check.".to_string());
+    }
+
+    Ok(VerifiedVscodeBackup {
+        project,
+        backup_directory,
+        manifest_path,
+        backup_path,
+        relative_path,
+        backup_id,
+        original_sha256,
+        applied_sha256,
+        backup_bytes,
+    })
+}
+
+/// Exports one integrity-checked UTF-8 backup only after an explicit controller action.
+/// The response is transient and is never written to the host audit log.
+pub fn export_vscode_file_backup(raw_payload: &str) -> Result<String, String> {
+    let verified = load_verified_vscode_backup(raw_payload)?;
+    let content = String::from_utf8(verified.backup_bytes)
+        .map_err(|_| "Protected backup is not valid UTF-8 text; export was refused.".to_string())?;
+    validate_vscode_text_safety(&content, "Protected backup export")?;
+    serde_json::to_string(&serde_json::json!({
+        "backupExportVersion": "1.0.0",
+        "adapterId": "vscode",
+        "backupId": verified.backup_id,
+        "projectPath": verified.project.to_string_lossy(),
+        "relativePath": verified.relative_path,
+        "originalSha256": verified.original_sha256,
+        "contentBytes": content.as_bytes().len(),
+        "content": content
+    })).map_err(|_| "Could not encode the verified backup export.".to_string())
+}
+
+/// Permanently removes exactly one selected backup after verifying its manifest and bytes.
+/// The manifest is removed first; an interrupted data-file cleanup leaves only an inaccessible
+/// orphan in the owner-private store, which the existing retention cleanup removes.
+pub fn delete_vscode_file_backup(raw_payload: &str) -> Result<String, String> {
+    let verified = load_verified_vscode_backup(raw_payload)?;
+    fs::remove_file(&verified.manifest_path)
+        .map_err(|_| "Could not remove the selected protected backup record.".to_string())?;
+    let backup_file_removed = fs::remove_file(&verified.backup_path).is_ok();
+    sync_vscode_directory(&verified.backup_directory, "backup")?;
+    serde_json::to_string(&serde_json::json!({
+        "backupDeleteVersion": "1.0.0",
+        "adapterId": "vscode",
+        "backupId": verified.backup_id,
+        "projectPath": verified.project.to_string_lossy(),
+        "relativePath": verified.relative_path,
+        "originalSha256": verified.original_sha256,
+        "appliedSha256": verified.applied_sha256,
+        "deleted": true,
+        "backupFileRemoved": backup_file_removed
+    })).map_err(|_| "Backup was deleted, but the confirmation response could not be encoded.".to_string())
+}
+
 fn parse_vscode_backup_inventory_request(raw_payload: &str) -> Result<(), String> {
     if raw_payload.len() > MAX_VSCODE_BACKUP_LIST_REQUEST_BYTES {
         return Err("VS Code backup-inventory request exceeds the size limit.".to_string());
