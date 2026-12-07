@@ -4240,7 +4240,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                         replacementContent = replacement,
                         previewText = previewText,
                         operationId = operationId,
-                        applySupported = device.hostAdapters?.any { it.id == "vscode" && it.version in setOf("1.6.0", "1.7.0") } == true
+                        applySupported = device.hostAdapters?.any { it.id == "vscode" && it.version in setOf("1.6.0", "1.7.0", "1.8.0") } == true
                     )
                 )
             }
@@ -4856,8 +4856,8 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                 response.optString("projectPath") == record.projectPath &&
                 response.optString("relativePath") == record.relativePath &&
                 response.optString("originalSha256") == record.originalSha256 &&
+                response.optString("appliedSha256") == record.appliedSha256 &&
                 response.optInt("contentBytes", -1) == contentBytes.size &&
-                contentBytes.isNotEmpty() &&
                 contentBytes.size <= 16 * 1024 &&
                 digest == record.originalSha256 &&
                 contentFirewall.allowed
