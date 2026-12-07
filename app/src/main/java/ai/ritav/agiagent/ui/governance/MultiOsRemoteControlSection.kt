@@ -584,20 +584,27 @@ private fun RemoteOsDeviceCard(
         "blender", "unity", "godot", "krita", "gimp", "inkscape", "audacity"
     )
     val supportedCreativeDocumentVerifierIds = setOf("blender", "krita", "gimp", "inkscape", "audacity")
+    val supportedGameProjectVerifierIds = setOf("unity", "godot")
     val supportsProjectWorkspaceVerification = device.hostAdapters?.any {
-        it.id == projectAdapterId && it.version in setOf("1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0")
+        it.id == projectAdapterId && when {
+            projectAdapterId in setOf("vscode", "android-studio", "intellij-idea", "pycharm", "webstorm", "rider") ->
+                it.version in setOf("1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0")
+            projectAdapterId in supportedCreativeDocumentVerifierIds || projectAdapterId in supportedGameProjectVerifierIds ->
+                it.version == "1.9.0"
+            else -> false
+        }
     } == true && projectAdapterId in supportedWorkspaceVerifierIds
     val supportsVscodeFileRead = device.hostAdapters?.any {
-        it.id == "vscode" && it.version in setOf("1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0")
+        it.id == "vscode" && it.version in setOf("1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0")
     } == true
     val supportsVscodeFileEditPreview = device.hostAdapters?.any {
-        it.id == "vscode" && it.version in setOf("1.5.0", "1.6.0", "1.7.0", "1.8.0")
+        it.id == "vscode" && it.version in setOf("1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0")
     } == true
     val supportsVscodeBackupRecovery = device.hostAdapters?.any {
-        it.id == "vscode" && it.version in setOf("1.6.0", "1.7.0", "1.8.0")
+        it.id == "vscode" && it.version in setOf("1.6.0", "1.7.0", "1.8.0", "1.9.0")
     } == true
     val supportsVscodeHostWideBackupInventory = device.hostAdapters?.any {
-        it.id == "vscode" && it.version in setOf("1.7.0", "1.8.0")
+        it.id == "vscode" && it.version in setOf("1.7.0", "1.8.0", "1.9.0")
     } == true
     val desktopPresets = remember(device.platform, detectedAdapterIds) {
         val catalog = DesktopIntegrationCatalog.forPlatform(device.platform)
