@@ -171,6 +171,26 @@ data class PendingRemoteFileEditPreview(
     val preparedAtMs: Long = System.currentTimeMillis()
 )
 
+data class PendingInkscapeSvgEdit(
+    val deviceId: String,
+    val path: String,
+    val sourceSha256: String,
+    val replacementSha256: String,
+    val replacementContent: String,
+    val previewText: String,
+    val operationId: String,
+    val applySupported: Boolean,
+    val backupId: String? = null,
+    val applyAttempted: Boolean = false,
+    val isApplying: Boolean = false,
+    val isRollingBack: Boolean = false,
+    val isVisible: Boolean = true,
+    val preparedAtMs: Long = System.currentTimeMillis()
+) {
+    override fun toString(): String =
+        "PendingInkscapeSvgEdit(deviceId=$deviceId, path=$path, operationId=$operationId, replacementContent=<redacted>)"
+}
+
 data class RemoteFileBackupRecord(
     val deviceId: String,
     val projectPath: String,
@@ -214,6 +234,8 @@ data class RitavUiState(
     val bannerMessage: String? = null,
     // Process-only review data. Never serialized into the workspace or task history.
     val pendingRemoteFileEditPreview: PendingRemoteFileEditPreview? = null,
+    // Process-only SVG review/recovery handle. Document bytes never enter snapshots or task history.
+    val pendingInkscapeSvgEdit: PendingInkscapeSvgEdit? = null,
     // Backup records are fetched from the paired desktop host on demand. Keep only transient UI state.
     val remoteFileBackups: List<RemoteFileBackupRecord> = emptyList(),
     val backupRecoveryDeviceId: String? = null,
@@ -4481,6 +4503,158 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun applyRemoteInkscapeSvgEdit() {
+        val pending = _uiState.value.pendingInkscapeSvgEdit ?: return
+        if (!pending.applySupported) {
+            showBanner("Inkscape Apply/Rollback requires the paired desktop Inkscape adapter v1.9.0 or newer.")
+            return
+        }
+        if (pending.applyAttempted || pending.backupId != null || pending.isApplying || pending.isRollingBack) return
+        if (System.currentTimeMillis() - pending.preparedAtMs > 2 * 60 * 1000L) {
+            _uiState.update { it.copy(pendingInkscapeSvgEdit = null) }
+            showBanner("This SVG preview expired. Create a fresh preview before applying.")
+            return
+        }
+        val device = _uiState.value.workspace.remoteDevices.firstOrNull { it.id == pending.deviceId }
+        if (device == null) {
+            showBanner("The paired desktop device is no longer available.")
+            return
+        }
+        val target = JSONObject()
+            .put("adapterId", "inkscape")
+            .put("path", pending.path)
+            .put("baseSha256", pending.sourceSha256)
+            .put("replacementSha256", pending.replacementSha256)
+            .put("replacementContent", pending.replacementContent)
+            .put("operationId", pending.operationId)
+            .toString()
+        val outbound = SecurityEngine.inspectOutboundText("apply-creative-document-edit $target")
+        if (!outbound.allowed) {
+            showBanner(outbound.reason)
+            return
+        }
+        _uiState.update { it.copy(pendingInkscapeSvgEdit = pending.copy(isApplying = true, applyAttempted = true)) }
+        viewModelScope.launch {
+            val outcome = DeviceControlBridge.executeRemoteOsControl(device, "apply-creative-document-edit", target)
+            if (!outcome.success) {
+                _uiState.update { state ->
+                    state.copy(pendingInkscapeSvgEdit = state.pendingInkscapeSvgEdit?.copy(isApplying = false))
+                }
+                showBanner(outcome.message)
+                return@launch
+            }
+            val applied = runCatching {
+                val outer = JSONObject(outcome.rawOutput)
+                JSONObject(outer.getString("output"))
+            }.getOrElse {
+                _uiState.update { state ->
+                    state.copy(pendingInkscapeSvgEdit = state.pendingInkscapeSvgEdit?.copy(isApplying = false))
+                }
+                showBanner("The Inkscape apply response could not be verified. Keep this recovery panel open and use Check / Roll Back.")
+                return@launch
+            }
+            val backupId = applied.optString("backupId")
+            val valid = applied.optString("adapterId") == "inkscape" &&
+                applied.optString("applyVersion") == "1.0.0" &&
+                applied.optBoolean("writePerformed", false) &&
+                applied.optBoolean("verified", false) &&
+                applied.optBoolean("rollbackAvailable", false) &&
+                applied.optString("path") == pending.path &&
+                applied.optString("baseSha256") == pending.sourceSha256 &&
+                applied.optString("replacementSha256") == pending.replacementSha256 &&
+                backupId == pending.operationId &&
+                backupId.matches(Regex("^[a-f0-9]{64}$"))
+            if (!valid) {
+                _uiState.update { state ->
+                    state.copy(pendingInkscapeSvgEdit = state.pendingInkscapeSvgEdit?.copy(isApplying = false))
+                }
+                showBanner("The Inkscape apply response failed integrity checks. Use Check / Roll Back; do not submit another edit yet.")
+                return@launch
+            }
+            _uiState.update { state ->
+                state.copy(pendingInkscapeSvgEdit = state.pendingInkscapeSvgEdit?.copy(backupId = backupId, isApplying = false))
+            }
+            showBanner("SVG replacement applied and SHA-256 verified. Protected one-use rollback is ready.")
+        }
+    }
+
+    fun rollbackRemoteInkscapeSvgEdit() {
+        val pending = _uiState.value.pendingInkscapeSvgEdit ?: return
+        val backupId = pending.backupId ?: pending.operationId.takeIf { pending.applyAttempted } ?: return
+        if (pending.isApplying || pending.isRollingBack) return
+        val device = _uiState.value.workspace.remoteDevices.firstOrNull { it.id == pending.deviceId }
+        if (device == null) {
+            showBanner("The paired desktop device is no longer available.")
+            return
+        }
+        val target = JSONObject()
+            .put("adapterId", "inkscape")
+            .put("path", pending.path)
+            .put("backupId", backupId)
+            .put("expectedCurrentSha256", pending.replacementSha256)
+            .put("originalSha256", pending.sourceSha256)
+            .toString()
+        val outbound = SecurityEngine.inspectOutboundText("rollback-creative-document-edit $target")
+        if (!outbound.allowed) {
+            showBanner(outbound.reason)
+            return
+        }
+        _uiState.update { it.copy(pendingInkscapeSvgEdit = pending.copy(isRollingBack = true)) }
+        viewModelScope.launch {
+            val outcome = DeviceControlBridge.executeRemoteOsControl(device, "rollback-creative-document-edit", target)
+            if (!outcome.success) {
+                _uiState.update { state ->
+                    state.copy(pendingInkscapeSvgEdit = state.pendingInkscapeSvgEdit?.copy(isRollingBack = false))
+                }
+                showBanner(outcome.message)
+                return@launch
+            }
+            val rollback = runCatching {
+                val outer = JSONObject(outcome.rawOutput)
+                JSONObject(outer.getString("output"))
+            }.getOrElse {
+                _uiState.update { state ->
+                    state.copy(pendingInkscapeSvgEdit = state.pendingInkscapeSvgEdit?.copy(isRollingBack = false))
+                }
+                showBanner("The Inkscape rollback response could not be verified. Inspect the SVG before another action.")
+                return@launch
+            }
+            val alreadyRestored = rollback.optBoolean("alreadyRestored", false)
+            val writePerformed = rollback.optBoolean("writePerformed", false)
+            val valid = rollback.optString("adapterId") == "inkscape" &&
+                rollback.optString("rollbackVersion") == "1.0.0" &&
+                (writePerformed || alreadyRestored) &&
+                rollback.optBoolean("verified", false) &&
+                !rollback.optBoolean("rollbackAvailable", true) &&
+                rollback.optString("path") == pending.path &&
+                rollback.optString("restoredSha256") == pending.sourceSha256
+            if (!valid) {
+                _uiState.update { state ->
+                    state.copy(pendingInkscapeSvgEdit = state.pendingInkscapeSvgEdit?.copy(isRollingBack = false))
+                }
+                showBanner("The Inkscape rollback response failed integrity checks. The file was not marked as restored.")
+                return@launch
+            }
+            _uiState.update { it.copy(pendingInkscapeSvgEdit = null) }
+            showBanner(if (alreadyRestored) {
+                "Original SVG was already restored and SHA-256 verified."
+            } else {
+                "Original SVG restored and SHA-256 verified. The one-use backup was consumed."
+            })
+        }
+    }
+
+    fun dismissRemoteInkscapeSvgEdit() {
+        val pending = _uiState.value.pendingInkscapeSvgEdit ?: return
+        if (pending.isApplying || pending.isRollingBack) return
+        _uiState.update { it.copy(pendingInkscapeSvgEdit = pending.copy(isVisible = false)) }
+    }
+
+    fun reopenRemoteInkscapeSvgEdit() {
+        val pending = _uiState.value.pendingInkscapeSvgEdit ?: return
+        _uiState.update { it.copy(pendingInkscapeSvgEdit = pending.copy(isVisible = true)) }
+    }
+
     fun loadRemoteProjectFileBackups(deviceId: String, projectPath: String) {
         val device = _uiState.value.workspace.remoteDevices.firstOrNull { it.id == deviceId } ?: return
         val cleanProjectPath = projectPath.trim()
@@ -5003,6 +5177,12 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         if (action == "read-project-file" || action == "preview-creative-document-edit") {
+            if (action == "preview-creative-document-edit" &&
+                _uiState.value.pendingInkscapeSvgEdit?.let { it.backupId != null || it.applyAttempted } == true
+            ) {
+                showBanner("Finish or recover the current Inkscape SVG edit before creating another preview.")
+                return
+            }
             // Sensitive file/document content is returned only to transient UI. Never persist it
             // in remoteTaskLogs, workspace audit events, chat messages, or workflow context.
             viewModelScope.launch {
@@ -5022,12 +5202,22 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                     showBanner("The desktop host returned an invalid creative-document preview.")
                     return@launch
                 }
+                val request = runCatching { JSONObject(cleanTarget) }.getOrNull()
+                val requestedPath = request?.optString("path").orEmpty()
+                val replacementContent = request?.optString("replacementContent").orEmpty()
                 val baseSha = preview.optString("baseSha256")
                 val replacementSha = preview.optString("replacementSha256")
+                val computedReplacementSha = MessageDigest.getInstance("SHA-256")
+                    .digest(replacementContent.toByteArray(Charsets.UTF_8))
+                    .joinToString("") { "%02x".format(it) }
+                val canonicalPath = preview.optString("path").ifBlank { requestedPath }
                 if (preview.optString("adapterId") != "inkscape" ||
                     preview.optBoolean("writePerformed", true) ||
                     preview.optString("previewVersion") != "1.0.0" ||
                     preview.optString("preview").isBlank() ||
+                    canonicalPath.isBlank() ||
+                    replacementContent.isBlank() ||
+                    computedReplacementSha != replacementSha ||
                     !baseSha.matches(Regex("^[a-f0-9]{64}$")) ||
                     !replacementSha.matches(Regex("^[a-f0-9]{64}$")) ||
                     !preview.optString("operationId").matches(Regex("^[a-f0-9]{64}$"))
@@ -5035,7 +5225,24 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                     showBanner("The Inkscape SVG preview failed its integrity checks.")
                     return@launch
                 }
-                showBanner(preview.optString("preview"))
+                val applySupported = device.hostAdapters?.any { adapter ->
+                    adapter.id == "inkscape" && adapter.version == "1.9.0"
+                } == true
+                _uiState.update {
+                    it.copy(
+                        pendingInkscapeSvgEdit = PendingInkscapeSvgEdit(
+                            deviceId = deviceId,
+                            path = canonicalPath,
+                            sourceSha256 = baseSha,
+                            replacementSha256 = replacementSha,
+                            replacementContent = replacementContent,
+                            previewText = preview.optString("preview"),
+                            operationId = preview.optString("operationId"),
+                            applySupported = applySupported
+                        )
+                    )
+                }
+                showBanner("SVG preview ready. Review the complete before/after content, then explicitly confirm Apply.")
             }
             return
         }
