@@ -150,6 +150,8 @@ fn required_host_capability(path: &str) -> Option<&'static str> {
         "/api/control/read-project-file" => Some("file-content-read"),
         "/api/control/preview-project-file-edit" => Some("file-content-write"),
         "/api/control/preview-creative-document-edit" => Some("file-content-write"),
+        "/api/control/apply-creative-document-edit" => Some("file-content-write"),
+        "/api/control/rollback-creative-document-edit" => Some("file-content-write"),
         "/api/control/preview-project-file-patch" => Some("file-content-write"),
         "/api/control/apply-project-file-edit" => Some("file-content-write"),
         "/api/control/rollback-project-file-edit" => Some("file-content-write"),
@@ -711,6 +713,8 @@ fn handle_client(
     let target_value = if request.path == "/api/control/browser-action"
         || request.path == "/api/control/preview-project-file-edit"
         || request.path == "/api/control/preview-creative-document-edit"
+        || request.path == "/api/control/apply-creative-document-edit"
+        || request.path == "/api/control/rollback-creative-document-edit"
         || request.path == "/api/control/apply-project-file-edit"
         || request.path == "/api/control/rollback-project-file-edit"
         || request.path == "/api/control/list-project-file-backups"
@@ -757,6 +761,8 @@ fn handle_client(
         "/api/control/read-project-file" => desktop_adapters::read_vscode_file(target),
         "/api/control/preview-project-file-edit" => desktop_adapters::preview_vscode_file_edit(target),
         "/api/control/preview-creative-document-edit" => desktop_adapters::preview_inkscape_svg_edit(target),
+        "/api/control/apply-creative-document-edit" => desktop_adapters::apply_inkscape_svg_edit(target),
+        "/api/control/rollback-creative-document-edit" => desktop_adapters::rollback_inkscape_svg_edit(target),
         "/api/control/preview-project-file-patch" => desktop_adapters::preview_vscode_structured_file_patch(target),
         "/api/control/apply-project-file-edit" => desktop_adapters::apply_vscode_file_edit(target),
         "/api/control/rollback-project-file-edit" => desktop_adapters::rollback_vscode_file_edit(target),
@@ -968,6 +974,8 @@ mod tests {
         assert_eq!(required_host_capability("/api/control/read-project-file"), Some("file-content-read"));
         assert_eq!(required_host_capability("/api/control/preview-project-file-edit"), Some("file-content-write"));
         assert_eq!(required_host_capability("/api/control/preview-creative-document-edit"), Some("file-content-write"));
+        assert_eq!(required_host_capability("/api/control/apply-creative-document-edit"), Some("file-content-write"));
+        assert_eq!(required_host_capability("/api/control/rollback-creative-document-edit"), Some("file-content-write"));
         assert_eq!(required_host_capability("/api/control/browser-action"), Some("browser-control"));
         assert!(allowed.contains(required_host_capability("/api/control/system-info").unwrap()));
         assert!(!allowed.contains(required_host_capability("/api/control/open-app").unwrap()));
