@@ -284,6 +284,11 @@ fun ApprovalsConnectorsScreen(
                     viewModel.executeRemoteDeviceAction(id, action, target)
                 },
                 pendingFileEditPreview = uiState.pendingRemoteFileEditPreview,
+                pendingInkscapeSvgEdit = uiState.pendingInkscapeSvgEdit,
+                onApplyInkscapeSvgEdit = { viewModel.applyRemoteInkscapeSvgEdit() },
+                onRollbackInkscapeSvgEdit = { viewModel.rollbackRemoteInkscapeSvgEdit() },
+                onDismissInkscapeSvgEdit = { viewModel.dismissRemoteInkscapeSvgEdit() },
+                onReopenInkscapeSvgEdit = { viewModel.reopenRemoteInkscapeSvgEdit() },
                 onPreviewFileEdit = { id, target ->
                     viewModel.previewRemoteProjectFileEdit(id, target)
                 },
