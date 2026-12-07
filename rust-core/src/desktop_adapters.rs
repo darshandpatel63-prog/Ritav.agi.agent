@@ -592,7 +592,9 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
             if is_safe_project_file(&project.join("ProjectSettings").join("ProjectVersion.txt")) {
                 markers.insert("Unity ProjectVersion.txt manifest");
             }
-            if is_safe_project_file(&project.join("Packages").join("manifest.json")) {
+            if is_safe_project_directory(&project.join("Packages"))
+                && is_safe_project_file(&project.join("Packages").join("manifest.json"))
+            {
                 markers.insert("Unity Packages manifest");
             }
         }
