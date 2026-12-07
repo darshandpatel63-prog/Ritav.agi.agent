@@ -186,7 +186,10 @@ data class RemoteFileBackupExport(
     val backupId: String,
     val fileName: String,
     val content: String
-)
+) {
+    override fun toString(): String =
+        "RemoteFileBackupExport(backupId=$backupId, fileName=$fileName, content=<redacted>)"
+}
 
 data class PendingWireStart(
     val sourceNodeId: String,
@@ -221,6 +224,7 @@ data class RitavUiState(
     val isDeletingRemoteFileBackup: Boolean = false,
     val pendingRemoteFileBackupExport: RemoteFileBackupRecord? = null,
     val isExportingRemoteFileBackup: Boolean = false,
+    // Process-only raw text; never include in workspace snapshots, chat or task history.
     val readyRemoteFileBackupExport: RemoteFileBackupExport? = null,
     val emergencyStopActive: Boolean = false,
     val canUndo: Boolean = false,
@@ -4633,7 +4637,9 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
         val record = _uiState.value.pendingRemoteFileBackupRestore ?: return
         val reloadApprovedRootInventory = _uiState.value.backupRecoveryDeviceId == record.deviceId &&
             _uiState.value.backupRecoveryProjectPath.isBlank()
-        if (!record.canRollback || record.status != "ready" || _uiState.value.isRestoringRemoteFileBackup) return
+        if (!record.canRollback || record.status != "ready" || _uiState.value.isRestoringRemoteFileBackup ||
+            _uiState.value.isDeletingRemoteFileBackup || _uiState.value.isExportingRemoteFileBackup
+        ) return
         val device = _uiState.value.workspace.remoteDevices.firstOrNull { it.id == record.deviceId }
         if (device == null) {
             showBanner("The paired desktop host is no longer available.")
@@ -4699,7 +4705,9 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
 
     fun requestRemoteFileBackupDelete(backupId: String) {
         val record = _uiState.value.remoteFileBackups.firstOrNull { it.backupId == backupId } ?: return
-        if (_uiState.value.isDeletingRemoteFileBackup || _uiState.value.isRestoringRemoteFileBackup) return
+        if (_uiState.value.isDeletingRemoteFileBackup || _uiState.value.isRestoringRemoteFileBackup ||
+            _uiState.value.isExportingRemoteFileBackup
+        ) return
         _uiState.update { it.copy(pendingRemoteFileBackupDelete = record) }
     }
 
@@ -4710,7 +4718,9 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
 
     fun confirmRemoteFileBackupDelete() {
         val record = _uiState.value.pendingRemoteFileBackupDelete ?: return
-        if (_uiState.value.isDeletingRemoteFileBackup || _uiState.value.isRestoringRemoteFileBackup) return
+        if (_uiState.value.isDeletingRemoteFileBackup || _uiState.value.isRestoringRemoteFileBackup ||
+            _uiState.value.isExportingRemoteFileBackup
+        ) return
         val reloadApprovedRootInventory = _uiState.value.backupRecoveryDeviceId == record.deviceId &&
             _uiState.value.backupRecoveryProjectPath.isBlank()
         val device = _uiState.value.workspace.remoteDevices.firstOrNull { it.id == record.deviceId }
@@ -4786,7 +4796,9 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
 
     fun requestRemoteFileBackupExport(backupId: String) {
         val record = _uiState.value.remoteFileBackups.firstOrNull { it.backupId == backupId } ?: return
-        if (_uiState.value.isExportingRemoteFileBackup) return
+        if (_uiState.value.isExportingRemoteFileBackup || _uiState.value.isDeletingRemoteFileBackup ||
+            _uiState.value.isRestoringRemoteFileBackup
+        ) return
         _uiState.update { it.copy(pendingRemoteFileBackupExport = record) }
     }
 
@@ -4802,7 +4814,9 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
 
     fun confirmRemoteFileBackupExport() {
         val record = _uiState.value.pendingRemoteFileBackupExport ?: return
-        if (_uiState.value.isExportingRemoteFileBackup) return
+        if (_uiState.value.isExportingRemoteFileBackup || _uiState.value.isDeletingRemoteFileBackup ||
+            _uiState.value.isRestoringRemoteFileBackup
+        ) return
         val device = _uiState.value.workspace.remoteDevices.firstOrNull { it.id == record.deviceId }
         if (device == null) {
             showBanner("The paired desktop host is no longer available.")
