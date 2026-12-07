@@ -48,7 +48,7 @@ pub struct DesktopAdapterInfo {
     pub version: &'static str,
 }
 
-const ADAPTER_VERSION: &str = "1.9.0";
+const ADAPTER_VERSION: &str = "1.10.0";
 const BLENDER_EXTENSIONS: &[&str] = &["blend"];
 const KRITA_EXTENSIONS: &[&str] = &["kra", "ora"];
 const GIMP_EXTENSIONS: &[&str] = &["xcf"];
@@ -503,6 +503,229 @@ fn document_signature_summary(adapter_id: &str, path: &Path) -> &'static str {
     }
 }
 
+
+
+const MAX_GODOT_PROJECT_CONFIG_BYTES: u64 = 64 * 1024;
+const MAX_GODOT_PROJECT_CONFIG_LINES: usize = 4_096;
+const MAX_GODOT_SCENE_BYTES: u64 = 256 * 1024;
+const MAX_GODOT_SCENE_LINES: usize = 20_000;
+const MAX_GODOT_EXTERNAL_RESOURCES: usize = 128;
+const MAX_GODOT_RESOURCE_PATH_CHARS: usize = 512;
+
+fn parse_godot_main_scene_setting(config: &str) -> Result<Option<String>, String> {
+    let mut section = String::new();
+    let mut main_scene: Option<String> = None;
+    for (line_index, line) in config.lines().enumerate() {
+        if line_index >= MAX_GODOT_PROJECT_CONFIG_LINES {
+            return Err("Godot project.godot exceeds the bounded line limit.".to_string());
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with(';') || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            section = trimmed[1..trimmed.len() - 1].trim().to_string();
+            continue;
+        }
+        if section != "application" {
+            continue;
+        }
+        let Some((key, value)) = trimmed.split_once('=') else { continue; };
+        if key.trim() != "run/main_scene" {
+            continue;
+        }
+        if main_scene.is_some() {
+            return Err("Godot project.godot has duplicate main-scene settings.".to_string());
+        }
+        let value = value.trim();
+        let Some(quoted) = value.strip_prefix('"') else {
+            return Err("Godot main-scene setting must be one quoted literal path.".to_string());
+        };
+        let Some(end_quote) = quoted.find('"') else {
+            return Err("Godot main-scene setting has an unterminated path.".to_string());
+        };
+        let path = &quoted[..end_quote];
+        let trailing = quoted[end_quote + 1..].trim();
+        if (!trailing.is_empty() && !trailing.starts_with('#') && !trailing.starts_with(';'))
+            || path.is_empty()
+            || path.len() > MAX_GODOT_RESOURCE_PATH_CHARS
+            || path.contains('\\')
+            || path.chars().any(|character| character.is_control())
+        {
+            return Err("Godot main-scene setting is not a safe literal resource path.".to_string());
+        }
+        main_scene = Some(path.to_string());
+    }
+    Ok(main_scene)
+}
+
+fn resolve_godot_project_resource(project: &Path, resource: &str) -> Result<Option<PathBuf>, String> {
+    if let Some(uid) = resource.strip_prefix("uid://") {
+        if uid.is_empty()
+            || uid.len() > 128
+            || !uid.chars().all(|character| character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.'))
+        {
+            return Err("Godot resource UID is malformed.".to_string());
+        }
+        return Ok(None);
+    }
+
+    let relative = resource.strip_prefix("res://")
+        .ok_or_else(|| "Godot resource is not project-local res:// data.".to_string())?;
+    if relative.is_empty()
+        || relative.len() > MAX_GODOT_RESOURCE_PATH_CHARS
+        || relative.contains('\\')
+        || relative.contains('%')
+        || relative.contains(':')
+        || relative.contains('?')
+        || relative.contains('#')
+        || relative.chars().any(|character| character.is_control())
+    {
+        return Err("Godot resource path contains unsupported characters.".to_string());
+    }
+    let components: Vec<&str> = relative.split('/').collect();
+    if components.is_empty() || components.iter().any(|part| {
+        part.is_empty() || *part == "." || *part == ".." || part.starts_with('.')
+    }) {
+        return Err("Godot resource path contains hidden or traversal components.".to_string());
+    }
+
+    let canonical_project = fs::canonicalize(project)
+        .map_err(|_| "Godot project root could not be resolved.".to_string())?;
+    let mut candidate = canonical_project.clone();
+    for (index, component) in components.iter().enumerate() {
+        candidate.push(component);
+        let metadata = fs::symlink_metadata(&candidate)
+            .map_err(|_| "Godot project resource is missing or inaccessible.".to_string())?;
+        if metadata.file_type().is_symlink() {
+            return Err("Godot project resource path contains a symlink.".to_string());
+        }
+        let is_last = index + 1 == components.len();
+        if (is_last && !metadata.is_file()) || (!is_last && !metadata.is_dir()) {
+            return Err("Godot project resource path does not resolve to a regular file.".to_string());
+        }
+    }
+    let canonical = fs::canonicalize(&candidate)
+        .map_err(|_| "Godot project resource could not be canonicalized.".to_string())?;
+    if !canonical.starts_with(&canonical_project) {
+        return Err("Godot project resource resolves outside the approved project.".to_string());
+    }
+    Ok(Some(canonical))
+}
+
+fn godot_scene_path_attribute(line: &str) -> Option<&str> {
+    let start = line.find("path=")?;
+    let quoted = line[start + "path=".len()..].trim_start().strip_prefix('"')?;
+    let end = quoted.find('"')?;
+    Some(&quoted[..end])
+}
+
+/// Bounded static inspection of the configured Godot main scene. Never reads scripts,
+/// invokes Godot, executes project code or returns scene text.
+fn inspect_godot_scene_summary(project: &Path) -> String {
+    let config_path = project.join("project.godot");
+    if !is_safe_project_file(&config_path) {
+        return "Godot scene verification: project.godot is missing, unsafe or not a regular file.".to_string();
+    }
+    let config_bytes = match read_vscode_file_bounded(
+        &config_path, MAX_GODOT_PROJECT_CONFIG_BYTES, "Godot project.godot"
+    ) {
+        Ok(bytes) => bytes,
+        Err(_) => return "Godot scene verification: project.godot exceeded the bounded read policy.".to_string(),
+    };
+    let config = match String::from_utf8(config_bytes) {
+        Ok(value) => value,
+        Err(_) => return "Godot scene verification: project.godot is not valid UTF-8.".to_string(),
+    };
+    let main_scene = match parse_godot_main_scene_setting(&config) {
+        Ok(Some(path)) => path,
+        Ok(None) => return "Godot scene verification: no [application] run/main_scene setting was found.".to_string(),
+        Err(_) => return "Godot scene verification: run/main_scene could not be interpreted safely.".to_string(),
+    };
+
+    let scene_path = match resolve_godot_project_resource(project, &main_scene) {
+        Ok(Some(path)) => path,
+        Ok(None) => return "Godot scene verification: the configured main scene uses a UID; filesystem resolution was not attempted.".to_string(),
+        Err(_) => return "Godot scene verification: the configured main scene is missing or its path was rejected.".to_string(),
+    };
+    if scene_path.extension().and_then(|value| value.to_str())
+        .map(|extension| extension.eq_ignore_ascii_case("scn")) == Some(true)
+    {
+        return "Godot scene verification: the configured binary .scn file exists inside the approved project; binary scene content was not inspected.".to_string();
+    }
+    if scene_path.extension().and_then(|value| value.to_str())
+        .map(|extension| extension.eq_ignore_ascii_case("tscn")) != Some(true)
+    {
+        return "Godot scene verification: the configured main-scene file exists, but only text .tscn files are eligible for static inspection.".to_string();
+    }
+
+    let scene_bytes = match read_vscode_file_bounded(
+        &scene_path, MAX_GODOT_SCENE_BYTES, "Godot main scene"
+    ) {
+        Ok(bytes) => bytes,
+        Err(_) => return "Godot scene verification: the main .tscn file exceeded the bounded read policy.".to_string(),
+    };
+    let scene = match String::from_utf8(scene_bytes) {
+        Ok(value) => value,
+        Err(_) => return "Godot scene verification: the main .tscn file is not valid UTF-8.".to_string(),
+    };
+    if scene.chars().any(|character| {
+        character == '\0' || (character.is_control() && character != '\n' && character != '\r' && character != '\t')
+    }) {
+        return "Godot scene verification: the main .tscn file contains unsupported control characters.".to_string();
+    }
+
+    let mut has_scene_header = false;
+    let mut saw_first_content_line = false;
+    let mut node_sections = 0usize;
+    let mut sub_resource_sections = 0usize;
+    let mut external_resources = 0usize;
+    let mut verified_resources = 0usize;
+    let mut uid_only_resources = 0usize;
+    let mut rejected_resources = 0usize;
+    let mut truncated = false;
+    for (line_index, line) in scene.lines().enumerate() {
+        if line_index >= MAX_GODOT_SCENE_LINES {
+            truncated = true;
+            break;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with(';') || trimmed.starts_with('#') {
+            continue;
+        }
+        if !saw_first_content_line {
+            saw_first_content_line = true;
+            has_scene_header = trimmed.starts_with("[gd_scene") && trimmed.ends_with(']');
+        }
+        if trimmed.starts_with("[node ") || trimmed == "[node]" {
+            node_sections = node_sections.saturating_add(1);
+        } else if trimmed.starts_with("[sub_resource ") {
+            sub_resource_sections = sub_resource_sections.saturating_add(1);
+        } else if trimmed.starts_with("[ext_resource ") {
+            if external_resources >= MAX_GODOT_EXTERNAL_RESOURCES {
+                truncated = true;
+                break;
+            }
+            external_resources += 1;
+            match godot_scene_path_attribute(trimmed) {
+                Some(path) => match resolve_godot_project_resource(project, path) {
+                    Ok(Some(_)) => verified_resources += 1,
+                    Ok(None) => uid_only_resources += 1,
+                    Err(_) => rejected_resources += 1,
+                },
+                None => rejected_resources += 1,
+            }
+        }
+    }
+    if !has_scene_header {
+        return "Godot scene verification: the configured .tscn file does not start with a recognized [gd_scene] header.".to_string();
+    }
+    let truncation_note = if truncated { "; bounded scan stopped at its configured limit" } else { "" };
+    format!(
+        "Godot scene verification: main scene {main_scene}; node sections={node_sections}; sub-resource sections={sub_resource_sections}; external resources: {verified_resources} verified, {uid_only_resources} UID-only (not resolved), {rejected_resources} rejected/missing{truncation_note}. Static inspection only; script contents were not read and no project code was executed."
+    )
+}
+
 /// Verifies supported IDE workspaces, game-engine projects and creative documents.
 /// Project scans use bounded metadata only; creative documents expose only a fixed header signature.
 pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
@@ -637,6 +860,10 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     } else {
         "\nChecks: owner-approved project path; bounded metadata scan; symlinks and generated/dependency paths skipped; no source contents read and no build or project commands executed.\n"
     });
+    if adapter_id == "godot" {
+        output.push_str(&inspect_godot_scene_summary(&project));
+        output.push('\n');
+    }
     for (relative_path, size_bytes) in files {
         let line = format!("{} • {} bytes\n", relative_path, size_bytes);
         if output.len().saturating_add(line.len()).saturating_add(64) > MAX_VSCODE_INSPECTION_OUTPUT_BYTES {
@@ -3168,6 +3395,79 @@ mod tests {
         fs::write(project.join("project.godot"), b"config_version=5").unwrap();
         assert!(validate_project_path("godot", project.to_str().unwrap(), &[root.clone()]).is_ok());
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn godot_scene_inspector_summarizes_safe_main_scene_and_local_resources_without_returning_content() {
+        let root = temp_root("godot-scene-safe");
+        let project = root.join("game");
+        fs::create_dir_all(project.join("scenes")).unwrap();
+        fs::create_dir_all(project.join("scripts")).unwrap();
+        fs::write(project.join("project.godot"), b"[application]\nrun/main_scene=\"res://scenes/main.tscn\"\n").unwrap();
+        fs::write(
+            project.join("scenes/main.tscn"),
+            b"[gd_scene load_steps=2 format=3]\n\n[ext_resource type=\"Script\" path=\"res://scripts/player.gd\" id=\"1\"]\n[node name=\"Main\" type=\"Node2D\"]\nscript = ExtResource(\"1\")\n[sub_resource type=\"Resource\" id=\"Resource_demo\"]\n"
+        ).unwrap();
+        fs::write(project.join("scripts/player.gd"), b"extends Node2D\nconst PRIVATE_LABEL = \"do-not-return-this-content\"\n").unwrap();
+
+        let canonical = fs::canonicalize(&project).unwrap();
+        let summary = inspect_godot_scene_summary(&canonical);
+        assert!(summary.contains("res://scenes/main.tscn"));
+        assert!(summary.contains("node sections=1"));
+        assert!(summary.contains("sub-resource sections=1"));
+        assert!(summary.contains("1 verified"));
+        assert!(!summary.contains("extends Node2D"));
+        assert!(!summary.contains("do-not-return-this-content"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn godot_scene_inspector_rejects_traversal_and_bounds_scene_reads() {
+        let root = temp_root("godot-scene-bounds");
+        let project = root.join("game");
+        fs::create_dir_all(project.join("scenes")).unwrap();
+        fs::write(project.join("project.godot"), b"[application]\nrun/main_scene=\"res://scenes/main.tscn\"\n").unwrap();
+        fs::write(
+            project.join("scenes/main.tscn"),
+            b"[gd_scene load_steps=2 format=3]\n[ext_resource type=\"Script\" path=\"res://../outside.gd\" id=\"1\"]\n"
+        ).unwrap();
+        let canonical = fs::canonicalize(&project).unwrap();
+        let summary = inspect_godot_scene_summary(&canonical);
+        assert!(summary.contains("1 rejected/missing"));
+        fs::write(project.join("scenes/main.tscn"), vec![b'a'; MAX_GODOT_SCENE_BYTES as usize + 1]).unwrap();
+        let oversized = inspect_godot_scene_summary(&canonical);
+        assert!(oversized.contains("bounded read policy"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn godot_scene_inspector_rejects_symlinked_external_resources() {
+        use std::os::unix::fs::symlink;
+        let root = temp_root("godot-scene-symlink");
+        let project = root.join("game");
+        let outside = temp_root("godot-scene-symlink-outside");
+        fs::create_dir_all(project.join("scenes")).unwrap();
+        fs::create_dir_all(project.join("assets")).unwrap();
+        fs::write(project.join("project.godot"), b"[application]\nrun/main_scene=\"res://scenes/main.tscn\"\n").unwrap();
+        fs::write(project.join("scenes/main.tscn"), b"[gd_scene format=3]\n[ext_resource type=\"Texture2D\" path=\"res://assets/external.png\" id=\"1\"]\n").unwrap();
+        fs::write(outside.join("external.png"), b"image").unwrap();
+        symlink(outside.join("external.png"), project.join("assets/external.png")).unwrap();
+        let canonical = fs::canonicalize(&project).unwrap();
+        let summary = inspect_godot_scene_summary(&canonical);
+        assert!(summary.contains("1 rejected/missing"));
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(outside);
+    }
+
+    #[test]
+    fn godot_main_scene_parser_rejects_duplicate_and_unquoted_values() {
+        assert!(parse_godot_main_scene_setting("[application]\nrun/main_scene=\"res://main.tscn\"\nrun/main_scene=\"res://other.tscn\"\n").is_err());
+        assert!(parse_godot_main_scene_setting("[application]\nrun/main_scene=res://main.tscn\n").is_err());
+        assert_eq!(
+            parse_godot_main_scene_setting("[rendering]\nrenderer=\"gl_compatibility\"\n[application]\nrun/main_scene=\"res://main.tscn\"\n").unwrap(),
+            Some("res://main.tscn".to_string())
+        );
     }
 
     #[test]

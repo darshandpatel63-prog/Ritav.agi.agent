@@ -698,23 +698,23 @@ private fun RemoteOsDeviceCard(
     val supportsProjectWorkspaceVerification = device.hostAdapters?.any {
         it.id == projectAdapterId && when {
             projectAdapterId in setOf("vscode", "android-studio", "intellij-idea", "pycharm", "webstorm", "rider") ->
-                it.version in setOf("1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0")
+                it.version in setOf("1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0")
             projectAdapterId in supportedCreativeDocumentVerifierIds || projectAdapterId in supportedGameProjectVerifierIds ->
-                it.version == "1.9.0"
+                it.version in setOf("1.9.0", "1.10.0")
             else -> false
         }
     } == true && projectAdapterId in supportedWorkspaceVerifierIds
     val supportsVscodeFileRead = device.hostAdapters?.any {
-        it.id == "vscode" && it.version in setOf("1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0")
+        it.id == "vscode" && it.version in setOf("1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0")
     } == true
     val supportsVscodeFileEditPreview = device.hostAdapters?.any {
-        it.id == "vscode" && it.version in setOf("1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0")
+        it.id == "vscode" && it.version in setOf("1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0")
     } == true
     val supportsVscodeBackupRecovery = device.hostAdapters?.any {
-        it.id == "vscode" && it.version in setOf("1.6.0", "1.7.0", "1.8.0", "1.9.0")
+        it.id == "vscode" && it.version in setOf("1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0")
     } == true
     val supportsVscodeHostWideBackupInventory = device.hostAdapters?.any {
-        it.id == "vscode" && it.version in setOf("1.7.0", "1.8.0", "1.9.0")
+        it.id == "vscode" && it.version in setOf("1.7.0", "1.8.0", "1.9.0", "1.10.0")
     } == true
     val desktopPresets = remember(device.platform, detectedAdapterIds) {
         val catalog = DesktopIntegrationCatalog.forPlatform(device.platform)
@@ -933,7 +933,7 @@ private fun RemoteOsDeviceCard(
                                 projectAdapterId == "unity" ->
                                     "Unity verification checks the Assets and ProjectSettings directories plus a Unity project manifest, then lists bounded source/config metadata. Unity Hub project launching is not enabled here."
                                 projectAdapterId == "godot" ->
-                                    "Godot verification requires a regular project.godot manifest and lists bounded project metadata. It does not run the game, editor scripts or build commands."
+                                    "Godot verification requires a regular project.godot manifest, inspects the configured main scene and bounded .tscn sections, and checks res:// resource references stay inside the approved project without symlinks. It does not read scripts, run the game, execute editor scripts or build."
                                 else ->
                                     "Bounded metadata-only verification identifies common project markers and source kinds. JetBrains checks also report .idea directory and .iml module metadata. It does not read source contents, run build commands or change project files; hidden, dependency, build and likely credential paths are skipped."
                             },

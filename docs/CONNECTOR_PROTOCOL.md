@@ -243,13 +243,25 @@ The remote-host panel offers curated launch hints for common IDEs (VS Code, Andr
 - The paired Rust host accepts only the eighteen curated catalog targets; arbitrary executable names, paths, arguments and shell payloads are rejected.
 - Installation detection is conservative: Windows/Linux check exact executable names on PATH; macOS checks /Applications and ~/Applications app bundles. Undetected apps are not shown as installed even if they may exist elsewhere.
 - iOS does not receive desktop-only presets.
-- The current bridge exposes generic app launch, not application-specific project editing or scene automation. Read-only metadata/signature verification now exists for VS Code/JetBrains, Blender, Unity and Godot project/document targets. Dedicated editing, scene automation, build validation and game-control adapters still require separately versioned host-side protocols with explicit file/project scopes and approval. A quick-launch hint is not an editor/game-engine plugin.
+- The current bridge exposes generic app launch, not application-specific project editing or scene automation. Read-only metadata/signature verification exists for VS Code/JetBrains, Blender, Unity and Godot project/document targets. Desktop adapter v1.10.0 adds a bounded static Godot main-scene check: it reads the configured run/main_scene, counts .tscn node/resource sections, and checks res:// references stay inside the approved project without symlinks. UID-based references are left unresolved. This is not full Godot parsing, script inspection, editor execution, build validation or scene editing. Dedicated editing, scene automation and game-control adapters still require separately versioned host-side protocols with explicit file/project scopes and approval. A quick-launch hint is not an editor/game-engine plugin.
 
 Postman and Insomnia are API-client desktop launch targets only. Ritav does not read their local collections, environment variables, cookies or credentials, and they are not eligible for `open-project` through this catalog.
 
 - Postman desktop app platform support: https://learning.postman.com/docs/getting-started/installation/install-app/
 - Insomnia desktop app platform support: https://developer.konghq.com/insomnia/
 
+
+## Godot static scene verification (desktop adapter v1.10.0)
+
+The existing owner-approved inspect-project action adds a read-only Godot scene summary after the user selects a Godot project:
+
+- Requires a regular, non-symlink project.godot inside the owner-approved project root.
+- Reads at most 64 KiB / 4,096 lines of project settings and only accepts one quoted [application] run/main_scene path.
+- Resolves res:// paths component-by-component; empty, hidden, dot/traversal, encoded, absolute, cross-project and symlink paths are rejected. uid:// references are recognized but not resolved through Godot's cache.
+- Reads at most 256 KiB / 20,000 lines of a text .tscn main scene and examines at most 128 external-resource declarations. It reports section counts and the number of project-local resources verified or rejected; scene text and script contents are not returned.
+- Binary .scn files are only identified as present. External references are checked for regular-file existence, not recursively parsed.
+
+The check does not launch Godot, parse GDScript, execute editor plugins, build the project, modify scenes or establish that the game runs. It is a bounded static consistency check, not a Godot parser or a sandbox against privileged local processes.
 ## Optional desktop adapter discovery
 
 A paired host may include an optional `adapters` array in its authenticated `/api/health` response:
