@@ -1059,7 +1059,7 @@ fn contains_svg_event_handler(lower: &str) -> bool {
     while index < bytes.len() {
         if bytes[index].is_ascii_whitespace() {
             let mut cursor = index + 1;
-            if bytes.get(cursor..cursor + 2) == Some(b"on") {
+            if bytes.get(cursor) == Some(&b'o') && bytes.get(cursor + 1) == Some(&b'n') {
                 cursor += 2;
                 let name_start = cursor;
                 while bytes.get(cursor).map(|byte| byte.is_ascii_alphanumeric() || *byte == b'-' || *byte == b'_').unwrap_or(false) {
