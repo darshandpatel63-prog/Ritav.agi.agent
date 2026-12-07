@@ -82,6 +82,7 @@ fun MultiOsRemoteControlSection(
     onExecuteAction: (deviceId: String, action: String, target: String) -> Unit,
     pendingFileEditPreview: PendingRemoteFileEditPreview? = null,
     onPreviewFileEdit: (deviceId: String, target: String) -> Unit = { _, _ -> },
+    onPreviewFilePatch: (deviceId: String, target: String) -> Unit = { _, _ -> },
     onApplyFileEdit: () -> Unit = {},
     onRollbackFileEdit: () -> Unit = {},
     onDismissFileEditPreview: () -> Unit = {},
@@ -187,6 +188,7 @@ fun MultiOsRemoteControlSection(
                     onRemove = { onRemoveDevice(device.id) },
                     onExecute = { action, target -> onExecuteAction(device.id, action, target) },
                     onPreviewFileEdit = { target -> onPreviewFileEdit(device.id, target) },
+                    onPreviewFilePatch = { target -> onPreviewFilePatch(device.id, target) },
                     onLoadFileBackups = { projectPath ->
                         showBackupRecoveryDialog = true
                         onLoadRemoteFileBackups(device.id, projectPath)
@@ -563,6 +565,7 @@ private fun RemoteOsDeviceCard(
     onRemove: () -> Unit,
     onExecute: (action: String, target: String) -> Unit,
     onPreviewFileEdit: (target: String) -> Unit,
+    onPreviewFilePatch: (target: String) -> Unit = {},
     onLoadFileBackups: (projectPath: String) -> Unit,
     onLoadAllFileBackups: () -> Unit = {}
 ) {
@@ -573,6 +576,7 @@ private fun RemoteOsDeviceCard(
     var showProjectTrustDialog by remember(device.id) { mutableStateOf(false) }
     var projectRelativeFilePathInput by remember(device.id) { mutableStateOf("") }
     var projectReplacementContentInput by remember(device.id) { mutableStateOf("") }
+    var projectStructuredPatchInput by remember(device.id) { mutableStateOf("") }
     var showFileReadTrustDialog by remember(device.id) { mutableStateOf(false) }
     val detectedAdapterIds = device.hostAdapters?.map { it.id }?.toSet()
     val supportsVscodeWorkspaceInspection = device.hostAdapters?.any {
@@ -838,6 +842,38 @@ private fun RemoteOsDeviceCard(
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.fillMaxWidth().testTag("vscode_edit_replacement_content")
                             )
+                            OutlinedTextField(
+                                value = projectStructuredPatchInput,
+                                onValueChange = { projectStructuredPatchInput = it.take(8 * 1024) },
+                                label = { Text("Structured line patch (JSON array)") },
+                                placeholder = { Text("""[{"startLine":2,"expectedLines":["old"],"replacementLines":["new"]}]""") },
+                                minLines = 2,
+                                maxLines = 5,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth().testTag("vscode_structured_patch_json")
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    val payload = JSONObject()
+                                        .put("adapterId", "vscode")
+                                        .put("projectPath", projectPathInput.trim())
+                                        .put("relativePath", projectRelativeFilePathInput.trim())
+                                        .put("patch", org.json.JSONArray(projectStructuredPatchInput))
+                                        .toString()
+                                    onPreviewFilePatch(payload)
+                                },
+                                enabled = supportsVscodeFileEditPreview &&
+                                    projectPathInput.isNotBlank() &&
+                                    projectRelativeFilePathInput.isNotBlank() &&
+                                    projectStructuredPatchInput.isNotBlank() &&
+                                    projectStructuredPatchInput.toByteArray(Charsets.UTF_8).size <= 8 * 1024 &&
+                                    runCatching { org.json.JSONArray(projectStructuredPatchInput) }.isSuccess &&
+                                    canUse(HostCapabilityScope.FILE_CONTENT_WRITE),
+                                modifier = Modifier.fillMaxWidth().testTag("preview_vscode_structured_patch"),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text("Preview Structured Patch (no write)", style = MaterialTheme.typography.labelSmall)
+                            }
                             OutlinedButton(
                                 onClick = {
                                     val payload = JSONObject()
