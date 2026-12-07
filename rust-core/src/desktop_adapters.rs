@@ -2510,6 +2510,11 @@ mod tests {
         assert!(!include_vscode_inspection_file(".env"));
         assert!(!include_vscode_inspection_file("service-credentials.json"));
         assert!(!include_vscode_inspection_file("firebase-adminsdk.json"));
+        assert!(include_vscode_inspection_file("Cargo.toml"));
+        assert!(include_vscode_inspection_file("package.json"));
+        assert!(include_vscode_inspection_file("pyproject.toml"));
+        assert!(include_vscode_inspection_file("go.mod"));
+        assert!(include_vscode_inspection_file("pubspec.yaml"));
     }
 
 
