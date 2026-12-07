@@ -579,9 +579,10 @@ private fun RemoteOsDeviceCard(
     var projectStructuredPatchInput by remember(device.id) { mutableStateOf("") }
     var showFileReadTrustDialog by remember(device.id) { mutableStateOf(false) }
     val detectedAdapterIds = device.hostAdapters?.map { it.id }?.toSet()
-    val supportsVscodeWorkspaceInspection = device.hostAdapters?.any {
-        it.id == "vscode" && it.version in setOf("1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0")
-    } == true
+    val supportedWorkspaceVerifierIds = setOf("vscode", "android-studio", "intellij-idea", "pycharm", "webstorm", "rider")
+    val supportsProjectWorkspaceVerification = device.hostAdapters?.any {
+        it.id == projectAdapterId && it.version in setOf("1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0")
+    } == true && projectAdapterId in supportedWorkspaceVerifierIds
     val supportsVscodeFileRead = device.hostAdapters?.any {
         it.id == "vscode" && it.version in setOf("1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0")
     } == true
@@ -781,31 +782,31 @@ private fun RemoteOsDeviceCard(
                         ) {
                             Text("Open Approved Project", style = MaterialTheme.typography.labelSmall)
                         }
-                        if (projectAdapterId == "vscode") {
+                        if (projectAdapterId in supportedWorkspaceVerifierIds) {
                             OutlinedButton(
                                 onClick = {
                                     val payload = JSONObject()
-                                        .put("adapterId", "vscode")
+                                        .put("adapterId", projectAdapterId)
                                         .put("path", projectPathInput.trim())
                                         .toString()
                                     onExecute("inspect-project", payload)
                                 },
                                 enabled = projectPathInput.isNotBlank() &&
-                                    supportsVscodeWorkspaceInspection &&
+                                    supportsProjectWorkspaceVerification &&
                                     canUse(HostCapabilityScope.FILE_WORKSPACE),
-                                modifier = Modifier.fillMaxWidth().testTag("inspect_vscode_workspace_readonly"),
+                                modifier = Modifier.fillMaxWidth().testTag("inspect_ide_workspace_readonly"),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                             ) {
-                                Text("Inspect VS Code (read-only)", style = MaterialTheme.typography.labelSmall)
+                                Text("Verify IDE Workspace (read-only)", style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }
-                    if (projectAdapterId == "vscode") {
+                    if (projectAdapterId in supportedWorkspaceVerifierIds) {
                         Text(
-                            if (supportsVscodeWorkspaceInspection) {
-                                "Read-only verification reports up to 60 source/config paths and sizes plus recognized project markers/language types. It does not read file contents, run build commands or change files; hidden, dependency, build and likely credential paths are skipped."
+                            if (supportsProjectWorkspaceVerification) {
+                                "Bounded metadata-only verification identifies common project markers and source kinds. JetBrains checks also report .idea directory and .iml module metadata. It does not read source contents, run build commands or change project files; hidden, dependency, build and likely credential paths are skipped."
                             } else {
-                                "Read-only inspection requires a paired desktop host with VS Code adapter v1.3.0. Update the desktop host to enable it."
+                                "Read-only verification requires this IDE adapter to be reported by the paired desktop host. Update the desktop host and tap Ping to refresh its adapter list."
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
