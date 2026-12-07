@@ -949,7 +949,7 @@ private fun RemoteOsDeviceCard(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                "Requires the separate Edit Project Files controller grant and file-content-write desktop-owner grant. Preview only: one existing UTF-8 file, maximum 16 KiB current file and 8 KiB proposed content. No file is changed.",
+                                "Requires the separate Edit Project Files controller grant and file-content-write desktop-owner grant. Preview only: one existing UTF-8 file, maximum 8 KiB current file and 8 KiB proposed content. No file is changed.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -969,7 +969,7 @@ private fun RemoteOsDeviceCard(
                     if (projectAdapterId == "inkscape") {
                         OutlinedTextField(
                             value = creativeSvgReplacementContentInput,
-                            onValueChange = { creativeSvgReplacementContentInput = it.take(16 * 1024) },
+                            onValueChange = { creativeSvgReplacementContentInput = it.take(8 * 1024) },
                             label = { Text("Proposed complete SVG document") },
                             placeholder = { Text("Paste the complete replacement SVG markup") },
                             minLines = 4,
@@ -989,7 +989,7 @@ private fun RemoteOsDeviceCard(
                             enabled = supportsProjectWorkspaceVerification &&
                                 projectPathInput.isNotBlank() &&
                                 creativeSvgReplacementContentInput.isNotBlank() &&
-                                creativeSvgReplacementContentInput.toByteArray(Charsets.UTF_8).size <= 16 * 1024 &&
+                                creativeSvgReplacementContentInput.toByteArray(Charsets.UTF_8).size <= 8 * 1024 &&
                                 canUse(HostCapabilityScope.FILE_CONTENT_WRITE),
                             modifier = Modifier.fillMaxWidth().testTag("preview_inkscape_svg_edit"),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
