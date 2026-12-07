@@ -2599,7 +2599,9 @@ mod tests {
         let gimp = root.join("image.xcf");
         let svg = root.join("art.svg");
         let audacity = root.join("audio.aup3");
-        fs::write(&blender, [b"BLENDER-v300".as_slice(), vec![b'x'; 8 * 1024].as_slice()].concat()).unwrap();
+        let mut blender_header = b"BLENDER-v300".to_vec();
+        blender_header.extend(std::iter::repeat(b'x').take(8 * 1024));
+        fs::write(&blender, &blender_header).unwrap();
         fs::write(&krita, b"PK\x03\x04archive").unwrap();
         fs::write(&gimp, b"gimp xcf v001\0").unwrap();
         fs::write(&svg, b"<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"></svg>").unwrap();
