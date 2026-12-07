@@ -148,7 +148,7 @@ object DeviceControlBridge {
             "run-command" -> ai.ritav.agiagent.domain.HostCapabilityScope.RUN_TERMINAL
             "open-project", "inspect-project" -> ai.ritav.agiagent.domain.HostCapabilityScope.FILE_WORKSPACE
             "read-project-file" -> ai.ritav.agiagent.domain.HostCapabilityScope.FILE_CONTENT_READ
-            "preview-project-file-edit", "preview-project-file-patch", "preview-creative-document-edit", "apply-project-file-edit", "rollback-project-file-edit",
+            "preview-project-file-edit", "preview-project-file-patch", "preview-creative-document-edit", "apply-creative-document-edit", "rollback-creative-document-edit", "apply-project-file-edit", "rollback-project-file-edit",
             "list-project-file-backups" -> ai.ritav.agiagent.domain.HostCapabilityScope.FILE_CONTENT_WRITE
             "list-approved-project-file-backups" -> ai.ritav.agiagent.domain.HostCapabilityScope.FILE_CONTENT_WRITE
             "export-project-file-backup", "delete-project-file-backup" -> ai.ritav.agiagent.domain.HostCapabilityScope.FILE_CONTENT_WRITE
@@ -166,7 +166,7 @@ object DeviceControlBridge {
         if (requiredCapability !in hostCapabilities) {
             return@withContext DeviceActionOutcome(false, "The desktop host owner has not granted '${requiredCapability.label}'.")
         }
-        if (action == "read-project-file" || action == "preview-project-file-edit" || action == "preview-project-file-patch" || action == "preview-creative-document-edit" ||
+        if (action == "read-project-file" || action == "preview-project-file-edit" || action == "preview-project-file-patch" || action == "preview-creative-document-edit" || action == "apply-creative-document-edit" || action == "rollback-creative-document-edit" ||
             action == "apply-project-file-edit" || action == "rollback-project-file-edit" ||
             action == "list-project-file-backups" || action == "list-approved-project-file-backups" ||
             action == "export-project-file-backup" || action == "delete-project-file-backup") {
@@ -190,6 +190,8 @@ object DeviceControlBridge {
             "read-project-file" -> "$cleanBase/api/control/read-project-file"
             "preview-project-file-edit" -> "$cleanBase/api/control/preview-project-file-edit"
             "preview-creative-document-edit" -> "$cleanBase/api/control/preview-creative-document-edit"
+            "apply-creative-document-edit" -> "$cleanBase/api/control/apply-creative-document-edit"
+            "rollback-creative-document-edit" -> "$cleanBase/api/control/rollback-creative-document-edit"
             "preview-project-file-patch" -> "$cleanBase/api/control/preview-project-file-patch"
             "apply-project-file-edit" -> "$cleanBase/api/control/apply-project-file-edit"
             "rollback-project-file-edit" -> "$cleanBase/api/control/rollback-project-file-edit"
@@ -199,7 +201,7 @@ object DeviceControlBridge {
             "delete-project-file-backup" -> "$cleanBase/api/control/delete-project-file-backup"
             else -> "$cleanBase/api/control/system-info"
         }
-        val payload = if (action == "preview-project-file-edit" || action == "preview-project-file-patch" || action == "preview-creative-document-edit" ||
+        val payload = if (action == "preview-project-file-edit" || action == "preview-project-file-patch" || action == "preview-creative-document-edit" || action == "apply-creative-document-edit" || action == "rollback-creative-document-edit" ||
             action == "apply-project-file-edit" || action == "rollback-project-file-edit" ||
             action == "list-project-file-backups" || action == "list-approved-project-file-backups" ||
             action == "export-project-file-backup" || action == "delete-project-file-backup") {
