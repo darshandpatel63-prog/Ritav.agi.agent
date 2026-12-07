@@ -260,19 +260,19 @@ A paired host may include an optional `adapters` array in its authenticated `/ap
   "hostname": "Design workstation",
   "capabilities": ["system-info", "open-app"],
   "adapters": [
-    {"id": "blender", "displayName": "Blender", "version": "1.2.0"},
-    {"id": "vscode", "displayName": "Visual Studio Code", "version": "1.0.0"}
+    {"id": "blender", "displayName": "Blender", "version": "1.9.0"},
+    {"id": "vscode", "displayName": "Visual Studio Code", "version": "1.9.0"}
   ]
 }
 ```
 
 - The Rust host reports only applications found by its conservative OS-specific detection; the current catalog has at most 18 entries.
-- `version` identifies Ritav's launcher adapter implementation (currently `1.2.0`), not the installed third-party application's own version.
+- `version` identifies Ritav's launcher/verification adapter implementation (currently `1.9.0`), not the installed third-party application's own version.
 - Adapter IDs are allowlisted, duplicates are removed, and the Android client list is bounded to 20 entries.
 - Each entry requires a bounded display name and version; malformed or unknown IDs are ignored.
 - Missing `adapters` remains distinct from an explicit empty array so older companion hosts remain compatible.
 - Discovery is informational metadata only. It does not grant file, project, editor, scene, terminal or game-control permissions, and it does not prove that an application-specific adapter can execute operations.
-- Any future editor/engine action must use a separately versioned, paired-host protocol with explicit project/file scopes, capability checks, approval for writes, audit logs and revocation.
+- Any future write/editor/scene action must use a separately versioned, paired-host protocol with explicit project/file scopes, capability checks, approval for writes, audit logs and revocation.
 
 The host-side launcher allowlist is implemented in `rust-core/src/desktop_adapters.rs`. It starts no shell and supplies no caller-controlled arguments. App-launch permission still requires both controller and host-owner grants; discovery metadata alone is not authorization. VS Code has a scoped file read/edit/backup path. Read-only project verification now covers VS Code/JetBrains, Unity/Godot project markers and bounded creative-document format signatures; this is not general-purpose creative editing, scene automation or game control.
 
