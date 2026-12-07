@@ -1153,7 +1153,7 @@ pub fn preview_inkscape_svg_edit(raw_payload: &str) -> Result<String, String> {
     }
     let file_name = project.file_name().and_then(|value| value.to_str()).unwrap_or("document.svg");
     let preview = format!(
-        "INKSCAPE SVG EDIT PREVIEW — NO FILE HAS BEEN CHANGED\\nFile: {}\\nCurrent SHA-256: {}\\nProposed SHA-256: {}\\n\\n========== CURRENT SVG =========="\\n{}\\n\\n========== PROPOSED SVG =========="\\n{}",
+        "INKSCAPE SVG EDIT PREVIEW — NO FILE HAS BEEN CHANGED\nFile: {}\nCurrent SHA-256: {}\nProposed SHA-256: {}\n\n========== CURRENT SVG ==========\n{}\n\n========== PROPOSED SVG ==========\n{}",
         file_name, base_sha256, replacement_sha256, before, replacement
     );
     let response = serde_json::json!({
