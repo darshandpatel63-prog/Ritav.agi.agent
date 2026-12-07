@@ -536,6 +536,20 @@ pub fn inspect_vscode_workspace(raw_payload: &str) -> Result<String, String> {
 }
 
 
+const VSCODE_SECRET_PREFIXES: [(&str, usize); 10] = [
+    ("sk-", 20),
+    ("AIza", 28),
+    ("ghp_", 24),
+    ("gho_", 24),
+    ("ghu_", 24),
+    ("ghs_", 24),
+    ("github_pat_", 24),
+    ("xoxb-", 20),
+    ("xoxp-", 20),
+    ("glpat-", 20),
+];
+
+
 fn contains_vscode_secret_marker(content: &str) -> bool {
     VSCODE_SECRET_PREFIXES.iter().any(|(prefix, minimum_suffix)| {
         content.match_indices(prefix).any(|(index, _)| {
