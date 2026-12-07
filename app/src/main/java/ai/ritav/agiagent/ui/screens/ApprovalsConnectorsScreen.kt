@@ -287,6 +287,9 @@ fun ApprovalsConnectorsScreen(
                 onPreviewFileEdit = { id, target ->
                     viewModel.previewRemoteProjectFileEdit(id, target)
                 },
+                onPreviewFilePatch = { id, target ->
+                    viewModel.previewRemoteProjectFilePatch(id, target)
+                },
                 onApplyFileEdit = { viewModel.applyRemoteProjectFileEdit() },
                 onRollbackFileEdit = { viewModel.rollbackRemoteProjectFileEdit() },
                 onDismissFileEditPreview = { viewModel.dismissRemoteFileEditPreview() },
