@@ -37,6 +37,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,6 +46,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontFamily
@@ -55,6 +58,7 @@ import ai.ritav.agiagent.domain.RemoteDeviceBridgeConfig
 import ai.ritav.agiagent.domain.RemoteOsPlatform
 import ai.ritav.agiagent.viewmodel.PendingRemoteFileEditPreview
 import ai.ritav.agiagent.viewmodel.RemoteFileBackupRecord
+import ai.ritav.agiagent.viewmodel.RemoteFileBackupExport
 import java.text.DateFormat
 import java.util.Date
 import ai.ritav.agiagent.ui.components.LiveStatusBeacon
@@ -87,16 +91,42 @@ fun MultiOsRemoteControlSection(
     isLoadingRemoteFileBackups: Boolean = false,
     pendingRemoteFileBackupRestore: RemoteFileBackupRecord? = null,
     isRestoringRemoteFileBackup: Boolean = false,
+    pendingRemoteFileBackupDelete: RemoteFileBackupRecord? = null,
+    isDeletingRemoteFileBackup: Boolean = false,
+    pendingRemoteFileBackupExport: RemoteFileBackupRecord? = null,
+    isExportingRemoteFileBackup: Boolean = false,
+    readyRemoteFileBackupExport: RemoteFileBackupExport? = null,
     onLoadRemoteFileBackups: (deviceId: String, projectPath: String) -> Unit = { _, _ -> },
     onLoadAllFileBackups: (deviceId: String) -> Unit = {},
     onRequestBackupRestore: (backupId: String) -> Unit = {},
     onConfirmBackupRestore: () -> Unit = {},
     onDismissBackupRestore: () -> Unit = {},
+    onRequestBackupDelete: (backupId: String) -> Unit = {},
+    onConfirmBackupDelete: () -> Unit = {},
+    onDismissBackupDelete: () -> Unit = {},
+    onRequestBackupExport: (backupId: String) -> Unit = {},
+    onConfirmBackupExport: () -> Unit = {},
+    onDismissBackupExport: () -> Unit = {},
+    onBackupExportSaved: (Boolean) -> Unit = {},
     onOpenPersonalHostStudio: (() -> Unit)? = null
 ) {
     val glass = LocalRitavGlass.current
+    val context = LocalContext.current
     var showAddDialog by remember { mutableStateOf(false) }
     var showBackupRecoveryDialog by remember { mutableStateOf(false) }
+    val backupExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        val export = readyRemoteFileBackupExport
+        if (uri != null && export != null) {
+            val saved = runCatching {
+                context.contentResolver.openOutputStream(uri, "w")?.use { output ->
+                    output.write(export.content.toByteArray(Charsets.UTF_8))
+                } ?: error("Could not open the selected save location.")
+            }.isSuccess
+            onBackupExportSaved(saved)
+        }
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         ProMaxSectionHeader(
@@ -245,6 +275,24 @@ fun MultiOsRemoteControlSection(
                                     ) {
                                         Text("Restore Original")
                                     }
+                                    OutlinedButton(
+                                        onClick = { onRequestBackupExport(backup.backupId) },
+                                        enabled = !isLoadingRemoteFileBackups && !isExportingRemoteFileBackup &&
+                                            !isDeletingRemoteFileBackup && !isRestoringRemoteFileBackup,
+                                        modifier = Modifier.fillMaxWidth().testTag("export_remote_file_backup_${backup.backupId.take(8)}")
+                                    ) {
+                                        Text("Export Original")
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onRequestBackupDelete(backup.backupId) },
+                                        enabled = !isLoadingRemoteFileBackups && !isDeletingRemoteFileBackup &&
+                                            !isExportingRemoteFileBackup && !isRestoringRemoteFileBackup,
+                                        modifier = Modifier.fillMaxWidth().testTag("delete_remote_file_backup_${backup.backupId.take(8)}")
+                                    ) {
+                                        Icon(Icons.Default.Delete, null, modifier = Modifier.size(14.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Delete Backup")
+                                    }
                                 }
                             }
                         }
@@ -303,6 +351,89 @@ fun MultiOsRemoteControlSection(
                     onClick = onDismissBackupRestore,
                     enabled = !isRestoringRemoteFileBackup
                 ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (pendingRemoteFileBackupDelete != null) {
+        AlertDialog(
+            onDismissRequest = { if (!isDeletingRemoteFileBackup) onDismissBackupDelete() },
+            title = { Text("Permanently delete this backup?") },
+            text = {
+                Text(
+                    "Project: \${pendingRemoteFileBackupDelete.projectPath}\nFile: '\${pendingRemoteFileBackupDelete.relativePath}'\nThis removes the selected protected original backup from the paired desktop host. The current project file is not changed, but this backup cannot be used for recovery after deletion."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = onConfirmBackupDelete,
+                    enabled = !isDeletingRemoteFileBackup && !isRestoringRemoteFileBackup,
+                    modifier = Modifier.testTag("confirm_remote_file_backup_delete")
+                ) {
+                    Text(if (isDeletingRemoteFileBackup) "Deleting…" else "Permanently Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = onDismissBackupDelete,
+                    enabled = !isDeletingRemoteFileBackup
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (pendingRemoteFileBackupExport != null) {
+        AlertDialog(
+            onDismissRequest = { if (!isExportingRemoteFileBackup) onDismissBackupExport() },
+            title = { Text("Export this original backup?") },
+            text = {
+                Text(
+                    "Project: \${pendingRemoteFileBackupExport.projectPath}\nFile: '\${pendingRemoteFileBackupExport.relativePath}'\nRitav will transfer the verified backup text from the paired desktop to this Android device. The backup is checked against its original SHA-256 and sensitive-content filters before export. Nothing is saved automatically or added to chat/workspace history. Continue only on a trusted private network."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = onConfirmBackupExport,
+                    enabled = !isExportingRemoteFileBackup && !isDeletingRemoteFileBackup,
+                    modifier = Modifier.testTag("confirm_remote_file_backup_export")
+                ) {
+                    Text(if (isExportingRemoteFileBackup) "Verifying…" else "Verify & Prepare Export")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = onDismissBackupExport,
+                    enabled = !isExportingRemoteFileBackup
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (readyRemoteFileBackupExport != null) {
+        AlertDialog(
+            onDismissRequest = onDismissBackupExport,
+            title = { Text("Save verified backup") },
+            text = {
+                Text(
+                    "The backup passed SHA-256 and content checks. Choose a location on this device to save '\${readyRemoteFileBackup.fileName}'. The file will be written only after you select a destination."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = { backupExportLauncher.launch(readyRemoteFileBackup.fileName) },
+                    modifier = Modifier.testTag("save_remote_file_backup_export")
+                ) {
+                    Text("Choose Save Location")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissBackupExport) {
                     Text("Cancel")
                 }
             }
