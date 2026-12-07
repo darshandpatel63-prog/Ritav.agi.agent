@@ -188,7 +188,7 @@ data class PendingInkscapeSvgEdit(
     val preparedAtMs: Long = System.currentTimeMillis()
 ) {
     override fun toString(): String =
-        "PendingInkscapeSvgEdit(deviceId=$deviceId, path=$path, operationId=$operationId, replacementContent=<redacted>)"
+        "PendingInkscapeSvgEdit(deviceId=$deviceId, path=$path, operationId=$operationId, previewText=<redacted>, replacementContent=<redacted>)"
 }
 
 data class RemoteFileBackupRecord(
