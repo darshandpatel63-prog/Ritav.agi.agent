@@ -274,21 +274,18 @@ A paired host may include an optional `adapters` array in its authenticated `/ap
 - Discovery is informational metadata only. It does not grant file, project, editor, scene, terminal or game-control permissions, and it does not prove that an application-specific adapter can execute operations.
 - Any future editor/engine action must use a separately versioned, paired-host protocol with explicit project/file scopes, capability checks, approval for writes, audit logs and revocation.
 
-The host-side launcher allowlist is implemented in `rust-core/src/desktop_adapters.rs`. It starts no shell and supplies no caller-controlled arguments. App-launch permission still requires both controller and host-owner grants; discovery metadata alone is not authorization. App-specific project editing, file access, scene automation and game control remain unimplemented and require separate audited adapters.
+The host-side launcher allowlist is implemented in `rust-core/src/desktop_adapters.rs`. It starts no shell and supplies no caller-controlled arguments. App-launch permission still requires both controller and host-owner grants; discovery metadata alone is not authorization. VS Code has a scoped file read/edit/backup path, while IDE-aware verification is metadata-only. Creative-document editing, engine-scene editing and game control still require separate audited adapters.
 
-## VS Code workspace inspection (read-only, adapter v1.3.0)
+## IDE workspace verification (read-only, adapter v1.8.0)
 
-The paired desktop host provides an explicit VS Code workspace inspection action. It is separate from opening a project and is available only when the host reports VS Code adapter version `1.3.0`.
+The paired desktop host exposes one explicit, read-only workspace verification action for VS Code and the supported JetBrains IDEs: Android Studio, IntelliJ IDEA, PyCharm, WebStorm and Rider. The selected `adapterId` is bound to the reported installed host adapter; this action is separate from project opening.
 
-- The controller must grant **Workspace Files** and the desktop owner must grant `file-workspace` in `RITAV_ALLOWED_CAPABILITIES`.
-- The workspace path must already exist inside one of the desktop owner's canonical `RITAV_ALLOWED_PROJECT_ROOTS`. The request accepts only `adapterId` and `path`, and only `adapterId: "vscode"`.
-- The scanner returns at most 60 relative source/config file paths and byte sizes. It uses metadata only: it does not open, read, upload, parse or modify file contents.
-- Traversal is bounded by depth, directory count, scan-step count, file size and output size. Symlinks are skipped, as are hidden directories, common dependency/build/cache folders and likely credential filenames such as `.env`, key stores and credential/secret files.
-- The action is read-only. It does not edit, save, execute, launch tasks, run extensions, or invoke the VS Code process. The separate `open-project` action still requires its trust confirmation.
-- Audit records contain only a SHA-256 digest of the signed request target, never the absolute project path or returned file listing.
-
-This is the first app-specific workspace adapter slice. File-content reads, edits, explicit diff approval, verification and rollback are not included; they require a separate permission-scoped write protocol and user confirmation before any modification.
-
+- The Android controller must grant **Workspace Files** and the desktop owner must grant `file-workspace` in `RITAV_ALLOWED_CAPABILITIES`. This remains a default-denied host capability.
+- The request accepts exactly `adapterId` and `path`. The path must resolve to an existing project inside one of the desktop owner's canonical `RITAV_ALLOWED_PROJECT_ROOTS`; the selected IDE must be present on the paired host.
+- The scan is bounded to 60 source/config/module files, 80 directories, 4,000 directory entries, depth 5, 8 MiB per candidate file, 180 characters per relative path and a 7 KiB response. Hidden directories/files, common generated/dependency folders, likely credentials and symlinks are skipped. Only the JetBrains `.idea` directory's existence/type is checked; its contents are not read.
+- The summary recognizes common project markers (Cargo, Node.js, Python, Go, Gradle/Maven, Ruby, PHP and Flutter/Dart), source-language extensions and JetBrains `.idea` / `.iml` metadata. It reports file paths and sizes, not file contents.
+- No source/config contents are opened, build commands/scripts or editor extensions are executed, and project files are not changed. The result is transient and is not written to Room, workspace history, workflow logs, chat or host audit records. Host audit stores only the request digest.
+- The separate `open-project` action still requires its own trust confirmation. Verification does not establish that a project builds, compiles or is free of defects; it is metadata-level project identification only.
 
 ## VS Code one-file content inspection (read-only, adapter v1.4.0)
 
