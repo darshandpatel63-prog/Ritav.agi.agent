@@ -289,15 +289,17 @@ The paired desktop host exposes one explicit action for VS Code, JetBrains IDEs 
 - No build commands, scripts, editor extensions or scenes are executed, and no project/document is changed. Results are transient and are not written to Room, workspace history, workflow logs, chat or host audit records. Host audit stores only the request digest.
 - The separate `open-project` action still requires its own trust confirmation. Verification does not establish that a project builds, compiles, opens successfully or is free of defects; it is bounded marker/signature identification only.
 
-## Inkscape SVG replacement preview (read-only, adapter v1.9.0)
+## Inkscape SVG replacement (preview, apply and one-use rollback; adapter v1.9.0)
 
-A dedicated creative-document preview is available for one uncompressed Inkscape `.svg` file. It is deliberately separate from VS Code workspace editing and is not yet an apply/rollback endpoint.
+Inkscape SVG replacement is a direct-user creative-document workflow with its own `adapterId: "inkscape"` and protected backup namespace. It does not reclassify SVG data as a VS Code workspace edit.
 
-- The Android controller must grant **Edit Project Files** and the desktop owner must grant `file-content-write`; the host grant is default-denied. The user explicitly taps **Preview SVG Replacement (no write)**.
-- The request accepts exactly `adapterId: "inkscape"`, an absolute `path`, and `replacementContent`. The path must resolve to a regular, non-symlink `.svg` file inside the desktop owner's canonical `RITAV_ALLOWED_PROJECT_ROOTS`; compressed `.svgz` remains verification-only. Inkscape must be detected as installed.
-- Current and proposed documents are limited to 8 KiB UTF-8. The guard requires an SVG root and closing tag and rejects DTD/entities, scripts, foreignObject, event-handler attributes, JavaScript, file URLs, and common external URL references. This conservative lexical filter is not a complete XML parser or a formal SVG sanitizer; users should review only trusted, simple SVG documents.
-- The host returns the file name, before/after SHA-256 values, an operation ID and a complete before/after preview. It performs no write, backup creation, import into Inkscape, script execution, decompression or provider upload.
-- Apply and rollback are intentionally not enabled by this preview-only increment. A later step must add a separate fresh-confirmation apply route, protected backup and hash-bound rollback before any SVG file can be changed.
+- The Android controller must grant **Edit Project Files** and the desktop owner must independently grant `file-content-write`; the host grant is default-denied. The user requests a preview, then separately taps **Apply Reviewed SVG**.
+- Requests accept only the documented fields for each action. The target must resolve to a regular, non-symlink, uncompressed `.svg` file inside the desktop owner's canonical `RITAV_ALLOWED_PROJECT_ROOTS`; Inkscape must be detected as installed. Compressed `.svgz` remains verification-only.
+- Current and proposed documents are limited to 8 KiB UTF-8. The guard requires an SVG root and closing tag and rejects DTD/entities, scripts, foreignObject, event-handler attributes, JavaScript, file URLs and common external URL references. This conservative lexical filter is not a complete XML parser or formal SVG sanitizer; review only trusted, simple SVG documents.
+- The preview returns the canonical file path, before/after SHA-256 values, a random operation ID and a complete before/after review. Android retains the proposed bytes only in process memory and expires an unapplied preview after two minutes.
+- Apply re-resolves the approved path, verifies the replacement hash and re-reads the current SVG to match the preview hash. It creates a separate owner-private backup and adapter-specific manifest outside every approved project root before a same-directory atomic replacement, then reads back and verifies the applied SHA-256. The host refuses new edits when the bounded backup store is full or an existing record is ambiguous or corrupt.
+- Rollback requires a separate direct user action and the matching operation ID. The host verifies the manifest, age, backup integrity and current applied SHA-256 before restoring; it refuses to overwrite later edits, verifies the original SHA-256 after restore and consumes the one-use backup. Backups are capped at 20 records / 512 KiB / 30 days and Unix permissions are restricted to 0700/0600.
+- SVG content is not executed, decompressed, uploaded, inserted into chat or task history, or written to host audit records. This remains a conservative text-only SVG replacement path, not full XML-aware editor integration.
 
 ## VS Code one-file content inspection (read-only, adapter v1.4.0)
 
