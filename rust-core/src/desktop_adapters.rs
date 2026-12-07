@@ -2546,6 +2546,9 @@ mod tests {
         assert!(include_vscode_inspection_file("pyproject.toml"));
         assert!(include_vscode_inspection_file("go.mod"));
         assert!(include_vscode_inspection_file("pubspec.yaml"));
+        assert!(include_vscode_inspection_file("app.iml"));
+        assert!(include_vscode_inspection_file("solution.sln"));
+        assert!(include_vscode_inspection_file("Project.csproj"));
     }
 
 
