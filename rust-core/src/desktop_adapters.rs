@@ -1087,8 +1087,9 @@ fn validate_inkscape_svg(content: &str, label: &str) -> Result<(), String> {
     if !lower.contains("<svg") || !lower.contains("</svg>") {
         return Err(format!("{label} must contain an SVG root and closing tag."));
     }
-    if ["<!doctype", "<!entity", "<script", "<foreignobject", "javascript:", "data:text/html", "file://", "xlink:href=\"http", "href=\"http", "href='http", "xlink:href='http", "href=\"https", "href='https"]
-        .iter().any(|marker| lower.contains(marker)) || contains_svg_event_handler(&lower)
+    let compact: String = lower.chars().filter(|character| !character.is_whitespace()).collect();
+    if ["<!doctype", "<!entity", "<script", "<foreignobject", "javascript:", "data:text/html", "file://", "xlink:href=\"http", "href=\"http", "href='http", "xlink:href='http", "href=\"https", "href='https", "url(http", "url(//", "url(file", "url(data:"]
+        .iter().any(|marker| compact.contains(marker)) || contains_svg_event_handler(&lower)
     {
         return Err(format!("{label} contains active script, event-handler, entity or external-reference content; it is not accepted by the safe SVG editor."));
     }
