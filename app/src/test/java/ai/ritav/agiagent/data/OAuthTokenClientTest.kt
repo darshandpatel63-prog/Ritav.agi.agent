@@ -115,6 +115,17 @@ class OAuthTokenClientTest {
     }
 
     @Test
+    fun invalidGrantAndRevokedRefreshErrorsAreClassifiedWithoutExposingProviderBodies() {
+        val invalidGrant = OAuthTokenClient.parseTokenResponse("""{"error":"invalid_grant","error_description":"refresh token was revoked"}""")
+        assertTrue(invalidGrant.exceptionOrNull() is OAuthReauthorizationRequiredException)
+        val invalidRefresh = OAuthTokenClient.parseTokenResponse("""{"error":"invalid_refresh_token"}""")
+        assertTrue(invalidRefresh.exceptionOrNull() is OAuthReauthorizationRequiredException)
+        val invalidClient = OAuthTokenClient.parseTokenResponse("""{"error":"invalid_client"}""")
+        assertFalse(invalidClient.exceptionOrNull() is OAuthReauthorizationRequiredException)
+        assertFalse(invalidGrant.exceptionOrNull()?.message.orEmpty().contains("refresh token was revoked"))
+    }
+
+    @Test
     fun tokenEndpointRequiresPublicHttpsWithoutEmbeddedCredentials() {
         assertTrue(OAuthTokenClient.validateTokenEndpoint("https://identity.example.com/oauth/token").isSuccess)
         assertTrue(OAuthTokenClient.validateTokenEndpoint("http://identity.example.com/token").isFailure)

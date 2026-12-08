@@ -25,6 +25,8 @@ import ai.ritav.agiagent.data.GitHubDeviceOAuth
 import ai.ritav.agiagent.data.SlackOAuthClient
 import ai.ritav.agiagent.data.GitLabOAuthClient
 import ai.ritav.agiagent.data.OAuthTokenVault
+import ai.ritav.agiagent.data.OAuthTokenSet
+import ai.ritav.agiagent.data.OAuthReauthorizationRequiredException
 import ai.ritav.agiagent.data.KeyTestOutcome
 import ai.ritav.agiagent.data.KnowledgeRagEngine
 import ai.ritav.agiagent.data.LocalAndByokIntelligenceRepository
@@ -1650,13 +1652,135 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
         showBanner("Saved connector '${connector.name}' (credentials encrypted in Android Keystore).")
     }
 
-    suspend fun connectGitHubDeviceAuthorization(
+    private fun saveOAuthConnectorGrant(
+        projectId: String,
+        preset: BuiltInConnectorPreset,
         clientId: String,
-        authorization: GitHubDeviceAuthorization,
-        onWaiting: (Long) -> Unit
+        tokens: OAuthTokenSet,
+        reconnectConnectorId: String? = null
     ): Result<Unit> {
         val initialState = _uiState.value
         val project = initialState.activeProject
+            ?: return Result.failure(IllegalStateException("Select a project before saving OAuth authorization."))
+        if (project.id != projectId || project.isLocalOnly) {
+            return Result.failure(IllegalStateException("The original project is no longer active or is LOCAL-ONLY. Nothing was saved."))
+        }
+        val existing = if (reconnectConnectorId == null) null else {
+            initialState.workspace.savedIntegrations.firstOrNull {
+                it.id == reconnectConnectorId &&
+                    it.projectId == projectId &&
+                    it.preset == preset &&
+                    it.usesOAuthTokens
+            } ?: return Result.failure(IllegalStateException("The selected OAuth connector no longer exists. Start reauthorization again."))
+        }
+        val connectorId = existing?.id ?: when (preset) {
+            BuiltInConnectorPreset.GITHUB -> "oauth_github_\${UUID.randomUUID().toString().take(8)}"
+            BuiltInConnectorPreset.SLACK_WEB_API -> "oauth_slack_\${UUID.randomUUID().toString().take(8)}"
+            BuiltInConnectorPreset.GITLAB -> "oauth_gitlab_\${UUID.randomUUID().toString().take(8)}"
+            else -> return Result.failure(IllegalArgumentException("This provider does not support mobile OAuth reauthorization."))
+        }
+        val metadata = OAuthTokenVault.store(
+            vault = vault,
+            connectorId = connectorId,
+            tokens = tokens,
+            replaceGrant = existing != null
+        ).getOrElse {
+            return Result.failure(IllegalStateException("OAuth credentials could not be verified in Android Keystore. Previous credentials were preserved where possible."))
+        }
+        val providerName = when (preset) {
+            BuiltInConnectorPreset.GITHUB -> "GitHub"
+            BuiltInConnectorPreset.SLACK_WEB_API -> "Slack"
+            BuiltInConnectorPreset.GITLAB -> "GitLab"
+            else -> "OAuth provider"
+        }
+        val now = System.currentTimeMillis()
+        val newConnector = SavedIntegrationConnector(
+            id = connectorId,
+            projectId = projectId,
+            name = when (preset) {
+                BuiltInConnectorPreset.GITHUB -> "GitHub (\${project.name})"
+                BuiltInConnectorPreset.SLACK_WEB_API -> "Slack user (\${project.name})"
+                BuiltInConnectorPreset.GITLAB -> "GitLab (\${project.name})"
+                else -> providerName
+            },
+            preset = preset,
+            baseUrl = preset.defaultBaseUrl,
+            authType = ConnectorAuthType.BEARER_TOKEN,
+            authHeaderName = "Authorization",
+            maskedSecretTail = "",
+            defaultHeaders = preset.defaultHeaders,
+            usesOAuthTokens = true,
+            oauthClientId = clientId.trim(),
+            oauthExpiresAtEpochMs = metadata.expiresAtEpochMs,
+            oauthRefreshExpiresAtEpochMs = metadata.refreshExpiresAtEpochMs,
+            oauthGrantedScopes = metadata.grantedScopes,
+            oauthHasRefreshToken = metadata.hasRefreshToken,
+            lastTestStatus = if (existing != null) "OAuth reauthorized" else "OAuth connected",
+            lastTestedAtMs = now
+        )
+        var persisted = false
+        commitWorkspace(recordUndo = false) { ws ->
+            val stillExists = existing == null || ws.savedIntegrations.any {
+                it.id == connectorId && it.projectId == projectId && it.preset == preset && it.usesOAuthTokens
+            }
+            if (!stillExists || ws.activeProjectId != projectId) {
+                ws
+            } else {
+                persisted = true
+                val nextConnectors = if (existing == null) {
+                    listOf(newConnector) + ws.savedIntegrations
+                } else {
+                    ws.savedIntegrations.map { current ->
+                        if (current.id == connectorId && current.projectId == projectId) {
+                            current.copy(
+                                oauthClientId = clientId.trim(),
+                                oauthExpiresAtEpochMs = metadata.expiresAtEpochMs,
+                                oauthRefreshExpiresAtEpochMs = metadata.refreshExpiresAtEpochMs,
+                                oauthGrantedScopes = metadata.grantedScopes,
+                                oauthHasRefreshToken = metadata.hasRefreshToken,
+                                lastTestStatus = "OAuth reauthorized",
+                                lastTestedAtMs = now
+                            )
+                        } else current
+                    }
+                }
+                ws.copy(
+                    savedIntegrations = nextConnectors,
+                    audits = listOf(
+                        AuditEvent(
+                            id = "aud_\${UUID.randomUUID().toString().take(6)}",
+                            projectId = projectId,
+                            category = "INTEGRATION_CONNECTOR",
+                            summary = if (existing != null) {
+                                "Reauthorized the existing $providerName OAuth connector with \${metadata.grantedScopes.size} granted scope(s); connector identity and project association were preserved."
+                            } else {
+                                "Connected $providerName OAuth with \${metadata.grantedScopes.size} granted scope(s)."
+                            },
+                            provenance = "$providerName OAuth + KeystoreSecretVault",
+                            timestampMs = now
+                        )
+                    ) + ws.audits
+                )
+            }
+        }
+        if (!persisted) {
+            OAuthTokenVault.revokeLocal(vault, connectorId)
+            return Result.failure(IllegalStateException("The selected project or connector changed during authorization. Nothing was saved."))
+        }
+        showBanner(
+            if (existing != null) "$providerName authorization restored. The existing connector was updated in place; no duplicate was created."
+            else "$providerName connected securely. Tokens are stored in Android Keystore."
+        )
+        return Result.success(Unit)
+    }
+
+    suspend fun connectGitHubDeviceAuthorization(
+        clientId: String,
+        authorization: GitHubDeviceAuthorization,
+        onWaiting: (Long) -> Unit,
+        reconnectConnectorId: String? = null
+    ): Result<Unit> {
+        val project = _uiState.value.activeProject
             ?: return Result.failure(IllegalStateException("Select a project before connecting GitHub."))
         if (project.isLocalOnly) {
             return Result.failure(IllegalStateException("GitHub OAuth is blocked while this project is LOCAL-ONLY."))
@@ -1664,136 +1788,50 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
         if (clientId.isBlank()) {
             return Result.failure(IllegalArgumentException("Enter your registered GitHub OAuth App Client ID."))
         }
-
         val tokens = GitHubDeviceOAuth.awaitAuthorization(clientId.trim(), authorization, onWaiting)
             .getOrElse { return Result.failure(it) }
-
-        val currentProject = _uiState.value.activeProject
-        if (currentProject == null || currentProject.id != project.id || currentProject.isLocalOnly) {
-            return Result.failure(IllegalStateException("Active project changed during GitHub authorization. Nothing was saved."))
-        }
-
-        val connectorId = "oauth_github_${UUID.randomUUID().toString().take(8)}"
-        val metadata = OAuthTokenVault.store(vault, connectorId, tokens).getOrElse {
-            return Result.failure(IllegalStateException("GitHub credentials could not be verified in Android Keystore."))
-        }
-        val connector = SavedIntegrationConnector(
-            id = connectorId,
+        return saveOAuthConnectorGrant(
             projectId = project.id,
-            name = "GitHub (${project.name})",
             preset = BuiltInConnectorPreset.GITHUB,
-            baseUrl = BuiltInConnectorPreset.GITHUB.defaultBaseUrl,
-            authType = ConnectorAuthType.BEARER_TOKEN,
-            authHeaderName = "Authorization",
-            maskedSecretTail = "",
-            defaultHeaders = BuiltInConnectorPreset.GITHUB.defaultHeaders,
-            usesOAuthTokens = true,
-            oauthClientId = clientId.trim(),
-            oauthExpiresAtEpochMs = metadata.expiresAtEpochMs,
-            oauthRefreshExpiresAtEpochMs = metadata.refreshExpiresAtEpochMs,
-            oauthGrantedScopes = metadata.grantedScopes,
-            oauthHasRefreshToken = metadata.hasRefreshToken,
-            lastTestStatus = "OAuth connected"
+            clientId = clientId,
+            tokens = tokens,
+            reconnectConnectorId = reconnectConnectorId
         )
-        commitWorkspace(recordUndo = false) { ws ->
-            if (ws.activeProjectId != project.id) ws else ws.copy(
-                savedIntegrations = listOf(connector) + ws.savedIntegrations,
-                audits = listOf(
-                    AuditEvent(
-                        id = "aud_${UUID.randomUUID().toString().take(6)}",
-                        projectId = project.id,
-                        category = "INTEGRATION_CONNECTOR",
-                        summary = "Connected GitHub OAuth Device Flow with ${metadata.grantedScopes.size} granted scope(s).",
-                        provenance = "GitHub OAuth + KeystoreSecretVault",
-                        timestampMs = System.currentTimeMillis()
-                    )
-                ) + ws.audits
-            )
-        }
-        if (_uiState.value.workspace.savedIntegrations.none { it.id == connectorId }) {
-            OAuthTokenVault.revokeLocal(vault, connectorId)
-            return Result.failure(IllegalStateException("Project changed before the GitHub connector could be saved."))
-        }
-        showBanner("GitHub connected securely. Access and refresh tokens are stored in Android Keystore.")
-        return Result.success(Unit)
     }
 
     suspend fun connectSlackOAuth(
         clientId: String,
         redirectUri: String,
         authorizationCode: String,
-        codeVerifier: String
+        codeVerifier: String,
+        reconnectConnectorId: String? = null
     ): Result<Unit> {
-        val initialState = _uiState.value
-        val project = initialState.activeProject
+        val project = _uiState.value.activeProject
             ?: return Result.failure(IllegalStateException("Select a project before connecting Slack."))
         if (project.isLocalOnly) {
             return Result.failure(IllegalStateException("Slack OAuth is blocked while this project is LOCAL-ONLY."))
         }
-
         val tokens = SlackOAuthClient.exchangeAuthorizationCode(
             clientId = clientId.trim(),
             redirectUri = redirectUri,
             authorizationCode = authorizationCode,
             codeVerifier = codeVerifier
         ).getOrElse { return Result.failure(it) }
-
-        val currentProject = _uiState.value.activeProject
-        if (currentProject == null || currentProject.id != project.id || currentProject.isLocalOnly) {
-            return Result.failure(IllegalStateException("Active project changed during Slack authorization. Nothing was saved."))
-        }
-
-        val connectorId = "oauth_slack_${UUID.randomUUID().toString().take(8)}"
-        val metadata = OAuthTokenVault.store(vault, connectorId, tokens).getOrElse {
-            return Result.failure(IllegalStateException("Slack credentials could not be verified in Android Keystore."))
-        }
-        val connector = SavedIntegrationConnector(
-            id = connectorId,
+        return saveOAuthConnectorGrant(
             projectId = project.id,
-            name = "Slack user (${project.name})",
             preset = BuiltInConnectorPreset.SLACK_WEB_API,
-            baseUrl = BuiltInConnectorPreset.SLACK_WEB_API.defaultBaseUrl,
-            authType = ConnectorAuthType.BEARER_TOKEN,
-            authHeaderName = "Authorization",
-            maskedSecretTail = "",
-            defaultHeaders = BuiltInConnectorPreset.SLACK_WEB_API.defaultHeaders,
-            usesOAuthTokens = true,
-            oauthClientId = clientId.trim(),
-            oauthExpiresAtEpochMs = metadata.expiresAtEpochMs,
-            oauthRefreshExpiresAtEpochMs = metadata.refreshExpiresAtEpochMs,
-            oauthGrantedScopes = metadata.grantedScopes,
-            oauthHasRefreshToken = metadata.hasRefreshToken,
-            lastTestStatus = "OAuth connected"
+            clientId = clientId,
+            tokens = tokens,
+            reconnectConnectorId = reconnectConnectorId
         )
-        commitWorkspace(recordUndo = false) { ws ->
-            if (ws.activeProjectId != project.id) ws else ws.copy(
-                savedIntegrations = listOf(connector) + ws.savedIntegrations,
-                audits = listOf(
-                    AuditEvent(
-                        id = "aud_${UUID.randomUUID().toString().take(6)}",
-                        projectId = project.id,
-                        category = "INTEGRATION_CONNECTOR",
-                        summary = "Connected Slack public-client OAuth using ${metadata.grantedScopes.size} user scope(s).",
-                        provenance = "Slack OAuth PKCE + KeystoreSecretVault",
-                        timestampMs = System.currentTimeMillis()
-                    )
-                ) + ws.audits
-            )
-        }
-        if (_uiState.value.workspace.savedIntegrations.none { it.id == connectorId }) {
-            OAuthTokenVault.revokeLocal(vault, connectorId)
-            return Result.failure(IllegalStateException("Project changed before the Slack connector could be saved."))
-        }
-        showBanner("Slack connected securely. Rotating user tokens are stored in Android Keystore.")
-        return Result.success(Unit)
     }
-
 
     suspend fun connectGitLabOAuth(
         clientId: String,
         redirectUri: String,
         authorizationCode: String,
-        codeVerifier: String
+        codeVerifier: String,
+        reconnectConnectorId: String? = null
     ): Result<Unit> {
         val project = _uiState.value.activeProject
             ?: return Result.failure(IllegalStateException("Select a project before connecting GitLab."))
@@ -1806,54 +1844,13 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             authorizationCode = authorizationCode,
             codeVerifier = codeVerifier
         ).getOrElse { return Result.failure(it) }
-        val currentProject = _uiState.value.activeProject
-        if (currentProject == null || currentProject.id != project.id || currentProject.isLocalOnly) {
-            return Result.failure(IllegalStateException("Active project changed during GitLab authorization. Nothing was saved."))
-        }
-
-        val connectorId = "oauth_gitlab_${UUID.randomUUID().toString().take(8)}"
-        val metadata = OAuthTokenVault.store(vault, connectorId, tokens).getOrElse {
-            return Result.failure(IllegalStateException("GitLab credentials could not be verified in Android Keystore."))
-        }
-        val connector = SavedIntegrationConnector(
-            id = connectorId,
+        return saveOAuthConnectorGrant(
             projectId = project.id,
-            name = "GitLab (${project.name})",
             preset = BuiltInConnectorPreset.GITLAB,
-            baseUrl = BuiltInConnectorPreset.GITLAB.defaultBaseUrl,
-            authType = ConnectorAuthType.BEARER_TOKEN,
-            authHeaderName = "Authorization",
-            maskedSecretTail = "",
-            defaultHeaders = BuiltInConnectorPreset.GITLAB.defaultHeaders,
-            usesOAuthTokens = true,
-            oauthClientId = clientId.trim(),
-            oauthExpiresAtEpochMs = metadata.expiresAtEpochMs,
-            oauthRefreshExpiresAtEpochMs = metadata.refreshExpiresAtEpochMs,
-            oauthGrantedScopes = metadata.grantedScopes,
-            oauthHasRefreshToken = metadata.hasRefreshToken,
-            lastTestStatus = "OAuth connected"
+            clientId = clientId,
+            tokens = tokens,
+            reconnectConnectorId = reconnectConnectorId
         )
-        commitWorkspace(recordUndo = false) { ws ->
-            if (ws.activeProjectId != project.id) ws else ws.copy(
-                savedIntegrations = listOf(connector) + ws.savedIntegrations,
-                audits = listOf(
-                    AuditEvent(
-                        id = "aud_${UUID.randomUUID().toString().take(6)}",
-                        projectId = project.id,
-                        category = "INTEGRATION_CONNECTOR",
-                        summary = "Connected GitLab OAuth PKCE with ${metadata.grantedScopes.size} granted scope(s).",
-                        provenance = "GitLab OAuth PKCE + KeystoreSecretVault",
-                        timestampMs = System.currentTimeMillis()
-                    )
-                ) + ws.audits
-            )
-        }
-        if (_uiState.value.workspace.savedIntegrations.none { it.id == connectorId }) {
-            OAuthTokenVault.revokeLocal(vault, connectorId)
-            return Result.failure(IllegalStateException("Project changed before the GitLab connector could be saved."))
-        }
-        showBanner("GitLab connected securely. OAuth tokens are stored in Android Keystore and refreshed before expiry when available.")
-        return Result.success(Unit)
     }
 
     fun refreshGitHubOAuth(connectorId: String) {
@@ -1873,12 +1870,14 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val refreshToken = OAuthTokenVault.readRefreshToken(vault, connectorId)
                 if (refreshToken.isNullOrBlank()) {
-                    showBanner("No GitHub refresh token is available. Reconnect the account.")
+                    markOAuthReauthorizationRequired(connectorId)
+                    showBanner("No GitHub refresh token is available. Reauthorize this connector to continue.")
                     return@launch
                 }
                 val refreshed = GitHubDeviceOAuth.refreshAccessToken(connector.oauthClientId, refreshToken)
-                    .getOrElse {
-                        showBanner(it.message ?: "GitHub OAuth refresh failed.")
+                    .getOrElse { error ->
+                        if (error is OAuthReauthorizationRequiredException) markOAuthReauthorizationRequired(connectorId)
+                        showBanner(error.message ?: "GitHub OAuth refresh failed.")
                         return@launch
                     }
                 val metadata = OAuthTokenVault.store(
@@ -1907,6 +1906,16 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 _uiState.update { if (it.testingConnectorId == connectorId) it.copy(testingConnectorId = null) else it }
             }
+        }
+    }
+
+    private fun markOAuthReauthorizationRequired(connectorId: String) {
+        commitWorkspace(recordUndo = false) { ws ->
+            ws.copy(savedIntegrations = ws.savedIntegrations.map { current ->
+                if (current.id == connectorId && current.usesOAuthTokens) {
+                    current.copy(lastTestStatus = "REAUTHORIZE REQUIRED", lastTestedAtMs = System.currentTimeMillis())
+                } else current
+            })
         }
     }
 
@@ -2060,10 +2069,10 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                 vault = vault,
                 expectedProjectId = project.id
             )
-            val statusLabel = if (resp.success) {
-                "OK HTTP ${resp.httpCode} (${resp.latencyMs}ms)"
-            } else {
-                "FAIL: ${(resp.errorMessage ?: "Error").take(80)}"
+            val statusLabel = when {
+                resp.reauthorizationRequired -> "REAUTHORIZE REQUIRED"
+                resp.success -> "OK HTTP ${resp.httpCode} (${resp.latencyMs}ms)"
+                else -> "FAIL: ${(resp.errorMessage ?: "Error").take(80)}"
             }
             commitWorkspace(recordUndo = false) { ws ->
                 ws.copy(

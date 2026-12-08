@@ -56,15 +56,19 @@ object SlackOAuthAccessTokenResolver {
 
                 if (!refreshRequired) return Result.success(accessToken!!)
                 if (isRefreshTokenExpired(metadata.refreshExpiresAtEpochMs, nowEpochMs)) {
-                    return Result.failure(IllegalStateException("Slack refresh token expired after 30 days. Reconnect Slack."))
+                    return Result.failure(OAuthReauthorizationRequiredException("Slack refresh token expired after 30 days. Reconnect Slack."))
                 }
                 val refreshToken = OAuthTokenVault.readRefreshToken(vault, connector.id)?.trim()
-                    ?: return Result.failure(IllegalStateException("Slack refresh token is unavailable. Reconnect Slack."))
+                    ?: return Result.failure(OAuthReauthorizationRequiredException("Slack refresh token is unavailable. Reconnect Slack."))
 
                 val refreshed = SlackOAuthClient.refreshAccessToken(connector.oauthClientId, refreshToken)
-                    .getOrElse {
-                        return Result.failure(IllegalStateException("Slack token rotation failed. Reconnect Slack and approve the required user scopes."))
+                    .getOrElse { error ->
+                        return Result.failure(
+                            if (error is OAuthReauthorizationRequiredException) error
+                            else IllegalStateException("Slack token rotation failed temporarily. Retry the request; reconnect only if Slack revoked the authorization.")
+                        )
                     }
+
                 OAuthTokenVault.store(
                     vault = vault,
                     connectorId = connector.id,

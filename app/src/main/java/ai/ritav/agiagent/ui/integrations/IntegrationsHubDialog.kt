@@ -129,11 +129,11 @@ fun IntegrationsHubDialog(
     onTestConnector: (String) -> Unit,
     onDeleteConnector: (String) -> Unit,
     onRequestGitHubDeviceAuthorization: suspend (String, List<GitHubOAuthScope>) -> Result<GitHubDeviceAuthorization>,
-    onConnectGitHubDeviceAuthorization: suspend (String, GitHubDeviceAuthorization, (Long) -> Unit) -> Result<Unit>,
+    onConnectGitHubDeviceAuthorization: suspend (String, GitHubDeviceAuthorization, (Long) -> Unit, String?) -> Result<Unit>,
     onRefreshGitHubOAuth: (String) -> Unit,
     onConfirmGitHubRemoteRevocation: (String) -> Unit,
-    onConnectSlackOAuth: suspend (String, String, String, String) -> Result<Unit>,
-    onConnectGitLabOAuth: suspend (String, String, String, String) -> Result<Unit>,
+    onConnectSlackOAuth: suspend (String, String, String, String, String?) -> Result<Unit>,
+    onConnectGitLabOAuth: suspend (String, String, String, String, String?) -> Result<Unit>,
     onConfirmSlackAccessTokenRevocation: (String) -> Unit,
     onExecuteConsoleRequest: suspend (UniversalApiRequest) -> UniversalApiResponse,
     onFetchOpenApiUrl: suspend (String) -> Result<ParsedOpenApiSpec>,
@@ -168,6 +168,8 @@ fun IntegrationsHubDialog(
     // GitHub Device Flow state is ephemeral and never saved to workspace.
     var githubClientId by remember { mutableStateOf("") }
     var githubPendingClientId by remember { mutableStateOf<String?>(null) }
+    var githubReconnectConnectorId by remember { mutableStateOf<String?>(null) }
+    var githubPendingConnectorId by remember { mutableStateOf<String?>(null) }
     var githubRequestedScopes by remember { mutableStateOf(GitHubDeviceOAuth.defaultScopes().toSet()) }
     var githubDeviceAuthorization by remember { mutableStateOf<GitHubDeviceAuthorization?>(null) }
     var githubDeviceBusy by remember { mutableStateOf(false) }
@@ -181,6 +183,8 @@ fun IntegrationsHubDialog(
     var slackRequestedScopes by remember { mutableStateOf(setOf(SlackOAuthScope.CHAT_WRITE)) }
     var slackPendingAuthorization by remember { mutableStateOf<OAuthPkceSession?>(null) }
     var slackPendingClientId by remember { mutableStateOf<String?>(null) }
+    var slackReconnectConnectorId by remember { mutableStateOf<String?>(null) }
+    var slackPendingConnectorId by remember { mutableStateOf<String?>(null) }
     var slackConnectBusy by remember { mutableStateOf(false) }
     var slackConnectStatus by remember { mutableStateOf("") }
     var slackConnectError by remember { mutableStateOf<String?>(null) }
@@ -191,6 +195,8 @@ fun IntegrationsHubDialog(
     var gitLabRequestedScopes by remember { mutableStateOf(GitLabOAuthClient.defaultScopes().toSet()) }
     var gitLabPendingAuthorization by remember { mutableStateOf<OAuthPkceSession?>(null) }
     var gitLabPendingClientId by remember { mutableStateOf<String?>(null) }
+    var gitLabReconnectConnectorId by remember { mutableStateOf<String?>(null) }
+    var gitLabPendingConnectorId by remember { mutableStateOf<String?>(null) }
     var gitLabConnectBusy by remember { mutableStateOf(false) }
     var gitLabConnectStatus by remember { mutableStateOf("") }
     var gitLabConnectError by remember { mutableStateOf<String?>(null) }
@@ -241,22 +247,26 @@ fun IntegrationsHubDialog(
                 is OAuthCallbackResult.Authorized -> {
                     slackConnectBusy = true
                     slackConnectError = null
-                    slackConnectStatus = "Exchanging Slack authorization securely..."
+                    slackConnectStatus = if (slackPendingConnectorId != null) "Exchanging Slack reauthorization securely..." else "Exchanging Slack authorization securely..."
                     onConnectSlackOAuth(
                         clientId,
                         SlackOAuthClient.REDIRECT_URI,
                         callback.authorizationCode,
-                        pending.codeVerifier
+                        pending.codeVerifier,
+                        slackPendingConnectorId
                     ).onSuccess {
                         slackPendingAuthorization = null
                         slackPendingClientId = null
+                        slackPendingConnectorId = null
+                        slackReconnectConnectorId = null
                         slackClientId = ""
-                        slackConnectStatus = "Slack connected. Tokens refresh before API requests."
+                        slackConnectStatus = "Slack authorization saved securely."
                         showAddForm = false
                     }.onFailure { error ->
                         slackConnectError = error.message ?: "Slack OAuth connection failed. Start again."
                         slackPendingAuthorization = null
                         slackPendingClientId = null
+                        slackPendingConnectorId = null
                     }
                     slackConnectBusy = false
                 }
@@ -264,6 +274,7 @@ fun IntegrationsHubDialog(
                     slackConnectError = "Slack authorization was denied: ${callback.errorCode}"
                     slackPendingAuthorization = null
                     slackPendingClientId = null
+                    slackPendingConnectorId = null
                     slackConnectStatus = ""
                 }
                 is OAuthCallbackResult.Rejected -> {
@@ -285,22 +296,26 @@ fun IntegrationsHubDialog(
                 is OAuthCallbackResult.Authorized -> {
                     gitLabConnectBusy = true
                     gitLabConnectError = null
-                    gitLabConnectStatus = "Exchanging GitLab authorization securely..."
+                    gitLabConnectStatus = if (gitLabPendingConnectorId != null) "Exchanging GitLab reauthorization securely..." else "Exchanging GitLab authorization securely..."
                     onConnectGitLabOAuth(
                         clientId,
                         GitLabOAuthClient.REDIRECT_URI,
                         callback.authorizationCode,
-                        pending.codeVerifier
+                        pending.codeVerifier,
+                        gitLabPendingConnectorId
                     ).onSuccess {
                         gitLabPendingAuthorization = null
                         gitLabPendingClientId = null
+                        gitLabPendingConnectorId = null
+                        gitLabReconnectConnectorId = null
                         gitLabClientId = ""
-                        gitLabConnectStatus = "GitLab connected. Tokens refresh before expiry when GitLab issued a refresh token."
+                        gitLabConnectStatus = "GitLab authorization saved securely."
                         showAddForm = false
                     }.onFailure { error ->
                         gitLabConnectError = error.message ?: "GitLab OAuth connection failed. Start again."
                         gitLabPendingAuthorization = null
                         gitLabPendingClientId = null
+                        gitLabPendingConnectorId = null
                     }
                     gitLabConnectBusy = false
                 }
@@ -308,6 +323,7 @@ fun IntegrationsHubDialog(
                     gitLabConnectError = "GitLab authorization was denied: ${callback.errorCode}"
                     gitLabPendingAuthorization = null
                     gitLabPendingClientId = null
+                    gitLabPendingConnectorId = null
                     gitLabConnectStatus = ""
                 }
                 is OAuthCallbackResult.Rejected -> {
@@ -421,7 +437,21 @@ fun IntegrationsHubDialog(
                                     fontWeight = FontWeight.Bold
                                 )
                                 OutlinedButton(
-                                    onClick = { showAddForm = !showAddForm },
+                                    onClick = {
+                                        githubReconnectConnectorId = null
+                                        githubPendingConnectorId = null
+                                        githubDeviceAuthorization = null
+                                        githubPendingClientId = null
+                                        slackReconnectConnectorId = null
+                                        slackPendingConnectorId = null
+                                        slackPendingAuthorization = null
+                                        slackPendingClientId = null
+                                        gitLabReconnectConnectorId = null
+                                        gitLabPendingConnectorId = null
+                                        gitLabPendingAuthorization = null
+                                        gitLabPendingClientId = null
+                                        showAddForm = !showAddForm
+                                    },
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                                     modifier = Modifier.testTag("toggle_add_connector_btn")
                                 ) {
@@ -582,6 +612,7 @@ fun IntegrationsHubDialog(
                                             if (isLocalOnly) {
                                                 Text("GitHub OAuth is disabled because this project is LOCAL-ONLY.", style = MaterialTheme.typography.labelSmall, color = SolarAmber)
                                             }
+                                            if (githubReconnectConnectorId != null) Text("This authorization updates the selected GitHub connector in place; no duplicate connector is created.", style = MaterialTheme.typography.labelSmall, color = VerifiedMint)
                                             Button(
                                                 onClick = {
                                                     scope.launch {
@@ -590,6 +621,7 @@ fun IntegrationsHubDialog(
                                                         githubDeviceStatus = "Requesting a GitHub device code..."
                                                         githubDeviceAuthorization = null
                                                         githubPendingClientId = null
+                                                        githubPendingConnectorId = githubReconnectConnectorId
                                                         val requestClientId = githubClientId.trim()
                                                         val requestScopes = GitHubOAuthScope.entries.filter { it in githubRequestedScopes }
                                                         onRequestGitHubDeviceAuthorization(requestClientId, requestScopes)
@@ -657,15 +689,19 @@ fun IntegrationsHubDialog(
                                                                     githubDeviceStatus = "Waiting for GitHub approval..."
                                                                     onConnectGitHubDeviceAuthorization(
                                                                         githubPendingClientId.orEmpty(),
-                                                                        authorization
-                                                                    ) { interval ->
-                                                                        githubDeviceStatus = "Waiting for approval • next check in ${interval}s"
-                                                                    }.onSuccess {
+                                                                        authorization,
+                                                                        { interval ->
+                                                                            githubDeviceStatus = "Waiting for approval • next check in ${interval}s"
+                                                                        },
+                                                                        githubPendingConnectorId
+                                                                    ).onSuccess {
                                                                         githubDeviceAuthorization = null
                                                                         githubPendingClientId = null
+                                                                        githubPendingConnectorId = null
+                                                                        githubReconnectConnectorId = null
                                                                         githubClientId = ""
                                                                         connSecret = ""
-                                                                        githubDeviceStatus = "GitHub connected successfully."
+                                                                        githubDeviceStatus = "GitHub authorization saved securely."
                                                                         showAddForm = false
                                                                     }.onFailure { error ->
                                                                         githubDeviceError = error.message ?: "GitHub connection failed."
@@ -686,6 +722,7 @@ fun IntegrationsHubDialog(
                                                             onClick = {
                                                                 githubDeviceAuthorization = null
                                                                 githubPendingClientId = null
+                                                                githubPendingConnectorId = null
                                                                 githubDeviceStatus = "Device authorization cancelled locally."
                                                                 githubDeviceError = null
                                                             },
@@ -771,6 +808,7 @@ fun IntegrationsHubDialog(
                                             if (isLocalOnly) {
                                                 Text("GitLab OAuth is disabled because this project is LOCAL-ONLY.", style = MaterialTheme.typography.labelSmall, color = SolarAmber)
                                             }
+                                            if (gitLabReconnectConnectorId != null) Text("This authorization updates the selected GitLab connector in place.", style = MaterialTheme.typography.labelSmall, color = VerifiedMint)
                                             Button(
                                                 onClick = {
                                                     val clientId = gitLabClientId.trim()
@@ -779,8 +817,9 @@ fun IntegrationsHubDialog(
                                                         .onSuccess { session ->
                                                             gitLabPendingAuthorization = session
                                                             gitLabPendingClientId = clientId
+                                                            gitLabPendingConnectorId = gitLabReconnectConnectorId
                                                             gitLabConnectError = null
-                                                            gitLabConnectStatus = "Opening GitLab consent in your browser..."
+                                                            gitLabConnectStatus = if (gitLabPendingConnectorId != null) "Opening GitLab reauthorization in your browser..." else "Opening GitLab consent in your browser..."
                                                             runCatching {
                                                                 context.startActivity(
                                                                     Intent(Intent.ACTION_VIEW, Uri.parse(session.authorizationUrl))
@@ -811,6 +850,7 @@ fun IntegrationsHubDialog(
                                                     onClick = {
                                                         gitLabPendingAuthorization = null
                                                         gitLabPendingClientId = null
+                                                        gitLabPendingConnectorId = null
                                                         gitLabConnectStatus = "GitLab OAuth cancelled locally."
                                                         gitLabConnectError = null
                                                     },
@@ -896,6 +936,7 @@ fun IntegrationsHubDialog(
                                             if (isLocalOnly) {
                                                 Text("Slack OAuth is disabled because this project is LOCAL-ONLY.", style = MaterialTheme.typography.labelSmall, color = SolarAmber)
                                             }
+                                            if (slackReconnectConnectorId != null) Text("This authorization updates the selected Slack connector in place.", style = MaterialTheme.typography.labelSmall, color = VerifiedMint)
                                             Button(
                                                 onClick = {
                                                     val clientId = slackClientId.trim()
@@ -904,8 +945,9 @@ fun IntegrationsHubDialog(
                                                         .onSuccess { session ->
                                                             slackPendingAuthorization = session
                                                             slackPendingClientId = clientId
+                                                            slackPendingConnectorId = slackReconnectConnectorId
                                                             slackConnectError = null
-                                                            slackConnectStatus = "Opening Slack consent in your browser..."
+                                                            slackConnectStatus = if (slackPendingConnectorId != null) "Opening Slack reauthorization in your browser..." else "Opening Slack consent in your browser..."
                                                             runCatching {
                                                                 context.startActivity(
                                                                     Intent(Intent.ACTION_VIEW, Uri.parse(session.authorizationUrl))
@@ -938,6 +980,7 @@ fun IntegrationsHubDialog(
                                                     onClick = {
                                                         slackPendingAuthorization = null
                                                         slackPendingClientId = null
+                                                        slackPendingConnectorId = null
                                                         slackConnectStatus = "Slack OAuth cancelled locally."
                                                         slackConnectError = null
                                                     },
@@ -1049,10 +1092,40 @@ fun IntegrationsHubDialog(
                                             Text(
                                                 text = "${conn.authType.label}${if (conn.maskedSecretTail.isNotBlank()) " • Keystore ${conn.maskedSecretTail}" else ""} • ${conn.lastTestStatus}",
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = if (conn.lastTestStatus.startsWith("OK")) VerifiedMint else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                color = when {
+                                                    conn.lastTestStatus.startsWith("REAUTHORIZE REQUIRED") -> BiolumCoral
+                                                    conn.lastTestStatus.startsWith("OK") -> VerifiedMint
+                                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
                                                 maxLines = 2
                                             )
+                                            if (conn.usesOAuthTokens && conn.lastTestStatus.startsWith("REAUTHORIZE REQUIRED")) {
+                                                Text(
+                                                    "The provider rejected the saved authorization. Reauthorize below; Ritav will preserve this connector and its project association.",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = SolarAmber
+                                                )
+                                            }
                                             if (conn.usesOAuthTokens && conn.preset == BuiltInConnectorPreset.GITHUB) {
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        githubClientId = conn.oauthClientId
+                                                        githubRequestedScopes = GitHubOAuthScope.entries.filter { it.wireValue in conn.oauthGrantedScopes }.toSet()
+                                                            .ifEmpty { GitHubDeviceOAuth.defaultScopes().toSet() }
+                                                        githubReconnectConnectorId = conn.id
+                                                        githubDeviceAuthorization = null
+                                                        githubPendingClientId = null
+                                                        githubPendingConnectorId = null
+                                                        githubDeviceError = null
+                                                        githubDeviceStatus = ""
+                                                        selectedPreset = BuiltInConnectorPreset.GITHUB
+                                                        showAddForm = true
+                                                        selectedTab = 0
+                                                    },
+                                                    enabled = !isTesting && !isLocalOnly && conn.oauthClientId.isNotBlank(),
+                                                    modifier = Modifier.testTag("reauthorize_github_oauth"),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                                ) { Text("Reauthorize GitHub", style = MaterialTheme.typography.labelSmall) }
                                                 Text(
                                                     text = "GitHub OAuth • ${conn.oauthGrantedScopes.joinToString().ifBlank { "Scopes not returned" }} • ${if (conn.oauthHasRefreshToken) "Refresh available" else "Reconnect for refresh"}",
                                                     style = MaterialTheme.typography.labelSmall,
@@ -1108,6 +1181,25 @@ fun IntegrationsHubDialog(
                                                 }
                                             }
                                             if (conn.usesOAuthTokens && conn.preset == BuiltInConnectorPreset.GITLAB) {
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        gitLabClientId = conn.oauthClientId
+                                                        gitLabRequestedScopes = GitLabOAuthScope.entries.filter { it.wireValue in conn.oauthGrantedScopes }.toSet()
+                                                            .ifEmpty { GitLabOAuthClient.defaultScopes().toSet() }
+                                                        gitLabReconnectConnectorId = conn.id
+                                                        gitLabPendingAuthorization = null
+                                                        gitLabPendingClientId = null
+                                                        gitLabPendingConnectorId = null
+                                                        gitLabConnectError = null
+                                                        gitLabConnectStatus = ""
+                                                        selectedPreset = BuiltInConnectorPreset.GITLAB
+                                                        showAddForm = true
+                                                        selectedTab = 0
+                                                    },
+                                                    enabled = !isTesting && !isLocalOnly && conn.oauthClientId.isNotBlank(),
+                                                    modifier = Modifier.testTag("reauthorize_gitlab_oauth"),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                                ) { Text("Reauthorize GitLab", style = MaterialTheme.typography.labelSmall) }
                                                 Text(
                                                     text = "GitLab OAuth • ${conn.oauthGrantedScopes.joinToString().ifBlank { "Scopes not returned" }}",
                                                     style = MaterialTheme.typography.labelSmall,
@@ -1126,6 +1218,25 @@ fun IntegrationsHubDialog(
                                                 )
                                             }
                                             if (conn.usesOAuthTokens && conn.preset == BuiltInConnectorPreset.SLACK_WEB_API) {
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        slackClientId = conn.oauthClientId
+                                                        slackRequestedScopes = SlackOAuthScope.entries.filter { it.wireValue in conn.oauthGrantedScopes }.toSet()
+                                                            .ifEmpty { setOf(SlackOAuthScope.CHAT_WRITE) }
+                                                        slackReconnectConnectorId = conn.id
+                                                        slackPendingAuthorization = null
+                                                        slackPendingClientId = null
+                                                        slackPendingConnectorId = null
+                                                        slackConnectError = null
+                                                        slackConnectStatus = ""
+                                                        selectedPreset = BuiltInConnectorPreset.SLACK_WEB_API
+                                                        showAddForm = true
+                                                        selectedTab = 0
+                                                    },
+                                                    enabled = !isTesting && !isLocalOnly && conn.oauthClientId.isNotBlank(),
+                                                    modifier = Modifier.testTag("reauthorize_slack_oauth"),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                                ) { Text("Reauthorize Slack", style = MaterialTheme.typography.labelSmall) }
                                                 Text(
                                                     text = "Slack user OAuth • ${conn.oauthGrantedScopes.joinToString().ifBlank { "Scopes not returned" }}",
                                                     style = MaterialTheme.typography.labelSmall,

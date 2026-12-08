@@ -52,7 +52,8 @@ data class UniversalApiResponse(
     val extractedValue: String? = null,
     val responseHeaders: Map<String, String> = emptyMap(),
     val errorMessage: String? = null,
-    val locationLabel: String = "HTTP API"
+    val locationLabel: String = "HTTP API",
+    val reauthorizationRequired: Boolean = false
 )
 
 data class OpenApiEndpointAction(
@@ -469,8 +470,9 @@ object IntegrationConnectorEngine {
                 if (tokenFailure != null) {
                     return@withContext UniversalApiResponse(
                         success = false,
-                        errorMessage = tokenFailure.message ?: "GitHub OAuth authorization needs attention.",
-                        locationLabel = "OAuth Token Guard"
+                        errorMessage = tokenFailure.message ?: "OAuth authorization needs attention.",
+                        locationLabel = "OAuth Token Guard",
+                        reauthorizationRequired = tokenFailure is OAuthReauthorizationRequiredException
                     )
                 }
                 tokenResult.getOrNull()?.trim().orEmpty()
@@ -484,7 +486,8 @@ object IntegrationConnectorEngine {
             return@withContext UniversalApiResponse(
                 success = false,
                 errorMessage = if (connector?.usesOAuthTokens == true) "OAuth access token is unavailable. Reconnect the provider account." else "Connector credential is unavailable in Android Keystore. Re-enter it before retrying.",
-                locationLabel = "Connector Credential Guard"
+                locationLabel = "Connector Credential Guard",
+                reauthorizationRequired = connector?.usesOAuthTokens == true
             )
         }
         if (connector?.authType == ConnectorAuthType.URL_PATH_TOKEN &&

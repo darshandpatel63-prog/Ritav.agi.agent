@@ -1364,18 +1364,18 @@ fun BlueprintGraphScreen(
             onRequestGitHubDeviceAuthorization = { clientId, scopes ->
                 GitHubDeviceOAuth.requestDeviceAuthorization(clientId, scopes)
             },
-            onConnectGitHubDeviceAuthorization = { clientId, authorization, onWaiting ->
-                viewModel.connectGitHubDeviceAuthorization(clientId, authorization, onWaiting)
+            onConnectGitHubDeviceAuthorization = { clientId, authorization, onWaiting, reconnectConnectorId ->
+                viewModel.connectGitHubDeviceAuthorization(clientId, authorization, onWaiting, reconnectConnectorId)
             },
             onRefreshGitHubOAuth = { viewModel.refreshGitHubOAuth(it) },
             onConfirmGitHubRemoteRevocation = {
                 viewModel.deleteIntegrationConnector(it, remoteRevocationConfirmed = true)
             },
-            onConnectSlackOAuth = { clientId, redirectUri, code, verifier ->
-                viewModel.connectSlackOAuth(clientId, redirectUri, code, verifier)
+            onConnectSlackOAuth = { clientId, redirectUri, code, verifier, reconnectConnectorId ->
+                viewModel.connectSlackOAuth(clientId, redirectUri, code, verifier, reconnectConnectorId)
             },
-            onConnectGitLabOAuth = { clientId, redirectUri, code, verifier ->
-                viewModel.connectGitLabOAuth(clientId, redirectUri, code, verifier)
+            onConnectGitLabOAuth = { clientId, redirectUri, code, verifier, reconnectConnectorId ->
+                viewModel.connectGitLabOAuth(clientId, redirectUri, code, verifier, reconnectConnectorId)
             },
             onConfirmSlackAccessTokenRevocation = {
                 viewModel.revokeSlackOAuthAccessToken(it)

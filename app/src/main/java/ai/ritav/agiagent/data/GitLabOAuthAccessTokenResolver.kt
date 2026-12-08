@@ -58,7 +58,7 @@ object GitLabOAuthAccessTokenResolver {
 
                 if (!needsRefresh) {
                     if (isAccessTokenExpired(metadata.expiresAtEpochMs, nowEpochMs)) {
-                        return Result.failure(IllegalStateException("GitLab access token expired. Reconnect the account."))
+                        return Result.failure(OAuthReauthorizationRequiredException("GitLab access token expired. Reconnect the account."))
                     }
                     return Result.success(accessToken!!)
                 }
@@ -70,17 +70,21 @@ object GitLabOAuthAccessTokenResolver {
                     ) {
                         Result.success(accessToken)
                     } else {
-                        Result.failure(IllegalStateException("GitLab access token expired and no refresh token is available. Reconnect the account."))
+                        Result.failure(OAuthReauthorizationRequiredException("GitLab access token expired and no refresh token is available. Reconnect the account."))
                     }
                 }
                 if (isRefreshTokenExpired(metadata.refreshExpiresAtEpochMs, nowEpochMs)) {
-                    return Result.failure(IllegalStateException("GitLab refresh token expired. Reconnect the account."))
+                    return Result.failure(OAuthReauthorizationRequiredException("GitLab refresh token expired. Reconnect the account."))
                 }
 
                 val refreshed = GitLabOAuthClient.refreshAccessToken(connector.oauthClientId, refreshToken)
-                    .getOrElse {
-                        return Result.failure(IllegalStateException("GitLab token refresh failed. Reconnect the account or approve it again."))
+                    .getOrElse { error ->
+                        return Result.failure(
+                            if (error is OAuthReauthorizationRequiredException) error
+                            else IllegalStateException("GitLab token refresh failed temporarily. Retry the request; reconnect only if GitLab revoked the authorization.")
+                        )
                     }
+
                 OAuthTokenVault.store(
                     vault = vault,
                     connectorId = connector.id,

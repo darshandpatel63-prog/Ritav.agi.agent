@@ -35,6 +35,15 @@ class OAuthTokenSet internal constructor(
         "OAuthTokenSet(accessToken=<redacted>, refreshToken=<redacted>, tokenType=$tokenType, expiresInSeconds=$expiresInSeconds, refreshTokenExpiresInSeconds=$refreshTokenExpiresInSeconds, grantedScopes=$grantedScopes)"
 }
 
+class OAuthReauthorizationRequiredException(
+    message: String = "Provider authorization is no longer valid. Reconnect this account to continue."
+) : IllegalStateException(message)
+
+private val OAUTH_REAUTHORIZATION_ERROR_CODES = setOf(
+    "invalid_grant", "invalid_token", "invalid_refresh_token", "bad_refresh_token",
+    "token_revoked", "revoked_token", "token_expired"
+)
+
 data class OAuthTokenMetadata(
     val tokenType: String,
     val expiresAtEpochMs: Long?,
@@ -198,6 +207,8 @@ object OAuthTokenClient {
         }
         val root = parser.parseToJsonElement(rawJson) as? JsonObject
             ?: throw IllegalArgumentException("OAuth token response is not a JSON object.")
+        val providerError = (root["error"] as? JsonPrimitive)?.contentOrNull?.lowercase()
+        if (providerError in OAUTH_REAUTHORIZATION_ERROR_CODES) throw OAuthReauthorizationRequiredException()
         val okValue = (root["ok"] as? JsonPrimitive)?.contentOrNull
         require(okValue != "false") { "OAuth provider rejected the authorization request." }
 
@@ -275,7 +286,15 @@ object OAuthTokenClient {
             client.newCall(request).execute().use { response ->
                 val rawBody = BoundedHttpResponseReader.readUtf8(response.body, MAX_TOKEN_RESPONSE_BYTES)
                 if (!response.isSuccessful) {
-                    Result.failure(IOException("OAuth token endpoint rejected the request (HTTP ${response.code})."))
+                    val errorCode = runCatching {
+                        val errorJson = parser.parseToJsonElement(rawBody) as? JsonObject
+                        (errorJson?.get("error") as? JsonPrimitive)?.contentOrNull?.lowercase()
+                    }.getOrNull()
+                    if (errorCode in OAUTH_REAUTHORIZATION_ERROR_CODES) {
+                        Result.failure(OAuthReauthorizationRequiredException())
+                    } else {
+                        Result.failure(IOException("OAuth token endpoint rejected the request (HTTP ${response.code})."))
+                    }
                 } else {
                     parseTokenResponse(rawBody)
                 }
@@ -305,6 +324,7 @@ object OAuthTokenClient {
 
     private fun safeFailure(error: Exception): Exception =
         when (error) {
+            is OAuthReauthorizationRequiredException -> error
             is IllegalArgumentException -> IllegalArgumentException(error.message ?: "OAuth request rejected.")
             is IOException -> IOException("OAuth token request failed; response details were not exposed.")
             else -> IllegalStateException("OAuth token request could not be completed.")
@@ -329,7 +349,8 @@ object OAuthTokenVault {
         tokens: OAuthTokenSet,
         previousRefreshToken: String? = null,
         nowEpochMs: Long = System.currentTimeMillis(),
-        previousRefreshExpiresAtEpochMs: Long? = null
+        previousRefreshExpiresAtEpochMs: Long? = null,
+        replaceGrant: Boolean = false
     ): Result<OAuthTokenMetadata> = runCatching {
         val accessKey = accessKey(connectorId)
         val refreshKey = refreshKey(connectorId)
@@ -340,22 +361,25 @@ object OAuthTokenVault {
         val previousExpires = vault.readSecret(expiresKey)
         val previousRefreshExpires = vault.readSecret(refreshExpiresKey)
             ?: previousRefreshExpiresAtEpochMs?.toString()
-        val nextRefresh = tokens.refreshToken ?: previousRefresh
+        val nextRefresh = tokens.refreshToken ?: if (replaceGrant) null else previousRefresh
 
         val expiresAt = tokens.expiresInSeconds?.let { seconds ->
             runCatching { Math.addExact(nowEpochMs, Math.multiplyExact(seconds, 1000L)) }.getOrNull()
         }
         val refreshExpiresAt = tokens.refreshTokenExpiresInSeconds?.let { seconds ->
             runCatching { Math.addExact(nowEpochMs, Math.multiplyExact(seconds, 1000L)) }.getOrNull()
-        } ?: previousRefreshExpires?.toLongOrNull()
+        } ?: if (replaceGrant) null else previousRefreshExpires?.toLongOrNull()
 
         try {
             if (nextRefresh != null && nextRefresh != previousRefresh) {
                 storeAndVerify(vault, refreshKey, nextRefresh)
+            } else if (replaceGrant && nextRefresh == null) {
+                vault.wipeSecret(refreshKey)
             }
             storeAndVerify(vault, accessKey, tokens.accessToken)
             storeAndVerify(vault, expiresKey, expiresAt?.toString() ?: "unknown")
-            storeAndVerify(vault, refreshExpiresKey, refreshExpiresAt?.toString() ?: "unknown")
+            if (refreshExpiresAt != null) storeAndVerify(vault, refreshExpiresKey, refreshExpiresAt.toString())
+            else if (replaceGrant) vault.wipeSecret(refreshExpiresKey)
         } catch (error: Exception) {
             restoreSecret(vault, accessKey, previousAccess)
             restoreSecret(vault, refreshKey, previousRefresh)
