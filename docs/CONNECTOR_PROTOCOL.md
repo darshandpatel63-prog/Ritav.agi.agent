@@ -105,6 +105,9 @@ Ritav supports Slack user-token OAuth through Slack's public-client PKCE flow. T
 - The authorization code and verifier are exchanged against Slack's fixed `https://slack.com/api/oauth.v2.access` endpoint. No app secret is sent or saved.
 - Slack PKCE installs receive rotating tokens. Access tokens expire after 12 hours and refresh tokens after 30 days. Refresh occurs only when a Slack API request is being dispatched, is serialized per connector, and stores the newly rotated refresh token in Android Keystore before using it.
 - The resulting connector uses Slack user-token authorization, not a bot token. It cannot manage bot installation, bot scopes or server-side event subscriptions.
+- The owner can send one text message from the Integrations Hub through the fixed `POST /chat.postMessage` method. Ritav requires the exact `chat:write` user scope and accepts only a channel/conversation ID (public `C`, private-group `G`, or direct-message `D` prefix) plus a non-empty message up to 4,000 characters. It uses a JSON body and never accepts a caller-selected URL or HTTP method for this action.
+- Every send requires two visible owner actions: **Review message before sending**, then **Send this message** in a confirmation dialog that displays the exact account, conversation ID and text. A message is never sent merely because an agent proposes it, a workflow runs, or a connector is tested. LOCAL-ONLY projects block the request. The response is considered successful only when Slack returns `ok: true`; `ok: false` errors are mapped to fixed safe messages and the raw response is not shown. If the network outcome is ambiguous (no HTTP status, a 5xx response, or an unrecognized success body), Ritav disables immediate retry and asks the owner to check Slack before explicitly reopening the review. It never auto-resends an ambiguous message.
+- The connected user must be allowed to access the destination conversation (for example, be a member where required). Ritav does not request `chat:write.public`, impersonation/customization scopes, scheduling, deletion, editing or bulk-send permissions. This is a one-message user action, not a background messaging service.
 - The Integrations Hub can call Slack's fixed `auth.revoke` method for the currently resolved access token. Ritav requires Slack's JSON response to contain both `ok: true` and `revoked: true` before it removes the connector and wipes its local access token, refresh token and expiry metadata.
 - Slack documents `auth.revoke` under token rotation as revoking a single token without uninstalling the workspace app; the installation remains, and new tokens may still be generated in Slack. The Ritav action is therefore not a full Slack-app uninstall and does not claim to revoke all installation credentials. For complete removal, the owner must remove the app from the Slack workspace. Ordinary local connector deletion does not call Slack's revoke API.
 
@@ -113,6 +116,8 @@ Official references:
 - https://docs.slack.dev/authentication/using-token-rotation/
 - https://docs.slack.dev/reference/methods/oauth.v2.access/
 - https://docs.slack.dev/reference/methods/auth.revoke/
+- https://docs.slack.dev/reference/methods/chat.postMessage/
+- https://docs.slack.dev/reference/scopes/chat.write/
 
 ## GitLab OAuth PKCE (mobile public client)
 

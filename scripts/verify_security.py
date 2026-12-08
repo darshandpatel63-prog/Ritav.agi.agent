@@ -99,6 +99,8 @@ def verify_personal_host_security() -> list[str]:
     gitlab_readonly_test_path = ROOT / "app/src/test/java/ai/ritav/agiagent/data/GitLabReadOnlyActionsTest.kt"
     slack_readonly_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/SlackReadOnlyActions.kt"
     slack_readonly_test_path = ROOT / "app/src/test/java/ai/ritav/agiagent/data/SlackReadOnlyActionsTest.kt"
+    slack_messaging_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/SlackMessagingActions.kt"
+    slack_messaging_test_path = ROOT / "app/src/test/java/ai/ritav/agiagent/data/SlackMessagingActionsTest.kt"
     oauth_pkce_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/OAuthPkce.kt"
     oauth_token_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/OAuthTokenClient.kt"
     github_device_oauth_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/GitHubDeviceOAuth.kt"
@@ -138,6 +140,8 @@ def verify_personal_host_security() -> list[str]:
     gitlab_readonly_test = gitlab_readonly_test_path.read_text(encoding="utf-8", errors="ignore") if gitlab_readonly_test_path.exists() else ""
     slack_readonly = slack_readonly_path.read_text(encoding="utf-8", errors="ignore") if slack_readonly_path.exists() else ""
     slack_readonly_test = slack_readonly_test_path.read_text(encoding="utf-8", errors="ignore") if slack_readonly_test_path.exists() else ""
+    slack_messaging = slack_messaging_path.read_text(encoding="utf-8", errors="ignore") if slack_messaging_path.exists() else ""
+    slack_messaging_test = slack_messaging_test_path.read_text(encoding="utf-8", errors="ignore") if slack_messaging_test_path.exists() else ""
     oauth_pkce = oauth_pkce_path.read_text(encoding="utf-8", errors="ignore") if oauth_pkce_path.exists() else ""
     oauth_token = oauth_token_path.read_text(encoding="utf-8", errors="ignore") if oauth_token_path.exists() else ""
     github_device_oauth = github_device_oauth_path.read_text(encoding="utf-8", errors="ignore") if github_device_oauth_path.exists() else ""
@@ -332,6 +336,12 @@ def verify_personal_host_security() -> list[str]:
         "Slack shortcut UI locks method, URL, headers and query with explicit Advanced unlock": "slackActionApplied" in integrations_ui and 'consoleMethod = "GET"' in integrations_ui and 'consoleHeaders = "Accept: application/json"' in integrations_ui and "readOnly = readOnlyActionLocked" in integrations_ui and "slack_advanced_console_btn" in integrations_ui,
         "Slack shortcut UI enforces selected OAuth scope before apply": "selectedSlackConnector.oauthGrantedScopes" in integrations_ui and "selectedSlackAction.requiredScope" in integrations_ui,
         "Slack shortcut tests reject path/query injection and non-public channel IDs": "SlackReadOnlyActionsTest" in slack_readonly_test and '"C012ABCDEF3?limit=999"' in slack_readonly_test and '"D012ABCDEF3"' in slack_readonly_test and '"%43"' in slack_readonly_test,
+        "Slack outbound messages are limited to enabled official OAuth user connectors with exact chat:write scope": "connector.usesOAuthTokens" in slack_messaging and "BuiltInConnectorPreset.SLACK_WEB_API" in slack_messaging and "SlackReadOnlyActions.isOfficialApiBaseUrl(connector.baseUrl)" in slack_messaging and '"chat:write"' in slack_messaging and "connector.enabled" in slack_messaging,
+        "Slack outbound message requests use fixed chat.postMessage with bounded text and validated conversation IDs": '"/chat.postMessage"' in slack_messaging and "MAX_MESSAGE_LENGTH = 4_000" in slack_messaging and '"^[CDG][A-Z0-9]{8,31}$"' in slack_messaging and 'put("channel", normalizedChannel)' in slack_messaging and 'put("text", normalizedMessage)' in slack_messaging,
+        "Slack message confirmation requires a manual review and a second explicit send action outside LOCAL-ONLY projects": all(marker in integrations_ui for marker in ["Review message before sending", "Confirm Slack message", "Send this message", "Ritav agents cannot trigger this screen silently", "SlackMessagingActions.POST_MESSAGE_PATH", "isLocalOnlyProject = isLocalOnly"]) and "onExecuteConsoleRequest" in integrations_ui,
+        "Slack ambiguous send outcomes are not automatically retried and require an owner check before another review": all(marker in integrations_ui for marker in ["response.httpCode == 0 || response.httpCode >= 500", "slackMessageDeliveryUncertain", "No automatic retry will occur", "slack_message_retry_after_check", "Delivery unconfirmed"]) and "SlackMessageRejectedException" in slack_messaging,
+        "Slack delivery requires a bounded response with ok:true and uses fixed errors for provider rejection": "MAX_RESPONSE_BYTES" in slack_messaging and 'response["ok"]' in slack_messaging and "Slack did not confirm that the message was sent" in slack_messaging and "response.toString()" not in slack_messaging,
+        "Slack messaging tests cover scope, official origin, JSON escaping, invalid IDs, length and ok:false": all(marker in slack_messaging_test for marker in ["chat:write", "https://slack.com/api.evil", "messageBodyUsesOnlyValidatedConversationIdAndJsonEscaping", "Hello Ritav", "C012ABCDEF3/other", "4_001", '"ok":false', "missing_scope", "private detail", "SlackMessageRejectedException"]),
         "GitHub shortcuts are available only for the official HTTPS API origin": "isOfficialApiBaseUrl" in github_readonly and "https://api.github.com" in github_readonly and "isOfficialApiBaseUrl(it.baseUrl)" in integrations_ui,
         "GitHub workflow runs use the read-only Actions permission": 'Actions: read' in github_readonly and "RECENT_WORKFLOW_RUNS" in github_readonly and "/actions/runs?per_page=20" in github_readonly,
         "GitHub workflow run details validate positive numeric IDs": "WORKFLOW_RUN_DETAILS" in github_readonly and "workflowRunId.trim().toLongOrNull()" in github_readonly and "numericRunId <= 0L" in github_readonly and "/actions/runs/$numericRunId" in github_readonly,

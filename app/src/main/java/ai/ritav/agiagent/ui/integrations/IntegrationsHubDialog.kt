@@ -85,6 +85,7 @@ import ai.ritav.agiagent.data.GitLabOAuthClient
 import ai.ritav.agiagent.data.GitLabOAuthScope
 import ai.ritav.agiagent.data.SlackReadOnlyAction
 import ai.ritav.agiagent.data.SlackReadOnlyActions
+import ai.ritav.agiagent.data.SlackMessagingActions
 import ai.ritav.agiagent.data.GitHubReadOnlyActions
 import ai.ritav.agiagent.data.GitLabReadOnlyAction
 import ai.ritav.agiagent.data.GitLabReadOnlyActions
@@ -101,6 +102,7 @@ import ai.ritav.agiagent.ui.theme.ElectricCyan
 import ai.ritav.agiagent.ui.theme.LocalRitavGlass
 import ai.ritav.agiagent.ui.theme.SolarAmber
 import ai.ritav.agiagent.ui.theme.VerifiedMint
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
@@ -189,6 +191,15 @@ fun IntegrationsHubDialog(
     var slackConnectStatus by remember { mutableStateOf("") }
     var slackConnectError by remember { mutableStateOf<String?>(null) }
     var slackAccessRevokeConnectorId by remember { mutableStateOf<String?>(null) }
+    // Outbound Slack drafts and confirmation targets exist only in this dialog session.
+    var slackMessageChannelInput by remember { mutableStateOf("") }
+    var slackMessageText by remember { mutableStateOf("") }
+    var slackMessageReviewConnectorId by remember { mutableStateOf<String?>(null) }
+    var slackMessageSending by remember { mutableStateOf(false) }
+    var slackMessageDeliveryUncertain by remember { mutableStateOf(false) }
+    var slackMessageStatus by remember { mutableStateOf("") }
+    var slackMessageStatusConnectorId by remember { mutableStateOf<String?>(null) }
+    var slackMessageError by remember { mutableStateOf<String?>(null) }
 
     // GitLab PKCE state remains memory-only until a validated callback is exchanged.
     var gitLabClientId by remember { mutableStateOf("") }
@@ -1248,6 +1259,97 @@ fun IntegrationsHubDialog(
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
+                                                HorizontalDivider(color = glass.dockBorder)
+                                                Text(
+                                                    "Send a Slack message",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = ElectricCyan,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Text(
+                                                    "This sends one user-authored message through this Slack account only after you review and confirm it. Ritav agents cannot trigger this screen silently.",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                if (SlackMessagingActions.REQUIRED_SCOPE !in conn.oauthGrantedScopes) {
+                                                    Text(
+                                                        "The connected Slack grant does not include chat:write. Reauthorize this connector and select Send messages to enable outbound messaging.",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = SolarAmber
+                                                    )
+                                                }
+                                                OutlinedTextField(
+                                                    value = slackMessageChannelInput,
+                                                    onValueChange = {
+                                                        slackMessageChannelInput = it
+                                                        slackMessageError = null
+                                                    },
+                                                    label = { Text("Slack channel / conversation ID") },
+                                                    singleLine = true,
+                                                    enabled = !slackMessageSending,
+                                                    modifier = Modifier.fillMaxWidth().testTag("slack_message_channel_id")
+                                                )
+                                                OutlinedTextField(
+                                                    value = slackMessageText,
+                                                    onValueChange = {
+                                                        slackMessageText = it
+                                                        slackMessageError = null
+                                                    },
+                                                    label = { Text("Message") },
+                                                    minLines = 2,
+                                                    maxLines = 5,
+                                                    enabled = !slackMessageSending,
+                                                    modifier = Modifier.fillMaxWidth().testTag("slack_message_text")
+                                                )
+                                                Text(
+                                                    "${slackMessageText.length}/${SlackMessagingActions.MAX_MESSAGE_LENGTH} characters",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                Button(
+                                                    onClick = {
+                                                        SlackMessagingActions.buildPostMessageBody(
+                                                            slackMessageChannelInput,
+                                                            slackMessageText
+                                                        ).onSuccess {
+                                                            slackMessageError = null
+                                                            slackMessageDeliveryUncertain = false
+                                                            slackMessageReviewConnectorId = conn.id
+                                                        }.onFailure { error ->
+                                                            slackMessageError = error.message ?: "Review the Slack channel and message."
+                                                        }
+                                                    },
+                                                    enabled = !isLocalOnly &&
+                                                        !isTesting &&
+                                                        !slackMessageSending &&
+                                                        !slackMessageDeliveryUncertain &&
+                                                        SlackMessagingActions.canSendMessage(conn) &&
+                                                        slackMessageText.isNotBlank() &&
+                                                        slackMessageText.length <= SlackMessagingActions.MAX_MESSAGE_LENGTH,
+                                                    modifier = Modifier.fillMaxWidth().testTag("slack_message_review")
+                                                ) {
+                                                    Text("Review message before sending")
+                                                }
+                                                if (slackMessageStatusConnectorId == conn.id && slackMessageStatus.isNotBlank()) {
+                                                    Text(
+                                                        slackMessageStatus,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = VerifiedMint
+                                                    )
+                                                }
+                                                slackMessageError?.let {
+                                                    Text(it, style = MaterialTheme.typography.labelSmall, color = BiolumCoral)
+                                                }
+                                                if (slackMessageDeliveryUncertain) {
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            slackMessageDeliveryUncertain = false
+                                                            slackMessageError = "Check Slack first; then review the message again only if it was not delivered."
+                                                        },
+                                                        enabled = !slackMessageSending && !isLocalOnly,
+                                                        modifier = Modifier.testTag("slack_message_retry_after_check")
+                                                    ) { Text("I checked Slack — allow another review", style = MaterialTheme.typography.labelSmall) }
+                                                }
                                                 OutlinedButton(
                                                     onClick = { slackAccessRevokeConnectorId = conn.id },
                                                     enabled = !isTesting,
@@ -2078,6 +2180,133 @@ fun IntegrationsHubDialog(
                 },
                 dismissButton = {
                     TextButton(onClick = { slackAccessRevokeConnectorId = null }) { Text("Cancel") }
+                }
+            )
+        }
+    }
+
+    slackMessageReviewConnectorId?.let { connectorId ->
+        savedIntegrations.firstOrNull {
+            it.id == connectorId && SlackMessagingActions.canSendMessage(it)
+        }?.let { connector ->
+            AlertDialog(
+                onDismissRequest = {
+                    if (!slackMessageSending) slackMessageReviewConnectorId = null
+                },
+                title = { Text("Confirm Slack message") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Account: ${connector.name}")
+                        Text("Conversation: ${slackMessageChannelInput.trim()}")
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = glass.glassTop,
+                            border = BorderStroke(1.dp, glass.dockBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                slackMessageText,
+                                modifier = Modifier.padding(10.dp),
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 8,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            "Slack will receive this exact text. Sending cannot be undone from Ritav.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SolarAmber
+                        )
+                        slackMessageError?.let {
+                            Text(it, style = MaterialTheme.typography.labelSmall, color = BiolumCoral)
+                        }
+                        if (slackMessageDeliveryUncertain) {
+                            Text(
+                                "No automatic retry will occur. Check Slack first to avoid sending a duplicate.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SolarAmber
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = !slackMessageSending && !isLocalOnly && !slackMessageDeliveryUncertain,
+                        onClick = {
+                            val body = SlackMessagingActions.buildPostMessageBody(
+                                slackMessageChannelInput,
+                                slackMessageText
+                            ).getOrElse {
+                                slackMessageError = it.message ?: "Review the channel and message."
+                                return@TextButton
+                            }
+                            scope.launch {
+                                slackMessageSending = true
+                                slackMessageError = null
+                                try {
+                                    val response = onExecuteConsoleRequest(
+                                        UniversalApiRequest(
+                                            url = SlackMessagingActions.POST_MESSAGE_PATH,
+                                            method = "POST",
+                                            body = body,
+                                            connector = connector,
+                                            isLocalOnlyProject = isLocalOnly
+                                        )
+                                    )
+                                    if (!response.success) {
+                                        if (response.httpCode == 0 || response.httpCode >= 500) {
+                                            slackMessageDeliveryUncertain = true
+                                            slackMessageError = "Slack delivery could not be confirmed. Check the conversation before trying again."
+                                        } else {
+                                            slackMessageError = response.errorMessage
+                                                ?: "Slack did not accept the message request."
+                                        }
+                                    } else {
+                                        SlackMessagingActions.parsePostMessageResponse(response.responseBody)
+                                            .onSuccess {
+                                                slackMessageStatusConnectorId = connector.id
+                                                slackMessageStatus = "Slack confirmed the message was sent."
+                                                slackMessageText = ""
+                                                slackMessageDeliveryUncertain = false
+                                                slackMessageReviewConnectorId = null
+                                            }
+                                            .onFailure { error ->
+                                                if (error !is SlackMessageRejectedException) {
+                                                    slackMessageDeliveryUncertain = true
+                                                    slackMessageError = "Slack returned an unrecognized result. Check the conversation before retrying."
+                                                } else {
+                                                    slackMessageError = error.message
+                                                        ?: "Slack did not accept the message."
+                                                }
+                                            }
+                                    }
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (error: Exception) {
+                                    slackMessageError = error.message
+                                        ?: "The Slack message request could not be completed."
+                                } finally {
+                                    slackMessageSending = false
+                                }
+                            }
+                        }
+                    ) {
+                        if (slackMessageSending) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
+                        Text(when {
+                            slackMessageSending -> "Sending..."
+                            slackMessageDeliveryUncertain -> "Delivery unconfirmed"
+                            else -> "Send this message"
+                        })
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        enabled = !slackMessageSending,
+                        onClick = { slackMessageReviewConnectorId = null }
+                    ) { Text("Cancel") }
                 }
             )
         }
