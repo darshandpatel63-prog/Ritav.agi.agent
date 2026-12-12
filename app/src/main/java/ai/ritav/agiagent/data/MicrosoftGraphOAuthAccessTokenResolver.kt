@@ -43,6 +43,13 @@ object MicrosoftGraphOAuthAccessTokenResolver {
                     hasRefreshToken = connector.oauthHasRefreshToken
                 )
                 val metadata = OAuthTokenVault.readMetadata(vault, connector.id, fallback)
+                val hasUserReadGrant = metadata.grantedScopes.any {
+                    it.equals(MicrosoftGraphDeviceOAuth.USER_READ_SCOPE, ignoreCase = true) ||
+                        it.endsWith("/${MicrosoftGraphDeviceOAuth.USER_READ_SCOPE}", ignoreCase = true)
+                }
+                if (!hasUserReadGrant) {
+                    return Result.failure(OAuthReauthorizationRequiredException("Microsoft Graph connector is missing the delegated User.Read grant. Reauthorize Microsoft Graph."))
+                }
                 val accessToken = OAuthTokenVault.readAccessToken(vault, connector.id)?.trim()
                 if (!shouldRefreshAccessToken(metadata.expiresAtEpochMs, nowEpochMs) && !accessToken.isNullOrBlank()) {
                     return Result.success(accessToken)
