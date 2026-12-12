@@ -82,6 +82,7 @@ import ai.ritav.agiagent.data.SlackOAuthClient
 import ai.ritav.agiagent.data.SlackOAuthScope
 import ai.ritav.agiagent.data.GitLabOAuthCallbackBus
 import ai.ritav.agiagent.data.GitLabOAuthClient
+import ai.ritav.agiagent.data.GitLabOAuthRevocation
 import ai.ritav.agiagent.data.GitLabOAuthScope
 import ai.ritav.agiagent.data.SlackReadOnlyAction
 import ai.ritav.agiagent.data.SlackReadOnlyActions
@@ -137,6 +138,7 @@ fun IntegrationsHubDialog(
     onConnectGitHubDeviceAuthorization: suspend (String, GitHubDeviceAuthorization, (Long) -> Unit, String?) -> Result<Unit>,
     onRefreshGitHubOAuth: (String) -> Unit,
     onConfirmGitHubRemoteRevocation: (String) -> Unit,
+    onConfirmGitLabRemoteRevocation: (String) -> Unit,
     onConnectSlackOAuth: suspend (String, String, String, String, String?) -> Result<Unit>,
     onConnectGitLabOAuth: suspend (String, String, String, String, String?) -> Result<Unit>,
     onConfirmSlackAccessTokenRevocation: (String) -> Unit,
@@ -182,6 +184,8 @@ fun IntegrationsHubDialog(
     var githubDeviceError by remember { mutableStateOf<String?>(null) }
     var githubRemoteRevokeConnectorId by remember { mutableStateOf<String?>(null) }
     var githubRemoteRevokeError by remember { mutableStateOf<String?>(null) }
+    var gitLabRemoteRevokeConnectorId by remember { mutableStateOf<String?>(null) }
+    var gitLabRemoteRevokeError by remember { mutableStateOf<String?>(null) }
 
     // Slack OAuth PKCE state is memory-only. Neither verifier nor callback code is persisted.
     var slackClientId by remember { mutableStateOf("") }
@@ -1244,11 +1248,43 @@ fun IntegrationsHubDialog(
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        runCatching {
+                                                            context.startActivity(
+                                                                Intent(
+                                                                    Intent.ACTION_VIEW,
+                                                                    Uri.parse(GitLabOAuthRevocation.authorizationSettingsUrl())
+                                                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                            )
+                                                        }.onSuccess {
+                                                            gitLabRemoteRevokeError = null
+                                                        }.onFailure {
+                                                            gitLabRemoteRevokeError = "Could not open GitLab. Visit the official Authorized applications settings in your browser."
+                                                        }
+                                                    },
+                                                    enabled = !isTesting,
+                                                    modifier = Modifier.testTag("open_gitlab_oauth_settings_${conn.id}"),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                                ) {
+                                                    Text("Open GitLab access settings", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = { gitLabRemoteRevokeConnectorId = conn.id },
+                                                    enabled = !isTesting,
+                                                    modifier = Modifier.testTag("confirm_gitlab_remote_revoke_${conn.id}"),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                                ) {
+                                                    Text("I've revoked access on GitLab", style = MaterialTheme.typography.labelSmall)
+                                                }
                                                 Text(
-                                                    "Deleting this connector removes local credentials only. Revoke the Ritav application separately in GitLab Settings > Applications.",
+                                                    "GitLab must revoke this OAuth application in Authorized applications first. Ritav cannot verify the remote change; the confirmation below only removes saved local access.",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = SolarAmber
                                                 )
+                                                gitLabRemoteRevokeError?.let { message ->
+                                                    Text(message, style = MaterialTheme.typography.labelSmall, color = BiolumCoral)
+                                                }
                                             }
                                             if (conn.usesOAuthTokens && conn.preset == BuiltInConnectorPreset.SLACK_WEB_API) {
                                                 OutlinedButton(
@@ -2335,6 +2371,34 @@ fun IntegrationsHubDialog(
                 },
                 dismissButton = {
                     TextButton(onClick = { githubRemoteRevokeConnectorId = null }) { Text("Cancel") }
+                }
+            )
+        }
+    }
+
+    gitLabRemoteRevokeConnectorId?.let { connectorId ->
+        savedIntegrations.firstOrNull {
+            it.id == connectorId && it.usesOAuthTokens &&
+                it.preset == BuiltInConnectorPreset.GITLAB
+        }?.let { connector ->
+            AlertDialog(
+                onDismissRequest = { gitLabRemoteRevokeConnectorId = null },
+                title = { Text("Confirm GitLab access revocation") },
+                text = {
+                    Text(
+                        "Only continue after GitLab's Authorized applications list shows the OAuth application you registered for Ritav as revoked. GitLab must perform this provider-side action; Ritav cannot independently verify it. Continuing removes this local connector and wipes its access token, refresh token and expiry metadata."
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            onConfirmGitLabRemoteRevocation(connector.id)
+                            gitLabRemoteRevokeConnectorId = null
+                        }
+                    ) { Text("Confirm and remove locally") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { gitLabRemoteRevokeConnectorId = null }) { Text("Cancel") }
                 }
             )
         }

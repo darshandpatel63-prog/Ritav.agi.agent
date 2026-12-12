@@ -1967,7 +1967,8 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteIntegrationConnector(
         connectorId: String,
         remoteRevocationConfirmed: Boolean = false,
-        slackAccessTokenRevoked: Boolean = false
+        slackAccessTokenRevoked: Boolean = false,
+        gitLabRemoteRevocationConfirmed: Boolean = false
     ) {
         val project = _uiState.value.activeProject ?: return
         val existing = _uiState.value.workspace.savedIntegrations.firstOrNull {
@@ -1990,7 +1991,21 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             showBanner("Slack token-revocation confirmation is only valid for a saved Slack OAuth connector.")
             return
         }
-        if (remoteRevocationConfirmed && slackAccessTokenRevoked) {
+        if (gitLabRemoteRevocationConfirmed && (
+                !existing.usesOAuthTokens ||
+                    existing.preset != BuiltInConnectorPreset.GITLAB
+            )
+        ) {
+            showBanner("GitLab revocation confirmation is only valid for a saved GitLab OAuth connector.")
+            return
+        }
+
+        val revocationConfirmationCount = listOf(
+            remoteRevocationConfirmed,
+            slackAccessTokenRevoked,
+            gitLabRemoteRevocationConfirmed
+        ).count { it }
+        if (revocationConfirmationCount > 1) {
             showBanner("Choose only one provider-specific revocation confirmation.")
             return
         }
@@ -2002,6 +2017,8 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                 "User confirmed GitHub OAuth authorization was revoked in GitHub settings; removed the connector and wiped local OAuth credentials."
             slackAccessTokenRevoked ->
                 "Slack auth.revoke confirmed revocation of one current access token; removed the local connector and wiped local access/refresh credentials. The Slack workspace app installation remains installed."
+            gitLabRemoteRevocationConfirmed ->
+                "User confirmed GitLab OAuth authorization was revoked in GitLab Authorized applications; removed the connector and wiped local OAuth credentials. Remote state was not independently verified."
             existing.usesOAuthTokens ->
                 "Removed local OAuth connector and wiped local credentials; this action does not revoke provider authorization."
             else ->
@@ -2021,6 +2038,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                         provenance = when {
                             remoteRevocationConfirmed -> "User-confirmed GitHub Settings + KeystoreSecretVault"
                             slackAccessTokenRevoked -> "Slack auth.revoke + KeystoreSecretVault"
+                            gitLabRemoteRevocationConfirmed -> "User-confirmed GitLab Authorized applications + KeystoreSecretVault"
                             else -> "KeystoreSecretVault"
                         },
                         timestampMs = System.currentTimeMillis()
@@ -2034,6 +2052,8 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                     "GitHub authorization marked as user-revoked; local connector and tokens wiped."
                 slackAccessTokenRevoked ->
                     "Slack confirmed the current access token was revoked. Local access/refresh tokens removed; workspace app remains installed."
+                gitLabRemoteRevocationConfirmed ->
+                    "GitLab authorization marked as user-revoked; local connector and tokens wiped. GitLab state was not independently verified."
                 else ->
                     "Deleted '${existing.name}' & wiped Keystore secret."
             }

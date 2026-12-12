@@ -109,6 +109,8 @@ def verify_personal_host_security() -> list[str]:
     oauth_token_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/OAuthTokenClient.kt"
     github_device_oauth_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/GitHubDeviceOAuth.kt"
     github_oauth_revocation_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/GitHubOAuthRevocation.kt"
+    gitlab_oauth_revocation_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/GitLabOAuthRevocation.kt"
+    gitlab_oauth_revocation_test_path = ROOT / "app/src/test/java/ai/ritav/agiagent/data/GitLabOAuthRevocationTest.kt"
     github_oauth_resolver_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/GitHubOAuthAccessTokenResolver.kt"
     connector_model_path = ROOT / "app/src/main/java/ai/ritav/agiagent/domain/Models.kt"
     personal_client = personal_client_path.read_text(encoding="utf-8", errors="ignore") if personal_client_path.exists() else ""
@@ -154,6 +156,8 @@ def verify_personal_host_security() -> list[str]:
     oauth_token = oauth_token_path.read_text(encoding="utf-8", errors="ignore") if oauth_token_path.exists() else ""
     github_device_oauth = github_device_oauth_path.read_text(encoding="utf-8", errors="ignore") if github_device_oauth_path.exists() else ""
     github_oauth_revocation = github_oauth_revocation_path.read_text(encoding="utf-8", errors="ignore") if github_oauth_revocation_path.exists() else ""
+    gitlab_oauth_revocation = gitlab_oauth_revocation_path.read_text(encoding="utf-8", errors="ignore") if gitlab_oauth_revocation_path.exists() else ""
+    gitlab_oauth_revocation_test = gitlab_oauth_revocation_test_path.read_text(encoding="utf-8", errors="ignore") if gitlab_oauth_revocation_test_path.exists() else ""
     github_oauth_resolver = github_oauth_resolver_path.read_text(encoding="utf-8", errors="ignore") if github_oauth_resolver_path.exists() else ""
     connector_model_source = connector_model_path.read_text(encoding="utf-8", errors="ignore") if connector_model_path.exists() else ""
     saved_connector_model = connector_model_source.partition("data class SavedIntegrationConnector")[2].partition("enum class LocalLlmBackend")[0]
@@ -387,6 +391,9 @@ def verify_personal_host_security() -> list[str]:
         "OAuth expiry metadata is verified in Keystore and removed on local revoke": "storeAndVerify(vault, expiresKey" in oauth_token and "storeAndVerify(vault, refreshExpiresKey" in oauth_token and "vault.wipeSecret(expiresKey(connectorId))" in oauth_token and "vault.wipeSecret(refreshExpiresKey(connectorId))" in oauth_token,
         "GitHub remote revoke opens only the official client-specific authorization settings page": "https://github.com/settings/connections/applications" in github_oauth_revocation and 'Regex("^[A-Za-z0-9._-]+$")' in github_oauth_revocation and "GitHubOAuthRevocation.authorizationSettingsUrl(conn.oauthClientId)" in integrations_ui,
         "GitHub remote revoke requires explicit owner confirmation before local credential wipe": "onConfirmGitHubRemoteRevocation(connector.id)" in integrations_ui and "remoteRevocationConfirmed" in viewmodel and "User confirmed GitHub OAuth authorization was revoked in GitHub settings" in viewmodel,
+        "GitLab remote revoke opens only the fixed official Authorized applications page": "https://gitlab.com/-/profile/applications" in gitlab_oauth_revocation and "GitLabOAuthRevocation.authorizationSettingsUrl()" in integrations_ui and "opensTheFixedOfficialAuthorizedApplicationsPage" in gitlab_oauth_revocation_test,
+        "GitLab remote revoke requires explicit owner confirmation before local credential wipe": "onConfirmGitLabRemoteRevocation(connector.id)" in integrations_ui and "gitLabRemoteRevocationConfirmed" in viewmodel and "User confirmed GitLab OAuth authorization was revoked in GitLab Authorized applications" in viewmodel and "gitLabRemoteRevocationConfirmed" in blueprint_graph,
+        "GitLab revocation confirmation rejects other providers and multiple confirmations": "existing.preset != BuiltInConnectorPreset.GITLAB" in viewmodel and "revocationConfirmationCount > 1" in viewmodel,
         "Ordinary local deletion clearly does not claim to revoke provider authorization": "this action does not revoke provider authorization" in viewmodel,
         "Slack OAuth uses fixed public-client endpoints and PKCE without a client secret": "https://slack.com/oauth/v2/authorize" in slack_oauth and "https://slack.com/api/oauth.v2.access" in slack_oauth and 'scopeParameterName = "user_scope"' in slack_oauth and "code_verifier" in oauth_token,
         "Slack OAuth callback is project-scoped and state-validated before token exchange": "SlackOAuthCallbackBus.callbackUris.collect" in integrations_ui and "OAuthPkce.validateCallback" in integrations_ui and "connectSlackOAuth" in viewmodel and 'android:path="/oauth/slack"' in manifest,

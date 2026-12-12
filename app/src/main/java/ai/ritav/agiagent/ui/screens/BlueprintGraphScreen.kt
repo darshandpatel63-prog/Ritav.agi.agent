@@ -1371,6 +1371,9 @@ fun BlueprintGraphScreen(
             onConfirmGitHubRemoteRevocation = {
                 viewModel.deleteIntegrationConnector(it, remoteRevocationConfirmed = true)
             },
+            onConfirmGitLabRemoteRevocation = {
+                viewModel.deleteIntegrationConnector(it, gitLabRemoteRevocationConfirmed = true)
+            },
             onConnectSlackOAuth = { clientId, redirectUri, code, verifier, reconnectConnectorId ->
                 viewModel.connectSlackOAuth(clientId, redirectUri, code, verifier, reconnectConnectorId)
             },
