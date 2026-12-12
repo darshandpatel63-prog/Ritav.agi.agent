@@ -85,6 +85,8 @@ import ai.ritav.agiagent.data.GitLabOAuthCallbackBus
 import ai.ritav.agiagent.data.GitLabOAuthClient
 import ai.ritav.agiagent.data.GitLabOAuthRevocation
 import ai.ritav.agiagent.data.GitLabOAuthScope
+import ai.ritav.agiagent.data.MicrosoftGraphDeviceAuthorization
+import ai.ritav.agiagent.data.MicrosoftGraphDeviceOAuth
 import ai.ritav.agiagent.data.SlackReadOnlyAction
 import ai.ritav.agiagent.data.SlackReadOnlyActions
 import ai.ritav.agiagent.data.SlackMessagingActions
@@ -142,6 +144,8 @@ fun IntegrationsHubDialog(
     onConfirmGitLabRemoteRevocation: (String) -> Unit,
     onConnectSlackOAuth: suspend (String, String, String, String, String?) -> Result<Unit>,
     onConnectGitLabOAuth: suspend (String, String, String, String, String?) -> Result<Unit>,
+    onRequestMicrosoftGraphDeviceAuthorization: suspend (String) -> Result<MicrosoftGraphDeviceAuthorization>,
+    onConnectMicrosoftGraphDeviceAuthorization: suspend (String, MicrosoftGraphDeviceAuthorization, (Long) -> Unit, String?) -> Result<Unit>,
     onConfirmSlackAccessTokenRevocation: (String) -> Unit,
     onConfirmSlackWorkspaceUninstall: (String) -> Unit,
     onExecuteConsoleRequest: suspend (UniversalApiRequest) -> UniversalApiResponse,
@@ -241,6 +245,16 @@ fun IntegrationsHubDialog(
     var gitLabConnectBusy by remember { mutableStateOf(false) }
     var gitLabConnectStatus by remember { mutableStateOf("") }
     var gitLabConnectError by remember { mutableStateOf<String?>(null) }
+
+    // Microsoft Graph device-code state is transient; device credentials never enter workspace state.
+    var microsoftGraphClientId by remember { mutableStateOf("") }
+    var microsoftGraphReconnectConnectorId by remember { mutableStateOf<String?>(null) }
+    var microsoftGraphPendingClientId by remember { mutableStateOf<String?>(null) }
+    var microsoftGraphPendingConnectorId by remember { mutableStateOf<String?>(null) }
+    var microsoftGraphAuthorization by remember { mutableStateOf<MicrosoftGraphDeviceAuthorization?>(null) }
+    var microsoftGraphConnectBusy by remember { mutableStateOf(false) }
+    var microsoftGraphConnectStatus by remember { mutableStateOf("") }
+    var microsoftGraphConnectError by remember { mutableStateOf<String?>(null) }
 
     // --- Tab 2: Live REST / GraphQL Console State ---
     var consoleMethod by remember { mutableStateOf("GET") }
@@ -491,6 +505,12 @@ fun IntegrationsHubDialog(
                                         gitLabPendingConnectorId = null
                                         gitLabPendingAuthorization = null
                                         gitLabPendingClientId = null
+                                        microsoftGraphAuthorization = null
+                                        microsoftGraphPendingClientId = null
+                                        microsoftGraphPendingConnectorId = null
+                                        microsoftGraphConnectError = null
+                                        microsoftGraphConnectStatus = ""
+                                        microsoftGraphReconnectConnectorId = null
                                         showAddForm = !showAddForm
                                     },
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
