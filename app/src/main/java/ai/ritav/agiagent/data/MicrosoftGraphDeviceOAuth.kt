@@ -187,7 +187,7 @@ object MicrosoftGraphDeviceOAuth {
             deviceCode.none { it.isWhitespace() || it.isISOControl() }) {
             "Microsoft device code is invalid."
         }
-        require(userCode.matches(Regex("^[A-Z0-9]{6,16}$"))) { "Microsoft user code is invalid." }
+        require(userCode.matches(Regex("^[A-Z0-9]{3,8}(?:-[A-Z0-9]{3,8})?$"))) { "Microsoft user code is invalid." }
         require(verificationUri == VERIFICATION_URI) { "Microsoft returned an unexpected device verification URL." }
         require(expiresIn in 60..MAX_DEVICE_LIFETIME_SECONDS) { "Microsoft device code expiry is invalid." }
         require(interval in 1..60) { "Microsoft device polling interval is invalid." }
@@ -247,7 +247,7 @@ object MicrosoftGraphDeviceOAuth {
 
     private fun validateClientId(clientId: String) {
         val normalized = clientId.trim()
-        require(normalized.matches(Regex("(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")) &&
+        require(normalized.matches(Regex("(?i)^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")) &&
             runCatching { UUID.fromString(normalized) }.isSuccess) {
             "Enter a valid Microsoft Entra Application (client) ID."
         }
