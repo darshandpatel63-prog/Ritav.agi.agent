@@ -35,6 +35,7 @@ class MicrosoftGraphDeviceOAuthTest {
         assertEquals(900L, authorization.expiresInSeconds)
         assertEquals(5L, authorization.intervalSeconds)
         assertFalse(authorization.toString().contains(deviceCode))
+        assertFalse(authorization.toString().contains("AB12CD34"))
     }
 
     @Test
