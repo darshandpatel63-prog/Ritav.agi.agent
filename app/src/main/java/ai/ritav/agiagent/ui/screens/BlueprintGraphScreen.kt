@@ -1380,6 +1380,12 @@ fun BlueprintGraphScreen(
             onConnectGitLabOAuth = { clientId, redirectUri, code, verifier, reconnectConnectorId ->
                 viewModel.connectGitLabOAuth(clientId, redirectUri, code, verifier, reconnectConnectorId)
             },
+            onRequestMicrosoftGraphDeviceAuthorization = { clientId ->
+                viewModel.requestMicrosoftGraphDeviceAuthorization(clientId)
+            },
+            onConnectMicrosoftGraphDeviceAuthorization = { clientId, authorization, onWaiting, reconnectConnectorId ->
+                viewModel.connectMicrosoftGraphDeviceAuthorization(clientId, authorization, onWaiting, reconnectConnectorId)
+            },
             onConfirmSlackAccessTokenRevocation = {
                 viewModel.revokeSlackOAuthAccessToken(it)
             },
