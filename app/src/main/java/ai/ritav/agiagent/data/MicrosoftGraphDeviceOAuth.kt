@@ -24,7 +24,7 @@ class MicrosoftGraphDeviceAuthorization internal constructor(
     val intervalSeconds: Long
 ) {
     override fun toString(): String =
-        "MicrosoftGraphDeviceAuthorization(deviceCode=<redacted>, userCode=$userCode, verificationUri=$verificationUri, expiresInSeconds=$expiresInSeconds, intervalSeconds=$intervalSeconds)"
+        "MicrosoftGraphDeviceAuthorization(deviceCode=<redacted>, userCode=<redacted>, verificationUri=$verificationUri, expiresInSeconds=$expiresInSeconds, intervalSeconds=$intervalSeconds)"
 }
 
 sealed interface MicrosoftGraphDevicePollResult {
