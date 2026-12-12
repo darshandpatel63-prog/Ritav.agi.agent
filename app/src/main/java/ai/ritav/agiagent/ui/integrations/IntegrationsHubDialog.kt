@@ -88,6 +88,7 @@ import ai.ritav.agiagent.data.SlackReadOnlyActions
 import ai.ritav.agiagent.data.SlackMessagingActions
 import ai.ritav.agiagent.data.TelegramMessagingActions
 import ai.ritav.agiagent.data.TelegramMessageRejectedException
+import ai.ritav.agiagent.data.DiscordMessagingActions
 import ai.ritav.agiagent.data.GitHubReadOnlyActions
 import ai.ritav.agiagent.data.GitLabReadOnlyAction
 import ai.ritav.agiagent.data.GitLabReadOnlyActions
@@ -212,6 +213,15 @@ fun IntegrationsHubDialog(
     var telegramMessageStatus by remember { mutableStateOf("") }
     var telegramMessageStatusConnectorId by remember { mutableStateOf<String?>(null) }
     var telegramMessageError by remember { mutableStateOf<String?>(null) }
+
+    // Discord webhook drafts and confirmation targets exist only in this dialog session.
+    var discordMessageText by remember { mutableStateOf("") }
+    var discordMessageReviewConnectorId by remember { mutableStateOf<String?>(null) }
+    var discordMessageSending by remember { mutableStateOf(false) }
+    var discordMessageDeliveryUncertain by remember { mutableStateOf(false) }
+    var discordMessageStatus by remember { mutableStateOf("") }
+    var discordMessageStatusConnectorId by remember { mutableStateOf<String?>(null) }
+    var discordMessageError by remember { mutableStateOf<String?>(null) }
 
     // GitLab PKCE state remains memory-only until a validated callback is exchanged.
     var gitLabClientId by remember { mutableStateOf("") }
@@ -1465,10 +1475,81 @@ fun IntegrationsHubDialog(
                                                     }
                                                 }
                                             }
+                                            if (conn.preset == BuiltInConnectorPreset.DISCORD_WEBHOOK) {
+                                                HorizontalDivider(color = glass.dockBorder)
+                                                Text(
+                                                    "Send a Discord webhook message",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = ElectricCyan,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Text(
+                                                    "Posts only to the channel configured by this saved webhook. Its URL token stays in Android Keystore; mention parsing is disabled. Generic Test Live and graph-node actions are disabled; use this owner-reviewed send flow.",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                OutlinedTextField(
+                                                    value = discordMessageText,
+                                                    onValueChange = {
+                                                        discordMessageText = it
+                                                        discordMessageError = null
+                                                    },
+                                                    label = { Text("Message") },
+                                                    minLines = 2,
+                                                    maxLines = 5,
+                                                    enabled = !discordMessageSending,
+                                                    modifier = Modifier.fillMaxWidth().testTag("discord_message_text")
+                                                )
+                                                Text(
+                                                    "${discordMessageText.length}/${DiscordMessagingActions.MAX_MESSAGE_LENGTH} characters",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                Button(
+                                                    onClick = {
+                                                        DiscordMessagingActions.buildExecuteBody(discordMessageText)
+                                                            .onSuccess {
+                                                                discordMessageError = null
+                                                                discordMessageDeliveryUncertain = false
+                                                                discordMessageReviewConnectorId = conn.id
+                                                            }.onFailure { error ->
+                                                                discordMessageError = error.message ?: "Review the Discord message."
+                                                            }
+                                                    },
+                                                    enabled = !isLocalOnly &&
+                                                        !isTesting &&
+                                                        !discordMessageSending &&
+                                                        !discordMessageDeliveryUncertain &&
+                                                        DiscordMessagingActions.canSendMessage(conn) &&
+                                                        discordMessageText.isNotBlank() &&
+                                                        discordMessageText.length <= DiscordMessagingActions.MAX_MESSAGE_LENGTH,
+                                                    modifier = Modifier.fillMaxWidth().testTag("discord_message_review")
+                                                ) {
+                                                    Text("Review message before sending")
+                                                }
+                                                if (discordMessageStatusConnectorId == conn.id && discordMessageStatus.isNotBlank()) {
+                                                    Text(discordMessageStatus, style = MaterialTheme.typography.labelSmall, color = VerifiedMint)
+                                                }
+                                                discordMessageError?.let {
+                                                    Text(it, style = MaterialTheme.typography.labelSmall, color = BiolumCoral)
+                                                }
+                                                if (discordMessageDeliveryUncertain) {
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            discordMessageDeliveryUncertain = false
+                                                            discordMessageError = "Check Discord first; reopen the review only if the message was not delivered."
+                                                        },
+                                                        enabled = !discordMessageSending && !isLocalOnly,
+                                                        modifier = Modifier.testTag("discord_message_retry_after_check")
+                                                    ) {
+                                                        Text("I checked Discord — allow another review", style = MaterialTheme.typography.labelSmall)
+                                                    }
+                                                }
+                                            }
                                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                 OutlinedButton(
                                                     onClick = { onTestConnector(conn.id) },
-                                                    enabled = !isTesting,
+                                                    enabled = !isTesting && conn.preset != BuiltInConnectorPreset.DISCORD_WEBHOOK,
                                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
                                                 ) {
                                                     if (isTesting) {
@@ -1493,6 +1574,7 @@ fun IntegrationsHubDialog(
                                                         )
                                                         onDismiss()
                                                     },
+                                                    enabled = conn.preset != BuiltInConnectorPreset.DISCORD_WEBHOOK,
                                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                                                     colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = Color.Black)
                                                 ) {
@@ -2535,6 +2617,132 @@ fun IntegrationsHubDialog(
                     TextButton(
                         enabled = !telegramMessageSending,
                         onClick = { telegramMessageReviewConnectorId = null }
+                    ) { Text("Cancel") }
+                }
+            )
+        }
+    }
+
+    discordMessageReviewConnectorId?.let { connectorId ->
+        savedIntegrations.firstOrNull {
+            it.id == connectorId && DiscordMessagingActions.canSendMessage(it)
+        }?.let { connector ->
+            AlertDialog(
+                onDismissRequest = {
+                    if (!discordMessageSending) discordMessageReviewConnectorId = null
+                },
+                title = { Text("Confirm Discord webhook message") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Webhook: ${connector.name}")
+                        Text("Target: the Discord channel selected when this webhook was created.")
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = glass.glassTop,
+                            border = BorderStroke(1.dp, glass.dockBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                discordMessageText,
+                                modifier = Modifier.padding(10.dp),
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 8,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            "Discord will receive this exact text. Mention notifications are disabled. Sending cannot be undone from Ritav.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SolarAmber
+                        )
+                        discordMessageError?.let {
+                            Text(it, style = MaterialTheme.typography.labelSmall, color = BiolumCoral)
+                        }
+                        if (discordMessageDeliveryUncertain) {
+                            Text(
+                                "No automatic retry will occur. Check Discord first to avoid a duplicate.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SolarAmber
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = !discordMessageSending && !isLocalOnly && !discordMessageDeliveryUncertain,
+                        onClick = {
+                            val body = DiscordMessagingActions.buildExecuteBody(discordMessageText).getOrElse {
+                                discordMessageError = it.message ?: "Review the Discord message."
+                                return@TextButton
+                            }
+                            scope.launch {
+                                discordMessageSending = true
+                                discordMessageError = null
+                                try {
+                                    val response = onExecuteConsoleRequest(
+                                        UniversalApiRequest(
+                                            url = DiscordMessagingActions.EXECUTE_PATH,
+                                            method = "POST",
+                                            queryParams = mapOf("wait" to "true"),
+                                            body = body,
+                                            connector = connector,
+                                            isLocalOnlyProject = isLocalOnly,
+                                            ownerConfirmedDiscordSend = true
+                                        )
+                                    )
+                                    if (!response.success) {
+                                        when {
+                                            response.httpCode == 0 || response.httpCode >= 500 -> {
+                                                discordMessageDeliveryUncertain = true
+                                                discordMessageError = "Discord delivery could not be confirmed. Check the channel before trying again."
+                                            }
+                                            response.httpCode == 429 -> {
+                                                discordMessageError = "Discord rate-limited this webhook. Wait before reviewing another send."
+                                            }
+                                            else -> {
+                                                discordMessageError = "Discord rejected this webhook message. Check the saved webhook and message length."
+                                            }
+                                        }
+                                    } else {
+                                        DiscordMessagingActions.parseExecuteResponse(response.responseBody)
+                                            .onSuccess {
+                                                discordMessageStatusConnectorId = connector.id
+                                                discordMessageStatus = "Discord confirmed the message was created."
+                                                discordMessageText = ""
+                                                discordMessageDeliveryUncertain = false
+                                                discordMessageReviewConnectorId = null
+                                            }
+                                            .onFailure {
+                                                discordMessageDeliveryUncertain = true
+                                                discordMessageError = "Discord returned an unrecognized receipt. Check the channel before retrying."
+                                            }
+                                    }
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (error: Exception) {
+                                    discordMessageDeliveryUncertain = true
+                                    discordMessageError = "Discord delivery could not be confirmed. Check the channel before retrying."
+                                } finally {
+                                    discordMessageSending = false
+                                }
+                            }
+                        }
+                    ) {
+                        if (discordMessageSending) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
+                        Text(when {
+                            discordMessageSending -> "Sending..."
+                            discordMessageDeliveryUncertain -> "Delivery unconfirmed"
+                            else -> "Send this message"
+                        })
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        enabled = !discordMessageSending,
+                        onClick = { discordMessageReviewConnectorId = null }
                     ) { Text("Cancel") }
                 }
             )

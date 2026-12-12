@@ -43,7 +43,9 @@ data class UniversalApiRequest(
     val isLocalOnlyProject: Boolean = true,
     val responseJsonPath: String = "",
     /** Set only by the explicit Integrations Hub Telegram review/confirm flow. */
-    val ownerConfirmedTelegramSend: Boolean = false
+    val ownerConfirmedTelegramSend: Boolean = false,
+    /** Set only by the explicit Integrations Hub Discord webhook review/confirm flow. */
+    val ownerConfirmedDiscordSend: Boolean = false
 )
 
 data class UniversalApiResponse(
@@ -392,6 +394,28 @@ object IntegrationConnectorEngine {
     }
 
     /**
+     * Only the Integrations Hub may authorize one plain-text Discord webhook send.
+     * Arbitrary routes, extra query options, headers, JSON fields and agent requests fail closed.
+     */
+    fun isOwnerConfirmedDiscordSend(request: UniversalApiRequest): Boolean {
+        val connector = request.connector ?: return false
+        return request.ownerConfirmedDiscordSend &&
+            !request.isLocalOnlyProject &&
+            request.method.trim().equals("POST", ignoreCase = true) &&
+            request.url.isBlank() &&
+            request.queryParams == mapOf("wait" to "true") &&
+            request.headers.isEmpty() &&
+            request.responseJsonPath.isBlank() &&
+            connector.enabled &&
+            !connector.usesOAuthTokens &&
+            connector.preset == BuiltInConnectorPreset.DISCORD_WEBHOOK &&
+            connector.authType == ConnectorAuthType.URL_PATH_TOKEN &&
+            isValidPathTokenTemplate(connector.baseUrl, BuiltInConnectorPreset.DISCORD_WEBHOOK) &&
+            DiscordMessagingActions.isSafeExecuteBody(request.body)
+    }
+
+
+    /**
      * A saved connector is a credential boundary. Its stored secret may only be sent
      * to the exact configured scheme, host, and port inside its owning project.
      */
@@ -448,6 +472,22 @@ object IntegrationConnectorEngine {
                 success = false,
                 errorMessage = "Blocked: Telegram sendMessage requires the Integrations Hub review and explicit owner confirmation.",
                 locationLabel = "Telegram Messaging Confirmation Guard"
+            )
+        }
+
+        val candidateDiscordUrl = resolveTargetUrl(request.url, connector).toHttpUrlOrNull()
+        val isDiscordWebhookExecute = candidateDiscordUrl?.let {
+            it.host == "discord.com" &&
+                it.pathSegments.size >= 3 &&
+                it.pathSegments[0] == "api" &&
+                it.pathSegments[1] == "webhooks"
+        } == true
+        val approvedDiscordSend = isOwnerConfirmedDiscordSend(request)
+        if ((isDiscordWebhookExecute || request.ownerConfirmedDiscordSend) && !approvedDiscordSend) {
+            return@withContext UniversalApiResponse(
+                success = false,
+                errorMessage = "Blocked: Discord webhook sends require the Integrations Hub review and explicit owner confirmation.",
+                locationLabel = "Discord Webhook Messaging Confirmation Guard"
             )
         }
 

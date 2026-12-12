@@ -133,6 +133,20 @@ Ritav uses the existing owner-configured Telegram Bot connector. The bot token r
 Official reference:
 - https://core.telegram.org/bots/api#sendmessage
 
+## Discord incoming-webhook owner-confirmed text messaging
+
+Ritav uses one owner-configured Discord Incoming Webhook. Discord webhook URLs are credential-bearing endpoints: the saved connector stores only the fixed https://discord.com/api/webhooks/__RITAV_SECRET_PATH__ placeholder, and the webhook ID/token are held in Android Keystore and expanded only in memory at dispatch.
+
+- The only dedicated outbound action is POST to the saved webhook's exact base path with the fixed wait=true query. Ritav does not accept a caller-provided channel, thread, route, URL, webhook username/avatar override, TTS flag, embed, file, poll, component or arbitrary JSON. Generic Test Live and graph-node actions are disabled for this connector.
+- The Integrations Hub accepts 1–2,000 characters of plain text. The request always includes allowed_mentions: { parse: [] }, so the action does not trigger @everyone, role or user mention parsing.
+- Every message requires two direct user actions: Review message before sending, then Send this message in a confirmation dialog showing the saved webhook and exact message. LOCAL-ONLY projects block the send. Agent and workflow execution cannot invoke this UI flow.
+- The connector dispatcher denies requests targeting Discord webhook endpoints unless the dedicated in-memory owner-confirmation bit is present together with the enabled official Discord webhook connector, fixed POST, blank relative route, exact wait=true query, no custom headers, and the narrowly validated plain-text JSON body. Generic REST, agent and workflow requests do not receive this bit and are rejected.
+- Ritav uses Discord's wait=true behavior so a successful response contains the created Message object. Only a bounded response with a valid positive message snowflake is treated as server-confirmed. A connection loss, 5xx or unrecognized receipt is ambiguous and is not retried automatically; the owner must check the destination channel before explicitly reopening the review. A 429 is shown as a rate-limit rejection and is not automatically retried.
+- The saved webhook determines the destination channel. Discord's documentation specifies that incoming webhooks can post to their configured channel and that wait=true returns the created message body; the content limit is 2,000 characters. Ritav does not enumerate channels, read message history, create/delete/modify webhooks, send media or schedule/bulk-send messages in this increment.
+
+Official reference:
+- https://docs.discord.com/developers/resources/webhook#execute-webhook
+
 ## GitLab OAuth PKCE (mobile public client)
 
 Ritav supports GitLab.com OAuth through Authorization Code + PKCE (S256), which GitLab recommends for client applications. Existing GitLab connectors can be reauthorized in place, retaining their connector ID and project association. The owner registers an OAuth application in GitLab and supplies its public Application ID; Ritav never requests or embeds the client secret.
