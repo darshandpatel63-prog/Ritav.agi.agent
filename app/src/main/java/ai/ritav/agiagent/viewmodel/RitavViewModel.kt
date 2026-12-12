@@ -24,6 +24,8 @@ import ai.ritav.agiagent.data.GitHubDeviceAuthorization
 import ai.ritav.agiagent.data.GitHubDeviceOAuth
 import ai.ritav.agiagent.data.SlackOAuthClient
 import ai.ritav.agiagent.data.GitLabOAuthClient
+import ai.ritav.agiagent.data.MicrosoftGraphDeviceAuthorization
+import ai.ritav.agiagent.data.MicrosoftGraphDeviceOAuth
 import ai.ritav.agiagent.data.OAuthTokenVault
 import ai.ritav.agiagent.data.OAuthTokenSet
 import ai.ritav.agiagent.data.OAuthReauthorizationRequiredException
@@ -1677,6 +1679,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             BuiltInConnectorPreset.GITHUB -> "oauth_github_\${UUID.randomUUID().toString().take(8)}"
             BuiltInConnectorPreset.SLACK_WEB_API -> "oauth_slack_\${UUID.randomUUID().toString().take(8)}"
             BuiltInConnectorPreset.GITLAB -> "oauth_gitlab_\${UUID.randomUUID().toString().take(8)}"
+            BuiltInConnectorPreset.MICROSOFT_GRAPH -> "oauth_msgraph_${UUID.randomUUID().toString().take(8)}"
             else -> return Result.failure(IllegalArgumentException("This provider does not support mobile OAuth reauthorization."))
         }
         val metadata = OAuthTokenVault.store(
@@ -1691,6 +1694,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             BuiltInConnectorPreset.GITHUB -> "GitHub"
             BuiltInConnectorPreset.SLACK_WEB_API -> "Slack"
             BuiltInConnectorPreset.GITLAB -> "GitLab"
+            BuiltInConnectorPreset.MICROSOFT_GRAPH -> "Microsoft Graph"
             else -> "OAuth provider"
         }
         val now = System.currentTimeMillis()
@@ -1701,6 +1705,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                 BuiltInConnectorPreset.GITHUB -> "GitHub (\${project.name})"
                 BuiltInConnectorPreset.SLACK_WEB_API -> "Slack user (\${project.name})"
                 BuiltInConnectorPreset.GITLAB -> "GitLab (\${project.name})"
+                BuiltInConnectorPreset.MICROSOFT_GRAPH -> "Microsoft Graph (${project.name})"
                 else -> providerName
             },
             preset = preset,
@@ -1847,6 +1852,45 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
         return saveOAuthConnectorGrant(
             projectId = project.id,
             preset = BuiltInConnectorPreset.GITLAB,
+            clientId = clientId,
+            tokens = tokens,
+            reconnectConnectorId = reconnectConnectorId
+        )
+    }
+
+    suspend fun requestMicrosoftGraphDeviceAuthorization(
+        clientId: String
+    ): Result<MicrosoftGraphDeviceAuthorization> {
+        val project = _uiState.value.activeProject
+            ?: return Result.failure(IllegalStateException("Select a project before connecting Microsoft Graph."))
+        if (project.isLocalOnly) {
+            return Result.failure(IllegalStateException("Microsoft Graph OAuth is blocked while this project is LOCAL-ONLY."))
+        }
+        if (clientId.isBlank()) {
+            return Result.failure(IllegalArgumentException("Enter your Microsoft Entra Application (client) ID."))
+        }
+        return MicrosoftGraphDeviceOAuth.requestDeviceAuthorization(clientId.trim())
+    }
+
+    suspend fun connectMicrosoftGraphDeviceAuthorization(
+        clientId: String,
+        authorization: MicrosoftGraphDeviceAuthorization,
+        onWaiting: (Long) -> Unit,
+        reconnectConnectorId: String? = null
+    ): Result<Unit> {
+        val project = _uiState.value.activeProject
+            ?: return Result.failure(IllegalStateException("Select a project before connecting Microsoft Graph."))
+        if (project.isLocalOnly) {
+            return Result.failure(IllegalStateException("Microsoft Graph OAuth is blocked while this project is LOCAL-ONLY."))
+        }
+        if (clientId.isBlank()) {
+            return Result.failure(IllegalArgumentException("Enter your Microsoft Entra Application (client) ID."))
+        }
+        val tokens = MicrosoftGraphDeviceOAuth.awaitAuthorization(clientId.trim(), authorization, onWaiting)
+            .getOrElse { return Result.failure(it) }
+        return saveOAuthConnectorGrant(
+            projectId = project.id,
+            preset = BuiltInConnectorPreset.MICROSOFT_GRAPH,
             clientId = clientId,
             tokens = tokens,
             reconnectConnectorId = reconnectConnectorId
