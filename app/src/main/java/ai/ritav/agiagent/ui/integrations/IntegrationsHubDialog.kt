@@ -79,6 +79,7 @@ import ai.ritav.agiagent.data.OAuthPkce
 import ai.ritav.agiagent.data.OAuthPkceSession
 import ai.ritav.agiagent.data.SlackOAuthCallbackBus
 import ai.ritav.agiagent.data.SlackOAuthClient
+import ai.ritav.agiagent.data.SlackWorkspaceUninstall
 import ai.ritav.agiagent.data.SlackOAuthScope
 import ai.ritav.agiagent.data.GitLabOAuthCallbackBus
 import ai.ritav.agiagent.data.GitLabOAuthClient
@@ -142,6 +143,7 @@ fun IntegrationsHubDialog(
     onConnectSlackOAuth: suspend (String, String, String, String, String?) -> Result<Unit>,
     onConnectGitLabOAuth: suspend (String, String, String, String, String?) -> Result<Unit>,
     onConfirmSlackAccessTokenRevocation: (String) -> Unit,
+    onConfirmSlackWorkspaceUninstall: (String) -> Unit,
     onExecuteConsoleRequest: suspend (UniversalApiRequest) -> UniversalApiResponse,
     onFetchOpenApiUrl: suspend (String) -> Result<ParsedOpenApiSpec>,
     onSpawnHttpNode: (
@@ -198,6 +200,8 @@ fun IntegrationsHubDialog(
     var slackConnectStatus by remember { mutableStateOf("") }
     var slackConnectError by remember { mutableStateOf<String?>(null) }
     var slackAccessRevokeConnectorId by remember { mutableStateOf<String?>(null) }
+    var slackWorkspaceUninstallConnectorId by remember { mutableStateOf<String?>(null) }
+    var slackWorkspaceUninstallError by remember { mutableStateOf<String?>(null) }
     // Outbound Slack drafts and confirmation targets exist only in this dialog session.
     var slackMessageChannelInput by remember { mutableStateOf("") }
     var slackMessageText by remember { mutableStateOf("") }
@@ -1417,10 +1421,42 @@ fun IntegrationsHubDialog(
                                                     Text("Revoke Slack access token", style = MaterialTheme.typography.labelSmall)
                                                 }
                                                 Text(
-                                                    "Slack revokes one access token only. The workspace app installation remains; Ritav also wipes its local access and refresh credentials after Slack confirms.",
+                                                    "Slack revokes one access token only. For complete workspace removal, use Slack's Manage apps page and remove Ritav there. After Slack confirms the uninstall in its UI, return here and confirm so Ritav can wipe local OAuth credentials.",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = SolarAmber
                                                 )
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        runCatching {
+                                                            context.startActivity(
+                                                                Intent(
+                                                                    Intent.ACTION_VIEW,
+                                                                    Uri.parse(SlackWorkspaceUninstall.manageAppsUrl())
+                                                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                            )
+                                                        }.onSuccess {
+                                                            slackWorkspaceUninstallError = null
+                                                        }.onFailure {
+                                                            slackWorkspaceUninstallError = "Could not open Slack. Use your workspace name > Tools & settings > Manage apps > Installed Apps."
+                                                        }
+                                                    },
+                                                    enabled = !isTesting,
+                                                    modifier = Modifier.testTag("open_slack_manage_apps_${conn.id}"),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                                ) {
+                                                    Text("Open Slack Manage Apps", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = { slackWorkspaceUninstallConnectorId = conn.id },
+                                                    enabled = !isTesting,
+                                                    modifier = Modifier.testTag("confirm_slack_workspace_uninstall_${conn.id}"),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                                ) {
+                                                    Text("I've removed Ritav from Slack", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                                slackWorkspaceUninstallError?.let {
+                                                    Text(it, style = MaterialTheme.typography.labelSmall, color = BiolumCoral)
+                                                }
                                             }
                                             if (conn.preset == BuiltInConnectorPreset.TELEGRAM_BOT) {
                                                 HorizontalDivider(color = glass.dockBorder)
@@ -2427,6 +2463,34 @@ fun IntegrationsHubDialog(
                 },
                 dismissButton = {
                     TextButton(onClick = { slackAccessRevokeConnectorId = null }) { Text("Cancel") }
+                }
+            )
+        }
+    }
+
+    slackWorkspaceUninstallConnectorId?.let { connectorId ->
+        savedIntegrations.firstOrNull {
+            it.id == connectorId && it.usesOAuthTokens &&
+                it.preset == BuiltInConnectorPreset.SLACK_WEB_API
+        }?.let { connector ->
+            AlertDialog(
+                onDismissRequest = { slackWorkspaceUninstallConnectorId = null },
+                title = { Text("Confirm Slack workspace app removal") },
+                text = {
+                    Text(
+                        "Only continue after Slack shows the Ritav app has been removed from the correct workspace: workspace name > Tools & settings > Manage apps > Installed Apps > Ritav > App Details > Configuration > Remove App. Some workspaces require a Workspace Owner or app manager. This browser action is not independently verified by Ritav. Continuing removes this local connector and wipes its access token, refresh token and expiry metadata."
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            onConfirmSlackWorkspaceUninstall(connector.id)
+                            slackWorkspaceUninstallConnectorId = null
+                        }
+                    ) { Text("Confirm removed and wipe locally") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { slackWorkspaceUninstallConnectorId = null }) { Text("Cancel") }
                 }
             )
         }

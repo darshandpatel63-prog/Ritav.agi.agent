@@ -111,6 +111,8 @@ def verify_personal_host_security() -> list[str]:
     github_oauth_revocation_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/GitHubOAuthRevocation.kt"
     gitlab_oauth_revocation_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/GitLabOAuthRevocation.kt"
     gitlab_oauth_revocation_test_path = ROOT / "app/src/test/java/ai/ritav/agiagent/data/GitLabOAuthRevocationTest.kt"
+    slack_workspace_uninstall_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/SlackWorkspaceUninstall.kt"
+    slack_workspace_uninstall_test_path = ROOT / "app/src/test/java/ai/ritav/agiagent/data/SlackWorkspaceUninstallTest.kt"
     github_oauth_resolver_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/GitHubOAuthAccessTokenResolver.kt"
     connector_model_path = ROOT / "app/src/main/java/ai/ritav/agiagent/domain/Models.kt"
     personal_client = personal_client_path.read_text(encoding="utf-8", errors="ignore") if personal_client_path.exists() else ""
@@ -158,6 +160,8 @@ def verify_personal_host_security() -> list[str]:
     github_oauth_revocation = github_oauth_revocation_path.read_text(encoding="utf-8", errors="ignore") if github_oauth_revocation_path.exists() else ""
     gitlab_oauth_revocation = gitlab_oauth_revocation_path.read_text(encoding="utf-8", errors="ignore") if gitlab_oauth_revocation_path.exists() else ""
     gitlab_oauth_revocation_test = gitlab_oauth_revocation_test_path.read_text(encoding="utf-8", errors="ignore") if gitlab_oauth_revocation_test_path.exists() else ""
+    slack_workspace_uninstall = slack_workspace_uninstall_path.read_text(encoding="utf-8", errors="ignore") if slack_workspace_uninstall_path.exists() else ""
+    slack_workspace_uninstall_test = slack_workspace_uninstall_test_path.read_text(encoding="utf-8", errors="ignore") if slack_workspace_uninstall_test_path.exists() else ""
     github_oauth_resolver = github_oauth_resolver_path.read_text(encoding="utf-8", errors="ignore") if github_oauth_resolver_path.exists() else ""
     connector_model_source = connector_model_path.read_text(encoding="utf-8", errors="ignore") if connector_model_path.exists() else ""
     saved_connector_model = connector_model_source.partition("data class SavedIntegrationConnector")[2].partition("enum class LocalLlmBackend")[0]
@@ -391,6 +395,9 @@ def verify_personal_host_security() -> list[str]:
         "OAuth expiry metadata is verified in Keystore and removed on local revoke": "storeAndVerify(vault, expiresKey" in oauth_token and "storeAndVerify(vault, refreshExpiresKey" in oauth_token and "vault.wipeSecret(expiresKey(connectorId))" in oauth_token and "vault.wipeSecret(refreshExpiresKey(connectorId))" in oauth_token,
         "GitHub remote revoke opens only the official client-specific authorization settings page": "https://github.com/settings/connections/applications" in github_oauth_revocation and 'Regex("^[A-Za-z0-9._-]+$")' in github_oauth_revocation and "GitHubOAuthRevocation.authorizationSettingsUrl(conn.oauthClientId)" in integrations_ui,
         "GitHub remote revoke requires explicit owner confirmation before local credential wipe": "onConfirmGitHubRemoteRevocation(connector.id)" in integrations_ui and "remoteRevocationConfirmed" in viewmodel and "User confirmed GitHub OAuth authorization was revoked in GitHub settings" in viewmodel,
+        "Slack workspace uninstall opens only the fixed official Manage Apps page": "https://slack.com/apps/manage" in slack_workspace_uninstall and "SlackWorkspaceUninstall.manageAppsUrl()" in integrations_ui and "opensTheFixedOfficialManageAppsPage" in slack_workspace_uninstall_test,
+        "Slack workspace uninstall requires explicit owner confirmation before local credential wipe": "onConfirmSlackWorkspaceUninstall(connector.id)" in integrations_ui and "slackWorkspaceUninstallConfirmed" in viewmodel and "User confirmed the Ritav app was removed from the Slack workspace" in viewmodel and "slackWorkspaceUninstallConfirmed" in blueprint_graph,
+        "Slack uninstall confirmation rejects other providers and multiple confirmations": "existing.preset != BuiltInConnectorPreset.SLACK_WEB_API" in viewmodel and "revocationConfirmationCount" in viewmodel and "slackWorkspaceUninstallConfirmed" in viewmodel,
         "GitLab remote revoke opens only the fixed official Authorized applications page": "https://gitlab.com/-/profile/applications" in gitlab_oauth_revocation and "GitLabOAuthRevocation.authorizationSettingsUrl()" in integrations_ui and "opensTheFixedOfficialAuthorizedApplicationsPage" in gitlab_oauth_revocation_test,
         "GitLab remote revoke requires explicit owner confirmation before local credential wipe": "onConfirmGitLabRemoteRevocation(connector.id)" in integrations_ui and "gitLabRemoteRevocationConfirmed" in viewmodel and "User confirmed GitLab OAuth authorization was revoked in GitLab Authorized applications" in viewmodel and "gitLabRemoteRevocationConfirmed" in blueprint_graph,
         "GitLab revocation confirmation rejects other providers and multiple confirmations": "existing.preset != BuiltInConnectorPreset.GITLAB" in viewmodel and "revocationConfirmationCount > 1" in viewmodel,
