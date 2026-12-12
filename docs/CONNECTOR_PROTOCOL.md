@@ -73,9 +73,9 @@ The provider-neutral OAuth foundation includes Authorization Code + PKCE (S256),
 - Access and refresh tokens are written through Android Keystore and immediately read back for verification. Token values are not added to Room, connector metadata or workspace exports.
 - Refresh responses may omit a replacement refresh token. During ordinary refresh, callers retain the old Keystore value unless the provider returns a rotated token; persist a rotated token before discarding the prior one. A new user-authorized grant is different: it replaces the previous grant and clears an old refresh token when the new grant does not include one.
 - Expiry and granted scopes are returned as non-secret metadata. Known provider errors (`invalid_grant`, `invalid_refresh_token`, `bad_refresh_token`, `token_revoked`, `revoked_token`, `token_expired`) become a fixed reauthorization-required result; provider response bodies and arbitrary error descriptions are not exposed. Other refresh failures remain retryable and are not treated as revoked consent.
-- The Integrations Hub provides a reauthorization action for GitHub, Slack and GitLab. It updates the original connector ID and project association, stores the new grant only after Keystore read-back verification, and keeps the PKCE verifier and reauthorization target ID in transient UI state. Local deletion removes stored credentials; remote revocation remains provider-specific and must never be claimed without verified or explicitly user-confirmed action.
+- The Integrations Hub provides in-place reauthorization for GitHub, Slack, GitLab and Microsoft Graph. It preserves the original connector ID and project association and stores the new grant only after Keystore read-back verification. PKCE verifier/callback state and device-code authorization state remain transient in the UI. Local deletion removes stored credentials; remote revocation remains provider-specific and must never be claimed without verified or explicitly user-confirmed action.
 
-These are protocol and transport primitives, not a complete provider OAuth integration. Provider registrations, consent UI, browser launch, reviewed provider-specific endpoint definitions, wiring into connector permissions, automatic refresh scheduling, provider-specific revocation, and end-to-end tests remain required. Never let an agent or model choose or alter the token endpoint.
+The supported consent integrations are GitHub Device Flow, Slack public-client PKCE, GitLab.com public-client PKCE and Microsoft Graph Device Code. More provider consent flows, provider-specific revocation, and end-to-end provider/browser/device recovery tests remain required. Automatic refresh is demand-driven before a connector request, never a background schedule. Never let an agent or model choose or alter the token endpoint.
 
 ## GitHub OAuth Device Flow
 
@@ -94,6 +94,21 @@ Official references:
 - https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps
 - https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/best-practices-for-creating-an-oauth-app
 - https://docs.github.com/en/apps/oauth-apps/using-oauth-apps/reviewing-your-authorized-oauth-apps
+
+## Microsoft Graph OAuth Device Code (public client)
+
+Ritav supports Microsoft Graph delegated user access through Microsoft's Device Authorization Grant. The owner registers a Microsoft Entra application for a public/native client, enables the device-code public-client flow, and supplies only the Application (client) ID. Ritav does not embed or send a client secret.
+
+- Requests use only the fixed public-cloud `common` tenant endpoints: `https://login.microsoftonline.com/common/oauth2/v2.0/devicecode` and `https://login.microsoftonline.com/common/oauth2/v2.0/token`. The only accepted verification URL is `https://microsoft.com/devicelogin`; returned URLs are never opened unless they match this fixed value.
+- The initial delegated permission is `User.Read`, plus `offline_access` to request refresh credentials. No Mail, Files, Calendar, Teams or Chat scopes are requested. The current flow is intentionally limited to the authenticated user's profile and `GET /me`; broader Graph permissions require a separate least-privilege feature review.
+- Ritav displays Microsoft's one-time user code and opens the fixed verification page only after the owner taps the button. Polling starts only after a separate **I've Approved on Microsoft — Connect** action. Device codes remain in the authorization worker and are redacted from diagnostic string output; cancellation, denial, invalid code, slow-down and expiry are handled without exposing provider response bodies.
+- Token responses are bounded and must include a Bearer access token, expiry, a refresh token and the delegated `User.Read` scope before a connector is saved. Access/refresh credentials and expiry metadata are stored only through the Android Keystore vault.
+- The Microsoft Graph connector uses a per-connector refresh lock. Before an API request, an access token within 60 seconds of expiry is refreshed using the fixed token endpoint; rotated refresh credentials are verified in Keystore before the prior value is discarded. This is demand-driven, never a background job. A revoked/invalid grant requires owner reauthorization.
+- A new grant updates the selected Microsoft Graph connector in place and preserves its connector ID and project association. LOCAL-ONLY projects cannot request or complete the flow. No custom redirect URI or Android callback registration is involved because the device flow uses the owner-entered code.
+
+Official references:
+- https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-device-code
+- https://learn.microsoft.com/en-us/entra/identity-platform/scopes-oidc#the-offline_access-scope
 
 ## Slack OAuth PKCE (mobile public client)
 
