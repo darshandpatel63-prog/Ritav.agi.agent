@@ -924,6 +924,133 @@ fun IntegrationsHubDialog(
                                             if (microsoftGraphConnectStatus.isNotBlank()) Text(microsoftGraphConnectStatus, style = MaterialTheme.typography.labelSmall, color = VerifiedMint)
                                             microsoftGraphConnectError?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = BiolumCoral) }
                                         }
+                                        if (selectedPreset == BuiltInConnectorPreset.MICROSOFT_GRAPH) {
+                                            HorizontalDivider(color = glass.dockBorder)
+                                            Text("Microsoft Graph Device Code OAuth", style = MaterialTheme.typography.labelMedium, color = ElectricCyan, fontWeight = FontWeight.Bold)
+                                            Text(
+                                                "Register your Microsoft Entra application as a public client and enable device-code public-client flow. Enter only its Application (client) ID. Ritav never asks for a client secret.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = SolarAmber
+                                            )
+                                            OutlinedTextField(
+                                                value = microsoftGraphClientId,
+                                                onValueChange = { microsoftGraphClientId = it.trim() },
+                                                enabled = microsoftGraphAuthorization == null && !microsoftGraphConnectBusy,
+                                                label = { Text("Microsoft Entra Application (client) ID") },
+                                                singleLine = true,
+                                                modifier = Modifier.fillMaxWidth().testTag("microsoft_graph_oauth_client_id")
+                                            )
+                                            Text(
+                                                "Requested delegated permissions: User.Read + offline_access. This grants user-profile access only; Mail, Files, Calendar and Chat scopes are not requested.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            if (isLocalOnly) Text("Microsoft Graph OAuth is disabled because this project is LOCAL-ONLY.", style = MaterialTheme.typography.labelSmall, color = SolarAmber)
+                                            if (microsoftGraphReconnectConnectorId != null) Text("This authorization updates the selected Microsoft Graph connector in place.", style = MaterialTheme.typography.labelSmall, color = VerifiedMint)
+                                            Button(
+                                                onClick = {
+                                                    scope.launch {
+                                                        microsoftGraphConnectBusy = true
+                                                        microsoftGraphConnectError = null
+                                                        microsoftGraphConnectStatus = "Requesting a Microsoft verification code..."
+                                                        microsoftGraphAuthorization = null
+                                                        microsoftGraphPendingClientId = null
+                                                        microsoftGraphPendingConnectorId = microsoftGraphReconnectConnectorId
+                                                        val requestClientId = microsoftGraphClientId.trim()
+                                                        onRequestMicrosoftGraphDeviceAuthorization(requestClientId)
+                                                            .onSuccess { authorization ->
+                                                                microsoftGraphPendingClientId = requestClientId
+                                                                microsoftGraphAuthorization = authorization
+                                                                microsoftGraphConnectStatus = "Enter this code at Microsoft's official device sign-in page."
+                                                            }
+                                                            .onFailure { error ->
+                                                                microsoftGraphConnectError = error.message ?: "Could not start Microsoft Graph authorization."
+                                                                microsoftGraphConnectStatus = ""
+                                                                microsoftGraphPendingConnectorId = null
+                                                            }
+                                                        microsoftGraphConnectBusy = false
+                                                    }
+                                                },
+                                                enabled = !isLocalOnly && !microsoftGraphConnectBusy && microsoftGraphAuthorization == null && microsoftGraphClientId.isNotBlank(),
+                                                modifier = Modifier.fillMaxWidth().testTag("microsoft_graph_device_request")
+                                            ) { Text("Request Microsoft Verification Code") }
+                                            microsoftGraphAuthorization?.let { authorization ->
+                                                Surface(
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    color = SolarAmber.copy(alpha = 0.12f),
+                                                    border = BorderStroke(1.dp, SolarAmber.copy(alpha = 0.45f)),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                        Text("Your one-time Microsoft code", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                        Text(authorization.userCode, style = MaterialTheme.typography.headlineSmall, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                                                        Text("Expires in ${authorization.expiresInSeconds / 60} minutes • The device code stays private in memory.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                            OutlinedButton(
+                                                                onClick = {
+                                                                    val clipboard = context.getSystemService(ClipboardManager::class.java)
+                                                                    clipboard?.setPrimaryClip(ClipData.newPlainText("Microsoft verification code", authorization.userCode))
+                                                                    microsoftGraphConnectStatus = if (clipboard != null) "Verification code copied." else "Clipboard is unavailable."
+                                                                },
+                                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                                            ) { Text("Copy code", style = MaterialTheme.typography.labelSmall) }
+                                                            Button(
+                                                                onClick = {
+                                                                    runCatching {
+                                                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authorization.verificationUri)))
+                                                                    }.onFailure {
+                                                                        microsoftGraphConnectError = "Could not open Microsoft. Visit ${MicrosoftGraphDeviceOAuth.VERIFICATION_URI} manually."
+                                                                    }
+                                                                },
+                                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                                                colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = Color.Black)
+                                                            ) { Text("Open Microsoft", style = MaterialTheme.typography.labelSmall) }
+                                                        }
+                                                        Button(
+                                                            onClick = {
+                                                                scope.launch {
+                                                                    microsoftGraphConnectBusy = true
+                                                                    microsoftGraphConnectError = null
+                                                                    microsoftGraphConnectStatus = "Waiting for Microsoft approval..."
+                                                                    onConnectMicrosoftGraphDeviceAuthorization(
+                                                                        microsoftGraphPendingClientId.orEmpty(),
+                                                                        authorization,
+                                                                        { interval -> microsoftGraphConnectStatus = "Waiting for approval • next check in ${interval}s" },
+                                                                        microsoftGraphPendingConnectorId
+                                                                    ).onSuccess {
+                                                                        microsoftGraphAuthorization = null
+                                                                        microsoftGraphPendingClientId = null
+                                                                        microsoftGraphPendingConnectorId = null
+                                                                        microsoftGraphReconnectConnectorId = null
+                                                                        microsoftGraphClientId = ""
+                                                                        connSecret = ""
+                                                                        microsoftGraphConnectStatus = "Microsoft Graph authorization saved securely."
+                                                                        showAddForm = false
+                                                                    }.onFailure { error ->
+                                                                        microsoftGraphConnectError = error.message ?: "Microsoft Graph connection failed."
+                                                                    }
+                                                                    microsoftGraphConnectBusy = false
+                                                                }
+                                                            },
+                                                            enabled = !microsoftGraphConnectBusy,
+                                                            modifier = Modifier.fillMaxWidth().testTag("microsoft_graph_device_finish")
+                                                        ) { Text(if (microsoftGraphConnectBusy) "Waiting for approval..." else "I've Approved on Microsoft — Connect") }
+                                                        TextButton(
+                                                            onClick = {
+                                                                microsoftGraphAuthorization = null
+                                                                microsoftGraphPendingClientId = null
+                                                                microsoftGraphPendingConnectorId = null
+                                                                microsoftGraphConnectStatus = "Microsoft authorization cancelled locally."
+                                                                microsoftGraphConnectError = null
+                                                            },
+                                                            enabled = !microsoftGraphConnectBusy
+                                                        ) { Text("Cancel device flow") }
+                                                    }
+                                                }
+                                            }
+                                            if (microsoftGraphConnectStatus.isNotBlank()) Text(microsoftGraphConnectStatus, style = MaterialTheme.typography.labelSmall, color = VerifiedMint)
+                                            microsoftGraphConnectError?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = BiolumCoral) }
+                                        }
                                         if (selectedPreset == BuiltInConnectorPreset.GITLAB) {
                                             HorizontalDivider(color = glass.dockBorder)
                                             Text("GitLab OAuth 2.0 + PKCE", style = MaterialTheme.typography.labelMedium, color = ElectricCyan, fontWeight = FontWeight.Bold)
@@ -1201,6 +1328,7 @@ fun IntegrationsHubDialog(
                                             Switch(checked = connIsLocalServer, onCheckedChange = { connIsLocalServer = it })
                                         }
                                         if (selectedPreset != BuiltInConnectorPreset.MICROSOFT_GRAPH) {
+                                        if (selectedPreset != BuiltInConnectorPreset.MICROSOFT_GRAPH) {
                                         Button(
                                             onClick = {
                                                 if (connName.isNotBlank() && connBaseUrl.isNotBlank()) {
@@ -1226,6 +1354,13 @@ fun IntegrationsHubDialog(
                                             Icon(Icons.Default.VpnKey, null, modifier = Modifier.size(16.dp))
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Text("Save Encrypted Connector", fontWeight = FontWeight.Bold)
+                                        }
+                                        } else {
+                                            Text(
+                                                "Use the Microsoft verification-code flow above to connect or reauthorize. Manual token Save is disabled for this preset.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
                                         }
                                         } else {
                                             Text(
@@ -1375,6 +1510,36 @@ fun IntegrationsHubDialog(
                                                 githubRemoteRevokeError?.let { message ->
                                                     Text(message, style = MaterialTheme.typography.labelSmall, color = BiolumCoral)
                                                 }
+                                            }
+                                            if (conn.usesOAuthTokens && conn.preset == BuiltInConnectorPreset.MICROSOFT_GRAPH) {
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        microsoftGraphClientId = conn.oauthClientId
+                                                        microsoftGraphReconnectConnectorId = conn.id
+                                                        microsoftGraphAuthorization = null
+                                                        microsoftGraphPendingClientId = null
+                                                        microsoftGraphPendingConnectorId = null
+                                                        microsoftGraphConnectError = null
+                                                        microsoftGraphConnectStatus = ""
+                                                        selectedPreset = BuiltInConnectorPreset.MICROSOFT_GRAPH
+                                                        showAddForm = true
+                                                        selectedTab = 0
+                                                    },
+                                                    enabled = !isTesting && !isLocalOnly && conn.oauthClientId.isNotBlank(),
+                                                    modifier = Modifier.testTag("reauthorize_microsoft_graph_oauth"),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                                ) { Text("Reauthorize Microsoft Graph", style = MaterialTheme.typography.labelSmall) }
+                                                Text(
+                                                    text = "Microsoft Graph delegated OAuth • ${conn.oauthGrantedScopes.joinToString().ifBlank { "Scopes not returned" }}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = ElectricCyan,
+                                                    maxLines = 2
+                                                )
+                                                Text(
+                                                    "Access tokens refresh on demand before Graph requests. Rotated refresh credentials are verified in Android Keystore.",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
                                             }
                                             if (conn.usesOAuthTokens && conn.preset == BuiltInConnectorPreset.MICROSOFT_GRAPH) {
                                                 OutlinedButton(
