@@ -536,6 +536,8 @@ object IntegrationConnectorEngine {
                         SlackOAuthAccessTokenResolver.resolveAccessToken(connector, secretVault)
                     BuiltInConnectorPreset.GITLAB ->
                         GitLabOAuthAccessTokenResolver.resolveAccessToken(connector, secretVault)
+                    BuiltInConnectorPreset.MICROSOFT_GRAPH ->
+                        MicrosoftGraphOAuthAccessTokenResolver.resolveAccessToken(connector, secretVault)
                     else -> Result.failure(IllegalStateException("This OAuth provider is not enabled for connector dispatch."))
                 }
                 val tokenFailure = tokenResult.exceptionOrNull()
