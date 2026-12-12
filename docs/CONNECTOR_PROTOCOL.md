@@ -119,6 +119,20 @@ Official references:
 - https://docs.slack.dev/reference/methods/chat.postMessage/
 - https://docs.slack.dev/reference/scopes/chat.write/
 
+## Telegram Bot API owner-confirmed text messaging
+
+Ritav uses the existing owner-configured Telegram Bot connector. The bot token remains in Android Keystore; the saved connector keeps only the fixed `https://api.telegram.org/bot__RITAV_SECRET_PATH__` placeholder. This increment is a one-message text action, not a bot polling service, webhook receiver or general Telegram client.
+
+- The only dedicated send method is `POST /sendMessage` on the exact official `api.telegram.org` origin. Redirects remain disabled and the stored bot token is inserted into the URL only in memory by the existing URL-path credential dispatcher.
+- The Integrations Hub accepts either a canonical, non-zero signed numeric chat ID or a public `@username`, plus 1–4,096 characters of plain text. It does not accept a caller-selected method, URL, parse mode, entities, reply markup, paid broadcast option, file or bulk recipient list.
+- Every send requires two visible owner actions: **Review message before sending**, then **Send this message** in a confirmation dialog showing the exact bot account, recipient and message. LOCAL-ONLY projects block the request.
+- The connector dispatcher rejects requests targeting Telegram's `sendMessage` unless the request carries the dedicated in-memory owner-confirmation bit, the method is POST, the exact relative path is `/sendMessage`, and the saved connector is an enabled Telegram Bot connector with the official URL-path token template. Generic REST, agent and workflow requests do not set this bit and are denied.
+- Only a bounded response with `ok: true` and a positive `result.message_id` is treated as a successful send. Provider error descriptions are not shown; known 400/401/403/429 results map to fixed safe guidance. An unknown receipt, connection loss or 5xx outcome is treated as ambiguous and is not retried automatically; the owner must check Telegram before explicitly reopening the review.
+- The bot must already be able to reach the destination: a private user usually needs to start the bot first; groups/channels require the bot to be added and have adequate posting rights. Ritav does not enumerate chats, read message history, poll updates, install webhooks, schedule messages, delete/edit messages or send media/bulk messages in this increment.
+
+Official reference:
+- https://core.telegram.org/bots/api#sendmessage
+
 ## GitLab OAuth PKCE (mobile public client)
 
 Ritav supports GitLab.com OAuth through Authorization Code + PKCE (S256), which GitLab recommends for client applications. Existing GitLab connectors can be reauthorized in place, retaining their connector ID and project association. The owner registers an OAuth application in GitLab and supplies its public Application ID; Ritav never requests or embeds the client secret.
@@ -213,6 +227,7 @@ The following presets configure official HTTPS API endpoints. The owner must sup
 | GitLab REST API | `https://gitlab.com/api/v4` | `PRIVATE-TOKEN` header | `GET /user` |
 | Figma REST API | `https://api.figma.com/v1` | `X-Figma-Token` header | `GET /me` |
 | Slack Web API | `https://slack.com/api` | Bearer token | `POST /auth.test` |
+| Telegram Bot API | `https://api.telegram.org/bot__RITAV_SECRET_PATH__` | Keystore URL-path token | `GET /getMe` |
 | Microsoft Graph | `https://graph.microsoft.com/v1.0` | Delegated Bearer token | `GET /me` |
 | Linear GraphQL API | `https://api.linear.app/graphql` | Raw API key in `Authorization` | GraphQL `viewer` query |
 
@@ -226,6 +241,7 @@ Official API references:
 - GitLab REST authentication: https://docs.gitlab.com/api/rest/authentication/
 - Figma REST authentication: https://developers.figma.com/docs/rest-api/authentication/
 - Slack `auth.test`: https://docs.slack.dev/reference/methods/auth.test/
+- Telegram Bot API `sendMessage`: https://core.telegram.org/bots/api#sendmessage
 - Microsoft Graph `GET /me`: https://learn.microsoft.com/en-us/graph/api/user-get?view=graph-rest-1.0
 - Linear GraphQL getting started: https://linear.app/developers/graphql?noRedirect=1
 

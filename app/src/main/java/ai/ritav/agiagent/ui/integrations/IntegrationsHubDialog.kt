@@ -86,6 +86,8 @@ import ai.ritav.agiagent.data.GitLabOAuthScope
 import ai.ritav.agiagent.data.SlackReadOnlyAction
 import ai.ritav.agiagent.data.SlackReadOnlyActions
 import ai.ritav.agiagent.data.SlackMessagingActions
+import ai.ritav.agiagent.data.TelegramMessagingActions
+import ai.ritav.agiagent.data.TelegramMessageRejectedException
 import ai.ritav.agiagent.data.GitHubReadOnlyActions
 import ai.ritav.agiagent.data.GitLabReadOnlyAction
 import ai.ritav.agiagent.data.GitLabReadOnlyActions
@@ -200,6 +202,16 @@ fun IntegrationsHubDialog(
     var slackMessageStatus by remember { mutableStateOf("") }
     var slackMessageStatusConnectorId by remember { mutableStateOf<String?>(null) }
     var slackMessageError by remember { mutableStateOf<String?>(null) }
+
+    // Telegram Bot drafts and confirmation targets exist only in this dialog session.
+    var telegramChatIdInput by remember { mutableStateOf("") }
+    var telegramMessageText by remember { mutableStateOf("") }
+    var telegramMessageReviewConnectorId by remember { mutableStateOf<String?>(null) }
+    var telegramMessageSending by remember { mutableStateOf(false) }
+    var telegramMessageDeliveryUncertain by remember { mutableStateOf(false) }
+    var telegramMessageStatus by remember { mutableStateOf("") }
+    var telegramMessageStatusConnectorId by remember { mutableStateOf<String?>(null) }
+    var telegramMessageError by remember { mutableStateOf<String?>(null) }
 
     // GitLab PKCE state remains memory-only until a validated callback is exchanged.
     var gitLabClientId by remember { mutableStateOf("") }
@@ -1364,6 +1376,95 @@ fun IntegrationsHubDialog(
                                                     color = SolarAmber
                                                 )
                                             }
+                                            if (conn.preset == BuiltInConnectorPreset.TELEGRAM_BOT) {
+                                                HorizontalDivider(color = glass.dockBorder)
+                                                Text(
+                                                    "Send a Telegram message",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = ElectricCyan,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Text(
+                                                    "Uses this saved bot token. Enter a numeric chat ID or public @username. A user usually must start the bot first; for groups/channels, add the bot and grant posting permission.",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                OutlinedTextField(
+                                                    value = telegramChatIdInput,
+                                                    onValueChange = {
+                                                        telegramChatIdInput = it
+                                                        telegramMessageError = null
+                                                    },
+                                                    label = { Text("Telegram chat ID or @username") },
+                                                    singleLine = true,
+                                                    enabled = !telegramMessageSending,
+                                                    modifier = Modifier.fillMaxWidth().testTag("telegram_message_chat_id")
+                                                )
+                                                OutlinedTextField(
+                                                    value = telegramMessageText,
+                                                    onValueChange = {
+                                                        telegramMessageText = it
+                                                        telegramMessageError = null
+                                                    },
+                                                    label = { Text("Message") },
+                                                    minLines = 2,
+                                                    maxLines = 5,
+                                                    enabled = !telegramMessageSending,
+                                                    modifier = Modifier.fillMaxWidth().testTag("telegram_message_text")
+                                                )
+                                                Text(
+                                                    "${telegramMessageText.length}/${TelegramMessagingActions.MAX_MESSAGE_LENGTH} characters",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                Button(
+                                                    onClick = {
+                                                        TelegramMessagingActions.buildSendMessageBody(
+                                                            telegramChatIdInput,
+                                                            telegramMessageText
+                                                        ).onSuccess {
+                                                            telegramMessageError = null
+                                                            telegramMessageDeliveryUncertain = false
+                                                            telegramMessageReviewConnectorId = conn.id
+                                                        }.onFailure { error ->
+                                                            telegramMessageError = error.message
+                                                                ?: "Review the Telegram chat and message."
+                                                        }
+                                                    },
+                                                    enabled = !isLocalOnly &&
+                                                        !isTesting &&
+                                                        !telegramMessageSending &&
+                                                        !telegramMessageDeliveryUncertain &&
+                                                        TelegramMessagingActions.canSendMessage(conn) &&
+                                                        telegramMessageText.isNotBlank() &&
+                                                        telegramMessageText.length <= TelegramMessagingActions.MAX_MESSAGE_LENGTH,
+                                                    modifier = Modifier.fillMaxWidth().testTag("telegram_message_review")
+                                                ) {
+                                                    Text("Review message before sending")
+                                                }
+                                                if (telegramMessageStatusConnectorId == conn.id && telegramMessageStatus.isNotBlank()) {
+                                                    Text(
+                                                        telegramMessageStatus,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = VerifiedMint
+                                                    )
+                                                }
+                                                telegramMessageError?.let {
+                                                    Text(it, style = MaterialTheme.typography.labelSmall, color = BiolumCoral)
+                                                }
+                                                if (telegramMessageDeliveryUncertain) {
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            telegramMessageDeliveryUncertain = false
+                                                            telegramMessageError = "Check Telegram first; reopen the review only if the message was not delivered."
+                                                        },
+                                                        enabled = !telegramMessageSending && !isLocalOnly,
+                                                        modifier = Modifier.testTag("telegram_message_retry_after_check")
+                                                    ) {
+                                                        Text("I checked Telegram — allow another review", style = MaterialTheme.typography.labelSmall)
+                                                    }
+                                                }
+                                            }
                                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                 OutlinedButton(
                                                     onClick = { onTestConnector(conn.id) },
@@ -2311,6 +2412,135 @@ fun IntegrationsHubDialog(
             )
         }
     }
+
+    telegramMessageReviewConnectorId?.let { connectorId ->
+        savedIntegrations.firstOrNull {
+            it.id == connectorId && TelegramMessagingActions.canSendMessage(it)
+        }?.let { connector ->
+            AlertDialog(
+                onDismissRequest = {
+                    if (!telegramMessageSending) telegramMessageReviewConnectorId = null
+                },
+                title = { Text("Confirm Telegram message") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Bot: ${connector.name}")
+                        Text("Recipient: ${telegramChatIdInput.trim()}")
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = glass.glassTop,
+                            border = BorderStroke(1.dp, glass.dockBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                telegramMessageText,
+                                modifier = Modifier.padding(10.dp),
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 8,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            "Telegram will receive this exact text. Sending cannot be undone from Ritav.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SolarAmber
+                        )
+                        telegramMessageError?.let {
+                            Text(it, style = MaterialTheme.typography.labelSmall, color = BiolumCoral)
+                        }
+                        if (telegramMessageDeliveryUncertain) {
+                            Text(
+                                "No automatic retry will occur. Check Telegram first to avoid a duplicate.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SolarAmber
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = !telegramMessageSending && !isLocalOnly && !telegramMessageDeliveryUncertain,
+                        onClick = {
+                            val body = TelegramMessagingActions.buildSendMessageBody(
+                                telegramChatIdInput,
+                                telegramMessageText
+                            ).getOrElse {
+                                telegramMessageError = it.message ?: "Review the chat and message."
+                                return@TextButton
+                            }
+                            scope.launch {
+                                telegramMessageSending = true
+                                telegramMessageError = null
+                                try {
+                                    val response = onExecuteConsoleRequest(
+                                        UniversalApiRequest(
+                                            url = TelegramMessagingActions.SEND_MESSAGE_PATH,
+                                            method = "POST",
+                                            body = body,
+                                            connector = connector,
+                                            isLocalOnlyProject = isLocalOnly,
+                                            ownerConfirmedTelegramSend = true
+                                        )
+                                    )
+                                    if (!response.success) {
+                                        if (response.httpCode == 0 || response.httpCode >= 500) {
+                                            telegramMessageDeliveryUncertain = true
+                                            telegramMessageError = "Telegram delivery could not be confirmed. Check the chat before trying again."
+                                        } else {
+                                            telegramMessageError = response.errorMessage
+                                                ?: "Telegram did not accept the message request."
+                                        }
+                                    } else {
+                                        TelegramMessagingActions.parseSendMessageResponse(response.responseBody)
+                                            .onSuccess {
+                                                telegramMessageStatusConnectorId = connector.id
+                                                telegramMessageStatus = "Telegram confirmed the message was sent."
+                                                telegramMessageText = ""
+                                                telegramMessageDeliveryUncertain = false
+                                                telegramMessageReviewConnectorId = null
+                                            }
+                                            .onFailure { error ->
+                                                if (error !is TelegramMessageRejectedException) {
+                                                    telegramMessageDeliveryUncertain = true
+                                                    telegramMessageError = "Telegram returned an unrecognized result. Check the chat before retrying."
+                                                } else {
+                                                    telegramMessageError = error.message
+                                                        ?: "Telegram did not accept the message."
+                                                }
+                                            }
+                                    }
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (error: Exception) {
+                                    telegramMessageDeliveryUncertain = true
+                                    telegramMessageError = "Telegram delivery could not be confirmed. Check the chat before retrying."
+                                } finally {
+                                    telegramMessageSending = false
+                                }
+                            }
+                        }
+                    ) {
+                        if (telegramMessageSending) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
+                        Text(when {
+                            telegramMessageSending -> "Sending..."
+                            telegramMessageDeliveryUncertain -> "Delivery unconfirmed"
+                            else -> "Send this message"
+                        })
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        enabled = !telegramMessageSending,
+                        onClick = { telegramMessageReviewConnectorId = null }
+                    ) { Text("Cancel") }
+                }
+            )
+        }
+    }
+
 }
 
 @Composable

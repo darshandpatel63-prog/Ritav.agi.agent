@@ -101,6 +101,8 @@ def verify_personal_host_security() -> list[str]:
     slack_readonly_test_path = ROOT / "app/src/test/java/ai/ritav/agiagent/data/SlackReadOnlyActionsTest.kt"
     slack_messaging_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/SlackMessagingActions.kt"
     slack_messaging_test_path = ROOT / "app/src/test/java/ai/ritav/agiagent/data/SlackMessagingActionsTest.kt"
+    telegram_messaging_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/TelegramMessagingActions.kt"
+    telegram_messaging_test_path = ROOT / "app/src/test/java/ai/ritav/agiagent/data/TelegramMessagingActionsTest.kt"
     oauth_pkce_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/OAuthPkce.kt"
     oauth_token_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/OAuthTokenClient.kt"
     github_device_oauth_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/GitHubDeviceOAuth.kt"
@@ -142,6 +144,8 @@ def verify_personal_host_security() -> list[str]:
     slack_readonly_test = slack_readonly_test_path.read_text(encoding="utf-8", errors="ignore") if slack_readonly_test_path.exists() else ""
     slack_messaging = slack_messaging_path.read_text(encoding="utf-8", errors="ignore") if slack_messaging_path.exists() else ""
     slack_messaging_test = slack_messaging_test_path.read_text(encoding="utf-8", errors="ignore") if slack_messaging_test_path.exists() else ""
+    telegram_messaging = telegram_messaging_path.read_text(encoding="utf-8", errors="ignore") if telegram_messaging_path.exists() else ""
+    telegram_messaging_test = telegram_messaging_test_path.read_text(encoding="utf-8", errors="ignore") if telegram_messaging_test_path.exists() else ""
     oauth_pkce = oauth_pkce_path.read_text(encoding="utf-8", errors="ignore") if oauth_pkce_path.exists() else ""
     oauth_token = oauth_token_path.read_text(encoding="utf-8", errors="ignore") if oauth_token_path.exists() else ""
     github_device_oauth = github_device_oauth_path.read_text(encoding="utf-8", errors="ignore") if github_device_oauth_path.exists() else ""
@@ -421,6 +425,12 @@ def verify_personal_host_security() -> list[str]:
         "Slack ambiguous send outcomes are not automatically retried and require an owner check before another review": all(marker in integrations_ui for marker in ["response.httpCode == 0 || response.httpCode >= 500", "slackMessageDeliveryUncertain", "No automatic retry will occur", "slack_message_retry_after_check", "Delivery unconfirmed"]) and "SlackMessageRejectedException" in slack_messaging,
         "Slack delivery requires a bounded response with ok:true and uses fixed errors for provider rejection": "MAX_RESPONSE_BYTES" in slack_messaging and 'response["ok"]' in slack_messaging and "Slack did not confirm that the message was sent" in slack_messaging and "response.toString()" not in slack_messaging,
         "Slack messaging tests cover scope, official origin, JSON escaping, invalid IDs, length and ok:false": all(marker in slack_messaging_test for marker in ["chat:write", "https://slack.com/api.evil", "messageBodyUsesOnlyValidatedConversationIdAndJsonEscaping", "Hello Ritav", "C012ABCDEF3/other", "4_001", '"ok":false', "missing_scope", "private detail", "SlackMessageRejectedException"]),
+        "Telegram outbound messages require an enabled Keystore-backed official Bot API connector": all(marker in telegram_messaging for marker in ["connector.enabled", "BuiltInConnectorPreset.TELEGRAM_BOT", "ConnectorAuthType.URL_PATH_TOKEN", "isValidPathTokenTemplate"]),
+        "Telegram sendMessage uses a fixed POST path, validated recipient, and bounded plain text": all(marker in telegram_messaging for marker in ["SEND_MESSAGE_PATH = \"/sendMessage\"", "MAX_MESSAGE_LENGTH = 4_096", "numericChatIdPattern", "publicUsernamePattern", 'put("chat_id", normalizedChat)', 'put("text", normalizedMessage)']),
+        "Telegram sendMessage is denied to generic requests without the explicit owner confirmation bit": all(marker in connector_engine for marker in ["ownerConfirmedTelegramSend: Boolean = false", "isOwnerConfirmedTelegramSend(request)", "Telegram Messaging Confirmation Guard"]) and "ownerConfirmedTelegramSend = true" in integrations_ui,
+        "Telegram message UI requires separate review and explicit confirmation and blocks LOCAL-ONLY": all(marker in integrations_ui for marker in ["Review message before sending", "Confirm Telegram message", "Send this message", "telegram_message_retry_after_check", "isLocalOnlyProject = isLocalOnly", "ownerConfirmedTelegramSend = true"]),
+        "Telegram ambiguous delivery is not automatically retried and provider response must include ok:true and message_id": all(marker in telegram_messaging for marker in ['response["ok"]', '"message_id"', "MAX_RESPONSE_BYTES", "Telegram did not confirm that the message was sent"]) and all(marker in integrations_ui for marker in ["telegramMessageDeliveryUncertain", "No automatic retry will occur", "Check Telegram first"]),
+        "Telegram message tests cover official connector, recipient validation, bounded text, response receipt and workflow guard": all(marker in telegram_messaging_test for marker in ["outboundMessagingRequiresAnEnabledOfficialTelegramBotConnector", "https://api.telegram.org.evil", "messageBodyUsesValidatedChatTargetAndJsonEscaping", "9223372036854775808", "4_097", '"ok":true', '"ok":false', "message_id", "genericWorkflowRequestsCannotBypassTelegramSendConfirmation"]),
         "GitHub shortcuts are available only for the official HTTPS API origin": "isOfficialApiBaseUrl" in github_readonly and "https://api.github.com" in github_readonly and "isOfficialApiBaseUrl(it.baseUrl)" in integrations_ui,
         "GitHub workflow runs use the read-only Actions permission": 'Actions: read' in github_readonly and "RECENT_WORKFLOW_RUNS" in github_readonly and "/actions/runs?per_page=20" in github_readonly,
         "GitHub workflow run details validate positive numeric IDs": "WORKFLOW_RUN_DETAILS" in github_readonly and "workflowRunId.trim().toLongOrNull()" in github_readonly and "numericRunId <= 0L" in github_readonly and "/actions/runs/$numericRunId" in github_readonly,

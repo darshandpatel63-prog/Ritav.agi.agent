@@ -41,7 +41,9 @@ data class UniversalApiRequest(
     val graphqlVariables: String = "",
     val connector: SavedIntegrationConnector? = null,
     val isLocalOnlyProject: Boolean = true,
-    val responseJsonPath: String = ""
+    val responseJsonPath: String = "",
+    /** Set only by the explicit Integrations Hub Telegram review/confirm flow. */
+    val ownerConfirmedTelegramSend: Boolean = false
 )
 
 data class UniversalApiResponse(
@@ -373,6 +375,23 @@ object IntegrationConnectorEngine {
     }
 
     /**
+     * Only the fixed Telegram text-send flow may carry this in-memory authorization bit.
+     * Generic REST, agent and workflow requests leave it false by default.
+     */
+    fun isOwnerConfirmedTelegramSend(request: UniversalApiRequest): Boolean {
+        val connector = request.connector ?: return false
+        return request.ownerConfirmedTelegramSend &&
+            !request.isLocalOnlyProject &&
+            request.method.trim().equals("POST", ignoreCase = true) &&
+            request.url.trim() == TelegramMessagingActions.SEND_MESSAGE_PATH &&
+            connector.enabled &&
+            !connector.usesOAuthTokens &&
+            connector.preset == BuiltInConnectorPreset.TELEGRAM_BOT &&
+            connector.authType == ConnectorAuthType.URL_PATH_TOKEN &&
+            isValidPathTokenTemplate(connector.baseUrl, BuiltInConnectorPreset.TELEGRAM_BOT)
+    }
+
+    /**
      * A saved connector is a credential boundary. Its stored secret may only be sent
      * to the exact configured scheme, host, and port inside its owning project.
      */
@@ -419,6 +438,19 @@ object IntegrationConnectorEngine {
         }
 
         val connector = request.connector
+        val candidateTelegramUrl = resolveTargetUrl(request.url, connector).toHttpUrlOrNull()
+        val isTelegramSendMessage = candidateTelegramUrl?.let {
+            it.host == "api.telegram.org" && it.pathSegments.lastOrNull() == "sendMessage"
+        } == true
+        val approvedTelegramSend = isOwnerConfirmedTelegramSend(request)
+        if ((isTelegramSendMessage || request.ownerConfirmedTelegramSend) && !approvedTelegramSend) {
+            return@withContext UniversalApiResponse(
+                success = false,
+                errorMessage = "Blocked: Telegram sendMessage requires the Integrations Hub review and explicit owner confirmation.",
+                locationLabel = "Telegram Messaging Confirmation Guard"
+            )
+        }
+
         val resolvedUrl = if (connector != null) {
             validateConnectorTargetUrl(request.url, connector, expectedProjectId).getOrElse { error ->
                 return@withContext UniversalApiResponse(
