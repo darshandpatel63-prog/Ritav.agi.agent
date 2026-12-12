@@ -187,7 +187,7 @@ object MicrosoftGraphDeviceOAuth {
             deviceCode.none { it.isWhitespace() || it.isISOControl() }) {
             "Microsoft device code is invalid."
         }
-        require(userCode.matches(Regex("^[A-Z0-9]{3,8}(?:-[A-Z0-9]{3,8})?$"))) { "Microsoft user code is invalid." }
+        require(userCode.matches(Regex("(?i)^[a-z0-9]{3,8}(?:-[a-z0-9]{3,8})?$"))) { "Microsoft user code is invalid." }
         require(verificationUri == VERIFICATION_URI) { "Microsoft returned an unexpected device verification URL." }
         require(expiresIn in 60..MAX_DEVICE_LIFETIME_SECONDS) { "Microsoft device code expiry is invalid." }
         require(interval in 1..60) { "Microsoft device polling interval is invalid." }
