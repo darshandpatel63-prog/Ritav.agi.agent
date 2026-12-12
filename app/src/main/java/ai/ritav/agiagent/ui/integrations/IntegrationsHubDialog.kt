@@ -87,6 +87,8 @@ import ai.ritav.agiagent.data.GitLabOAuthRevocation
 import ai.ritav.agiagent.data.GitLabOAuthScope
 import ai.ritav.agiagent.data.MicrosoftGraphDeviceAuthorization
 import ai.ritav.agiagent.data.MicrosoftGraphDeviceOAuth
+import ai.ritav.agiagent.data.MicrosoftGraphReadOnlyAction
+import ai.ritav.agiagent.data.MicrosoftGraphReadOnlyActions
 import ai.ritav.agiagent.data.SlackReadOnlyAction
 import ai.ritav.agiagent.data.SlackReadOnlyActions
 import ai.ritav.agiagent.data.SlackMessagingActions
@@ -280,6 +282,8 @@ fun IntegrationsHubDialog(
     var slackChannelIdInput by remember { mutableStateOf("") }
     var slackActionError by remember { mutableStateOf<String?>(null) }
     var slackActionApplied by remember { mutableStateOf(false) }
+    var microsoftGraphProfileError by remember { mutableStateOf<String?>(null) }
+    var microsoftGraphProfileApplied by remember { mutableStateOf(false) }
 
     // --- Tab 3: OpenAPI 3.x / Swagger 2.0 Importer State ---
     var openApiUrl by remember { mutableStateOf("") }
@@ -2032,7 +2036,19 @@ fun IntegrationsHubDialog(
                                 SlackReadOnlyActions.isOfficialApiBaseUrl(it.baseUrl)
                         }
                         val slackActionLocked = slackActionApplied && selectedSlackConnector != null
-                        val readOnlyActionLocked = githubActionLocked || gitLabActionLocked || slackActionLocked
+                        val selectedMicrosoftGraphConnector = savedIntegrations.firstOrNull {
+                            it.id == consoleConnectorId &&
+                                it.preset == BuiltInConnectorPreset.MICROSOFT_GRAPH &&
+                                it.usesOAuthTokens &&
+                                MicrosoftGraphReadOnlyActions.isOfficialApiBaseUrl(it.baseUrl)
+                        }
+                        val microsoftGraphCanReadProfile = selectedMicrosoftGraphConnector?.let {
+                            MicrosoftGraphReadOnlyActions.canReadProfile(it)
+                        } == true
+                        val microsoftGraphProfileLocked =
+                            microsoftGraphProfileApplied && selectedMicrosoftGraphConnector != null
+                        val readOnlyActionLocked =
+                            githubActionLocked || gitLabActionLocked || slackActionLocked || microsoftGraphProfileLocked
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2357,6 +2373,85 @@ fun IntegrationsHubDialog(
                                     }
                                 }
                             }
+                            if (selectedMicrosoftGraphConnector != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = ElectricCyan.copy(alpha = 0.08f),
+                                    border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.35f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(7.dp)
+                                    ) {
+                                        Text(
+                                            "Microsoft Graph read-only shortcut",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = ElectricCyan,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            "Reads only the signed-in account's own profile with GET /me. It does not access other users, mail, files, calendar or chat.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            "Required delegated scope: User.Read",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        if (!microsoftGraphCanReadProfile) {
+                                            Text(
+                                                "This connector is disabled or its saved OAuth grant does not include User.Read. Reauthorize Microsoft Graph before using this shortcut.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = SolarAmber
+                                            )
+                                        }
+                                        if (microsoftGraphProfileApplied) {
+                                            Text(
+                                                "Applied as a fixed GET /me request. The method and path remain locked; it cannot be saved as an agent workflow node.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = VerifiedMint
+                                            )
+                                            OutlinedButton(
+                                                onClick = { microsoftGraphProfileApplied = false },
+                                                modifier = Modifier.testTag("microsoft_graph_profile_advanced_console_btn")
+                                            ) {
+                                                Text("Switch to Advanced Console", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        } else {
+                                            Button(
+                                                onClick = {
+                                                    MicrosoftGraphReadOnlyActions.buildPath(MicrosoftGraphReadOnlyAction.MY_PROFILE)
+                                                        .onSuccess { path ->
+                                                            consoleMethod = "GET"
+                                                            consoleHeaders = "Accept: application/json"
+                                                            consoleUrl = path
+                                                            consoleQuery = ""
+                                                            consoleBody = ""
+                                                            consoleGqlVars = ""
+                                                            consoleJsonPath = ""
+                                                            microsoftGraphProfileError = null
+                                                            microsoftGraphProfileApplied = true
+                                                        }
+                                                        .onFailure { error ->
+                                                            microsoftGraphProfileError = error.message
+                                                                ?: "Could not apply the Microsoft Graph profile shortcut."
+                                                        }
+                                                },
+                                                enabled = microsoftGraphCanReadProfile,
+                                                colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = Color.Black),
+                                                modifier = Modifier.testTag("apply_microsoft_graph_profile_btn")
+                                            ) {
+                                                Text("Apply My Profile (GET only)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                        microsoftGraphProfileError?.let { message ->
+                                            Text(message, style = MaterialTheme.typography.labelSmall, color = BiolumCoral)
+                                        }
+                                    }
+                                }
+                            }
                             if (readOnlyActionLocked) {
                                 Text("GET • Read-only shortcut locked", style = MaterialTheme.typography.labelSmall, color = VerifiedMint, fontWeight = FontWeight.Bold)
                             } else {
@@ -2390,6 +2485,8 @@ fun IntegrationsHubDialog(
                                             gitLabActionError = null
                                             slackActionApplied = false
                                             slackActionError = null
+                                            microsoftGraphProfileApplied = false
+                                            microsoftGraphProfileError = null
                                         },
                                         label = { Text("Direct URL", style = MaterialTheme.typography.labelSmall) }
                                     )
@@ -2407,6 +2504,8 @@ fun IntegrationsHubDialog(
                                                 gitLabActionError = null
                                                 slackActionApplied = false
                                                 slackActionError = null
+                                                microsoftGraphProfileApplied = false
+                                                microsoftGraphProfileError = null
                                             },
                                             label = { Text(conn.name, style = MaterialTheme.typography.labelSmall) }
                                         )
@@ -2515,6 +2614,7 @@ fun IntegrationsHubDialog(
                                         )
                                         onDismiss()
                                     },
+                                    enabled = !microsoftGraphProfileLocked,
                                     modifier = Modifier.testTag("save_console_as_node_btn")
                                 ) {
                                     Icon(Icons.Default.Add, null, modifier = Modifier.size(15.dp))
