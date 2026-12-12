@@ -5181,7 +5181,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
     fun executeRemoteDeviceAction(deviceId: String, action: String, target: String) {
         val device = _uiState.value.workspace.remoteDevices.firstOrNull { it.id == deviceId } ?: return
         val cleanTarget = target.trim()
-        if (cleanTarget.isBlank() && action != "system-info") {
+        if (cleanTarget.isBlank() && action != "system-info" && action != "steam-discover") {
             showBanner("Enter an app name, URL, or command for ${device.name}.")
             return
         }

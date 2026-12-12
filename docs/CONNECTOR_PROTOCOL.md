@@ -249,11 +249,15 @@ The remote-host panel offers curated launch hints for common IDEs (VS Code, Andr
 - The paired Rust host accepts only the eighteen curated catalog targets; arbitrary executable names, paths, arguments and shell payloads are rejected.
 - Installation detection is conservative: Windows/Linux check exact executable names on PATH; macOS checks /Applications and ~/Applications app bundles. Undetected apps are not shown as installed even if they may exist elsewhere.
 - iOS does not receive desktop-only presets.
-- The current bridge exposes generic app launch, not application-specific project editing or scene automation. Read-only metadata/signature verification exists for VS Code/JetBrains, Blender, Unity and Godot project/document targets. Desktop adapter v1.10.0 adds a bounded static Godot main-scene check: it reads the configured run/main_scene, counts .tscn node/resource sections, and checks res:// references stay inside the approved project without symlinks. UID-based references are left unresolved. This is not full Godot parsing, script inspection, editor execution, build validation or scene editing. Dedicated editing, scene automation and game-control adapters still require separately versioned host-side protocols with explicit file/project scopes and approval. A quick-launch hint is not an editor/game-engine plugin.
+- The paired desktop host reports Steam support only when it detects the Steam client in the current OS-specific catalog. Adapter v1.11.0 adds a separate Steam Library panel; the UI does not show it for older hosts or when Steam is not reported as installed. For non-standard installations the desktop owner can set `RITAV_STEAM_ROOT` to the Steam root directory. The owner must also append `steam-library-read` to the comma-separated `RITAV_ALLOWED_CAPABILITIES` list (retain any other grants already needed); the Android controller has a separate **Read Steam Library** capability toggle.
+- **Scan Installed Games** reads only bounded Steam text KeyValues files: `steamapps/libraryfolders.vdf` and `steamapps/appmanifest_<AppID>.acf`. It starts from standard platform locations, or the desktop owner's explicit `RITAV_STEAM_ROOT`, follows only up to 24 configured library roots and visits at most 4,096 `steamapps` directory entries and reads at most 512 manifests of 128 KiB each. The parser is bounded by 16 nesting levels and 8,192 entries; entries are listed only when the manifest App ID matches its filename, `StateFlags` contains the fully-installed bit, `installdir` is one safe folder name, and the `steamapps/common/<installdir>` directory is a regular non-symlink directory. At most 24 names and App IDs are returned. No Steam login, account, shortcuts, cookies, game file contents, binary VDF or network API is read.
+- **Review Game Launch** requires a numeric App ID; the confirmation dialog precedes the launch request. The host re-scans its local installed manifest list and accepts only a canonical positive ID from that list. Steam scanning requires the new `steam-library-read` host allowlist and controller **Read Steam Library** grant. Launch separately requires both controller and host-owner `open-app` grants; it opens only the fixed `steam://run/<AppID>` URL handler (`explorer.exe`, `open`, or `xdg-open` by OS); it does not execute a game binary, use a shell, pass caller-controlled launch arguments or initiate installs. The operating system handing off the URI does not prove the Steam client or game has started. No background game control is included.
+- The Steam quick-launch catalog entry opens `steam://open/games` through the operating-system Steam handler; launching an individual game uses the separately confirmed App ID action. The current bridge exposes generic app launch, not application-specific project editing or scene automation. Read-only metadata/signature verification exists for VS Code/JetBrains, Blender, Unity and Godot project/document targets. Desktop adapter v1.10.0 adds a bounded static Godot main-scene check: it reads the configured run/main_scene, counts .tscn node/resource sections, and checks res:// references stay inside the approved project without symlinks. UID-based references are left unresolved. This is not full Godot parsing, script inspection, editor execution, build validation or scene editing. Dedicated editing, scene automation and game-control adapters still require separately versioned host-side protocols with explicit file/project scopes and approval. A quick-launch hint is not an editor/game-engine plugin.
 
 Postman and Insomnia are API-client desktop launch targets only. Ritav does not read their local collections, environment variables, cookies or credentials, and they are not eligible for `open-project` through this catalog.
 
 - Postman desktop app platform support: https://learning.postman.com/docs/getting-started/installation/install-app/
+- Steamworks App launch URL reference: https://partner.steamgames.com/doc/api/ISteamApps
 - Insomnia desktop app platform support: https://developer.konghq.com/insomnia/
 
 
@@ -276,16 +280,16 @@ A paired host may include an optional `adapters` array in its authenticated `/ap
 {
   "os": "Windows",
   "hostname": "Design workstation",
-  "capabilities": ["system-info", "open-app"],
+  "capabilities": ["system-info", "open-app", "steam-library-read"],
   "adapters": [
-    {"id": "blender", "displayName": "Blender", "version": "1.9.0"},
-    {"id": "vscode", "displayName": "Visual Studio Code", "version": "1.9.0"}
+    {"id": "blender", "displayName": "Blender", "version": "1.11.0"},
+    {"id": "vscode", "displayName": "Visual Studio Code", "version": "1.11.0"}
   ]
 }
 ```
 
 - The Rust host reports only applications found by its conservative OS-specific detection; the current catalog has at most 18 entries.
-- `version` identifies Ritav's launcher/verification adapter implementation (currently `1.9.0`), not the installed third-party application's own version.
+- `version` identifies Ritav's launcher/verification adapter implementation (currently `1.11.0`), not the installed third-party application's own version.
 - Adapter IDs are allowlisted, duplicates are removed, and the Android client list is bounded to 20 entries.
 - Each entry requires a bounded display name and version; malformed or unknown IDs are ignored.
 - Missing `adapters` remains distinct from an explicit empty array so older companion hosts remain compatible.
@@ -391,7 +395,7 @@ The Android controller can discover host-persisted backups after an app restart 
 
 ## Approved desktop project opening
 
-The paired desktop host supports the `open-project` action for VS Code, Android Studio, IntelliJ IDEA, PyCharm, WebStorm, Rider, Blender, Krita, GIMP, Inkscape, Audacity, Unreal Editor and Godot. Unity Hub and Steam remain quick-launch-only. This is a project-open action, not a full editor plugin or autonomous project-editing API.
+The paired desktop host supports the `open-project` action for VS Code, Android Studio, IntelliJ IDEA, PyCharm, WebStorm, Rider, Blender, Krita, GIMP, Inkscape, Audacity, Unreal Editor and Godot. Unity Hub remains quick-launch-only. Steam also exposes bounded local library discovery and App ID-based protocol launch, but no game project-open or game-control adapter. This is a project-open action, not a full editor plugin or autonomous project-editing API.
 
 - The Android controller must grant `Workspace Files`; the desktop owner must separately set `file-workspace` in `RITAV_ALLOWED_CAPABILITIES`.
 - The desktop owner must set `RITAV_ALLOWED_PROJECT_ROOTS` to existing trusted directories, separated by the platform's native path-list separator (Windows `; `, macOS/Linux `:`). The host canonicalizes both roots and the selected project path, then rejects paths outside every approved root. Symlink escapes are rejected after canonicalization.

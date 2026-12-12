@@ -35,7 +35,7 @@ const MAX_ACTIVE_CONNECTIONS: usize = 32;
 const SIGNATURE_WINDOW_MS: u64 = 120_000;
 const MAX_NONCE_CACHE: usize = 8_192;
 const MAX_AUDIT_LOG_BYTES: u64 = 2 * 1024 * 1024;
-const SUPPORTED_HOST_CAPABILITIES: [&str; 8] = ["system-info", "open-app", "open-url", "run-command", "file-workspace", "file-content-read", "file-content-write", "browser-control"];
+const SUPPORTED_HOST_CAPABILITIES: [&str; 9] = ["system-info", "open-app", "open-url", "run-command", "file-workspace", "file-content-read", "file-content-write", "browser-control", "steam-library-read"];
 
 struct HttpRequest {
     method: String,
@@ -143,6 +143,8 @@ fn required_host_capability(path: &str) -> Option<&'static str> {
     match path {
         "/api/control/system-info" => Some("system-info"),
         "/api/control/open-app" => Some("open-app"),
+        "/api/control/steam-discover" => Some("steam-library-read"),
+        "/api/control/steam-launch-game" => Some("open-app"),
         "/api/control/open-url" => Some("open-url"),
         "/api/control/run-command" => Some("run-command"),
         "/api/control/open-project" => Some("file-workspace"),
@@ -756,6 +758,8 @@ fn handle_client(
 
     let result = match request.path.as_str() {
         "/api/control/open-app" => open_native_app(target),
+        "/api/control/steam-discover" => desktop_adapters::discover_steam_games(),
+        "/api/control/steam-launch-game" => desktop_adapters::launch_steam_game(target),
         "/api/control/open-project" => desktop_adapters::open_project(target),
         "/api/control/inspect-project" => desktop_adapters::inspect_project_workspace(target),
         "/api/control/read-project-file" => desktop_adapters::read_vscode_file(target),
@@ -958,6 +962,7 @@ mod tests {
         assert!(parse_host_capabilities("file-workspace").contains("file-workspace"));
         assert!(parse_host_capabilities("file-content-read").contains("file-content-read"));
         assert!(parse_host_capabilities("file-content-write").contains("file-content-write"));
+        assert!(parse_host_capabilities("steam-library-read").contains("steam-library-read"));
         assert!(!parsed.contains("unknown"));
         assert!(!parsed.contains("open-url"));
     }
@@ -968,6 +973,8 @@ mod tests {
         assert_eq!(required_host_capability("/api/control/system-info"), Some("system-info"));
         assert_eq!(required_host_capability("/api/control/open-url"), Some("open-url"));
         assert_eq!(required_host_capability("/api/control/open-app"), Some("open-app"));
+        assert_eq!(required_host_capability("/api/control/steam-discover"), Some("steam-library-read"));
+        assert_eq!(required_host_capability("/api/control/steam-launch-game"), Some("open-app"));
         assert_eq!(required_host_capability("/api/control/run-command"), Some("run-command"));
         assert_eq!(required_host_capability("/api/control/open-project"), Some("file-workspace"));
         assert_eq!(required_host_capability("/api/control/inspect-project"), Some("file-workspace"));
@@ -995,6 +1002,7 @@ mod tests {
         assert!(!defaults.contains("file-content-read"));
         assert!(!defaults.contains("file-content-write"));
         assert!(!defaults.contains("browser-control"));
+        assert!(!defaults.contains("steam-library-read"));
     }
 
     #[test]

@@ -578,7 +578,7 @@ fun TeamAndSelfHostedStudioDialog(
                                             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            HostCapabilityScope.entries.forEach { cap ->
+                                            HostCapabilityScope.entries.filterNot { it == HostCapabilityScope.STEAM_LIBRARY_READ }.forEach { cap ->
                                                 val granted = cap in srv.ownerApprovedCapabilities
                                                 FilterChip(
                                                     selected = granted,

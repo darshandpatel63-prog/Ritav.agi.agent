@@ -135,7 +135,7 @@ object DeviceControlBridge {
 
     /**
      * Dispatches a real OS control command to a paired Windows, macOS, Linux, or iOS Companion Bridge:
-     * action: "open-app" | "open-url" | "run-command" | "system-info"
+     * action: "open-app" | "steam-discover" | "steam-launch-game" | "open-url" | "run-command" | "system-info"
      */
     suspend fun executeRemoteOsControl(
         device: RemoteDeviceBridgeConfig,
@@ -143,7 +143,8 @@ object DeviceControlBridge {
         target: String
     ): DeviceActionOutcome = withContext(Dispatchers.IO) {
         val requiredCapability = when (action) {
-            "open-app" -> ai.ritav.agiagent.domain.HostCapabilityScope.OPEN_APP
+            "open-app", "steam-launch-game" -> ai.ritav.agiagent.domain.HostCapabilityScope.OPEN_APP
+            "steam-discover" -> ai.ritav.agiagent.domain.HostCapabilityScope.STEAM_LIBRARY_READ
             "open-url" -> ai.ritav.agiagent.domain.HostCapabilityScope.OPEN_URL
             "run-command" -> ai.ritav.agiagent.domain.HostCapabilityScope.RUN_TERMINAL
             "open-project", "inspect-project" -> ai.ritav.agiagent.domain.HostCapabilityScope.FILE_WORKSPACE
@@ -183,6 +184,8 @@ object DeviceControlBridge {
         }
         val endpoint = when (action) {
             "open-app" -> "$cleanBase/api/control/open-app"
+            "steam-discover" -> "$cleanBase/api/control/steam-discover"
+            "steam-launch-game" -> "$cleanBase/api/control/steam-launch-game"
             "open-url" -> "$cleanBase/api/control/open-url"
             "run-command" -> "$cleanBase/api/control/run-command"
             "open-project" -> "$cleanBase/api/control/open-project"

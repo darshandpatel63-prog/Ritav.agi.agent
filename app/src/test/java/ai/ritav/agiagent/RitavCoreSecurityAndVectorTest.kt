@@ -1732,6 +1732,33 @@ class RitavCoreSecurityAndVectorTest {
         )
         assertTrue("Both host and controller policies should allow telemetry", hostAllowedInfo.allowed)
 
+        val steamLibraryReadOnly = host.copy(
+            allowedCapabilities = listOf(HostCapabilityScope.STEAM_LIBRARY_READ),
+            hostGrantedCapabilities = listOf(HostCapabilityScope.STEAM_LIBRARY_READ)
+        )
+        val steamScanAllowed = PersonalHostEngine.checkHostDispatchPolicy(
+            steamLibraryReadOnly,
+            "steam-discover",
+            ""
+        )
+        assertTrue("Steam discovery must require and accept the separate Read Steam Library grant", steamScanAllowed.allowed)
+        val steamLaunchDenied = PersonalHostEngine.checkHostDispatchPolicy(
+            steamLibraryReadOnly,
+            "steam-launch-game",
+            "730"
+        )
+        assertFalse("Steam game launch must still require the separate Launch Apps permission", steamLaunchDenied.allowed)
+
+        val steamLaunchAllowed = PersonalHostEngine.checkHostDispatchPolicy(
+            host.copy(
+                allowedCapabilities = listOf(HostCapabilityScope.OPEN_APP),
+                hostGrantedCapabilities = listOf(HostCapabilityScope.OPEN_APP)
+            ),
+            "steam-launch-game",
+            "730"
+        )
+        assertTrue("Steam game launch must work only when both Launch Apps grants are present", steamLaunchAllowed.allowed)
+
         val unknownHostPolicy = PersonalHostEngine.checkHostDispatchPolicy(
             host.copy(hostGrantedCapabilities = null),
             "open-app",

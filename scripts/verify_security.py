@@ -168,9 +168,88 @@ def verify_personal_host_security() -> list[str]:
         "desktop host records metadata-only audit": "append_host_audit" in source and "target_sha256" in source and "audit.jsonl" in source,
         "health reports host capabilities and no bundled relay": '"capabilities": configured_host_capabilities()' in source and '"relay_supported": false' in source,
         "desktop adapter discovery is host-reported": '"adapters": desktop_adapters::detect_installed_adapters()' in source and "detect_installed_adapters" in desktop_adapters,
-        "desktop adapter catalog version reflects expanded project and creative verification adapter v1.9": 'const ADAPTER_VERSION: &str = "1.9.0";' in desktop_adapters,
+        "desktop adapter catalog version reflects Steam library integration v1.11": 'const ADAPTER_VERSION: &str = "1.11.0";' in desktop_adapters,
         "VS Code and JetBrains workspace verification route is guarded by the existing file-workspace host capability": '"/api/control/inspect-project" => Some("file-workspace")' in source and '"/api/control/inspect-project" => desktop_adapters::inspect_project_workspace(target)' in source,
         "desktop app launch uses the curated identifier catalog": "desktop_adapters::launch(app_name)" in source and "find_by_target" in desktop_adapters,
+        "Steam discovery and launch routes use separate owner capabilities and fixed host actions": all(marker in source for marker in [
+            '"/api/control/steam-discover" => Some("steam-library-read")',
+            '"/api/control/steam-launch-game" => Some("open-app")',
+            '"/api/control/steam-discover" => desktop_adapters::discover_steam_games()',
+            '"/api/control/steam-launch-game" => desktop_adapters::launch_steam_game(target)'
+        ]),
+        "Steam library discovery reads bounded text VDF manifests and rejects incomplete, traversal and symlink entries": all(marker in desktop_adapters for marker in [
+            "MAX_STEAM_VDF_BYTES: usize = 128 * 1024",
+            "MAX_STEAM_VDF_DEPTH: usize = 16",
+            "MAX_STEAM_LIBRARIES: usize = 24",
+            "MAX_STEAM_DIRECTORY_ENTRIES: usize = 4_096",
+            "MAX_STEAM_MANIFESTS: usize = 512",
+            "MAX_STEAM_DIRECTORY_ENTRIES: usize = 4_096",
+            "MAX_STEAM_OUTPUT_GAMES: usize = 24",
+            "libraryfolders.vdf",
+            "appmanifest_",
+            "StateFlags",
+            "flags & 4 == 0",
+            "canonical_steam_library_root",
+            "fs::symlink_metadata",
+            "normalized_path.chars().any(|character| character.is_control())",
+            "install_dir.chars().any(|character| character.is_control())",
+            "visited_libraries >= MAX_STEAM_LIBRARIES",
+            "visited_entries >= MAX_STEAM_DIRECTORY_ENTRIES",
+            "steamapps.join(\"common\")",
+            "read_steam_vdf_file"
+        ]) and all(marker in desktop_adapters for marker in [
+            "steam_vdf_parser_handles_nested_objects_comments_and_escaped_paths",
+            "steam_vdf_parser_rejects_unclosed_objects_and_excessive_nesting",
+            "steam_manifest_inventory_only_lists_fully_installed_games_in_detected_libraries",
+            "steam_manifest_inventory_rejects_traversal_install_directories_and_mismatched_ids"
+        ]),
+        "Steam game launch accepts only a locally installed canonical numeric App ID and opens the fixed Steam URI handler without shell execution": all(marker in desktop_adapters for marker in [
+            "fn validate_steam_app_id",
+            "scan_steam_games_in_roots(&roots)",
+            "steam://run/{app_id}",
+            "open_steam_protocol_uri(&steam_uri)",
+            'open_steam_protocol_uri("steam://open/games")',
+            "steam_app_ids_must_be_canonical_positive_decimal_values"
+        ]) and all(unsafe_call not in desktop_adapters.partition("pub fn launch_steam_game")[2].partition("/// Validates a project")[0] for unsafe_call in [
+            'Command::new(\"sh\")', 'Command::new(\"cmd\")', 'Command::new(\"powershell\")'
+        ]),
+        "All existing IDE creative and game project adapters retain their prior UI capabilities on v1.11.0 hosts": all(marker in remote_control_ui for marker in [
+            '"1.10.0", "1.11.0")',
+            '"1.9.0", "1.10.0", "1.11.0")',
+            '"1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0")'
+        ]),
+        "Steam Android UI requires a reported v1.11 adapter, numeric App ID review and separate explicit launch confirmation": all(marker in remote_control_ui for marker in [
+            'it.id == \"steam\" && it.version == \"1.11.0\"',
+            'onExecute(\"steam-discover\", \"\")',
+            "steam_discover_library",
+            "HostCapabilityScope.STEAM_LIBRARY_READ",
+            'Regex(\"^[1-9][0-9]{0,9}$\")',
+            "Launch this Steam game?",
+            "steam_confirm_game_launch",
+            'onExecute(\"steam-launch-game\", appId)'
+        ]),
+        "Steam controller dispatch maps discovery and launch to separate capabilities and permits an empty target only for discovery": all(marker in device_bridge for marker in [
+            '"steam-discover" -> ai.ritav.agiagent.domain.HostCapabilityScope.STEAM_LIBRARY_READ',
+            '"steam-launch-game" -> ai.ritav.agiagent.domain.HostCapabilityScope.OPEN_APP',
+            '"steam-discover" -> "$cleanBase/api/control/steam-discover"',
+            '"steam-launch-game" -> "$cleanBase/api/control/steam-launch-game"'
+        ]) and all(marker in personal_client for marker in [
+            '"steam-discover" -> HostCapabilityScope.STEAM_LIBRARY_READ',
+            '"steam-launch-game" -> HostCapabilityScope.OPEN_APP',
+            '"steam-discover" -> "/api/control/steam-discover"',
+            '"steam-launch-game" -> "/api/control/steam-launch-game"'
+        ]) and 'action != "steam-discover"' in viewmodel,
+        "Steam health parsing returns the separately granted library-read permission to the controller": '"steam-library-read" -> HostCapabilityScope.STEAM_LIBRARY_READ' in personal_client,
+        "Steam adapter v1.11.0 is accepted by the Android host adapter manifest policy": '"steam","displayName":"Steam","version":"1.11.0"' in (ROOT / "app/src/test/java/ai/ritav/agiagent/data/DesktopHostAdapterPolicyTest.kt").read_text(encoding="utf-8") and "id !in allowedIds" in (ROOT / "app/src/main/java/ai/ritav/agiagent/data/DesktopHostAdapterPolicy.kt").read_text(encoding="utf-8"),
+        "Steam library permission is not exposed as a self-hosted server capability": "HostCapabilityScope.entries.filterNot { it == HostCapabilityScope.STEAM_LIBRARY_READ }" in (ROOT / "app/src/main/java/ai/ritav/agiagent/ui/team/TeamAndSelfHostedStudioDialog.kt").read_text(encoding="utf-8"),
+        "Steam library discovery detection does not rely solely on Steam being present on PATH": 'adapter.id == "steam" && !discover_steam_roots().is_empty()' in desktop_adapters and 'env::var_os("RITAV_STEAM_ROOT")' in desktop_adapters,
+        "Steam protocol handler uses only fixed OS URL launchers": all(marker in desktop_adapters.partition("fn open_steam_protocol_uri")[2].partition("/// Launches a catalog app")[0] for marker in [
+            'Command::new("explorer.exe").arg(uri)',
+            'Command::new("open").arg(uri)',
+            'Command::new("xdg-open").arg(uri)'
+        ]) and all(blocked not in desktop_adapters.partition("fn open_steam_protocol_uri")[2].partition("/// Launches a catalog app")[0] for blocked in [
+            'Command::new("sh")', 'Command::new("cmd")', 'Command::new("powershell")'
+        ]),
         "expanded desktop adapter catalog remains bounded and synchronized": "CATALOG: [DesktopAdapterDefinition; 18]" in desktop_adapters and all(f'id: "{app_id}"' in desktop_adapters and f'DesktopIntegrationPreset("{app_id}"' in (ROOT / "app/src/main/java/ai/ritav/agiagent/data/DesktopIntegrationCatalog.kt").read_text(encoding="utf-8") for app_id in ["pycharm", "webstorm", "rider", "inkscape", "audacity", "obs-studio", "postman", "insomnia"]),
         "file-workspace route has an independent host capability gate": '"/api/control/open-project" => Some("file-workspace")' in source and '"/api/control/inspect-project" => Some("file-workspace")' in source,
         "project opening requires configured owner roots": '"RITAV_ALLOWED_PROJECT_ROOTS"' in desktop_adapters and "validate_project_path" in desktop_adapters,
@@ -183,7 +262,7 @@ def verify_personal_host_security() -> list[str]:
         "IDE verification skips symlinks, generated/dependency folders and likely credentials": "kind.is_symlink()" in desktop_adapters and "skip_vscode_inspection_directory" in desktop_adapters and "include_vscode_inspection_file" in desktop_adapters and "lower.starts_with('.')" in desktop_adapters and "MAX_VSCODE_INSPECTION_FILE_BYTES" in desktop_adapters,
         "IDE and game-engine verification recognizes project markers while guarding manifests from symlinks": all(marker in desktop_adapters for marker in ["cargo.toml", "package.json", "pyproject.toml", "go.mod", "build.gradle", "pubspec.yaml", "JetBrains .idea metadata directory", "JetBrains module file(s)", "Unity Assets directory", "Unity ProjectSettings directory", "Godot project.godot manifest", "is_safe_project_file", '"gdshader"', '"tscn"', '"tres"', '"compute"', '"asmdef"']) and "JetBrains checks also report .idea directory and .iml module metadata" in remote_control_ui,
         "Godot main-scene inspection is bounded, read-only and validates project-local resource paths without following symlinks": all(marker in desktop_adapters for marker in ["MAX_GODOT_PROJECT_CONFIG_BYTES", "MAX_GODOT_SCENE_BYTES", "MAX_GODOT_SCENE_LINES", "parse_godot_main_scene_setting", "resolve_godot_project_resource", "inspect_godot_scene_summary", "run/main_scene", "[gd_scene", "res://", "uid://", "is_symlink()"]) and all(marker in desktop_adapters for marker in ["godot_scene_inspector_summarizes_safe_main_scene", "godot_scene_inspector_rejects_traversal", "godot_scene_inspector_rejects_symlinked_external_resources"]),
-        "Project verification is limited to explicitly selected host-reported IDE engine and creative adapters with 1.9-only game/document gates": 'val supportedWorkspaceVerifierIds = setOf(' in remote_control_ui and all(adapter in remote_control_ui for adapter in ['"blender"', '"unity"', '"godot"', '"krita"', '"gimp"', '"inkscape"', '"audacity"']) and 'it.version in setOf("1.9.0", "1.10.0")' in remote_control_ui and "supportsProjectWorkspaceVerification" in remote_control_ui and "inspect_ide_workspace_readonly" in remote_control_ui and 'onExecute("inspect-project", payload)' in remote_control_ui,
+        "Project verification is limited to explicitly selected host-reported IDE engine and creative adapters with 1.9-only game/document gates": 'val supportedWorkspaceVerifierIds = setOf(' in remote_control_ui and all(adapter in remote_control_ui for adapter in ['"blender"', '"unity"', '"godot"', '"krita"', '"gimp"', '"inkscape"', '"audacity"']) and 'it.version in setOf("1.9.0", "1.10.0", "1.11.0")' in remote_control_ui and "supportsProjectWorkspaceVerification" in remote_control_ui and "inspect_ide_workspace_readonly" in remote_control_ui and 'onExecute("inspect-project", payload)' in remote_control_ui,
         "Creative document verification reads only a bounded format header and never parses or edits the document": "MAX_CREATIVE_DOCUMENT_HEADER_BYTES: u64 = 4 * 1024" in creative_document_reader and "file.take(MAX_CREATIVE_DOCUMENT_HEADER_BYTES)" in creative_document_reader and "document_signature_summary" in creative_document_reader and "read_to_end" in creative_document_reader and "no document content was parsed, edited, uploaded or executed" in desktop_adapters,
         "Inkscape SVG replacement preview is exact-field, bounded, permission-gated and never writes": "preview_inkscape_svg_edit" in desktop_adapters and "MAX_CREATIVE_EDIT_REQUEST_BYTES" in inkscape_svg_editor and 'Some("inkscape")' in inkscape_svg_editor and "validate_inkscape_svg" in inkscape_svg_editor and '"writePerformed": false' in inkscape_svg_editor and '"/api/control/preview-creative-document-edit" => Some("file-content-write")' in source and '"/api/control/preview-creative-document-edit" => desktop_adapters::preview_inkscape_svg_edit(target)' in source,
         "Inkscape SVG preview rejects scripts event handlers entities and external references": all(marker in inkscape_svg_editor for marker in ['"<!doctype"', '"<!entity"', '"<script"', '"<foreignobject"', '"javascript:"', '"url(http"', "contains_svg_event_handler", "8 KiB"]) and "inkscape_svg_editor_accepts_benign_svg_and_rejects_active_content" in desktop_adapters,

@@ -48,7 +48,7 @@ pub struct DesktopAdapterInfo {
     pub version: &'static str,
 }
 
-const ADAPTER_VERSION: &str = "1.10.0";
+const ADAPTER_VERSION: &str = "1.11.0";
 const BLENDER_EXTENSIONS: &[&str] = &["blend"];
 const KRITA_EXTENSIONS: &[&str] = &["kra", "ora"];
 const GIMP_EXTENSIONS: &[&str] = &["xcf"];
@@ -138,6 +138,9 @@ fn mac_app_bundle_exists(name: &str) -> bool {
 }
 
 fn is_installed(adapter: &DesktopAdapterDefinition, platform: HostPlatform) -> bool {
+    if adapter.id == "steam" && !discover_steam_roots().is_empty() {
+        return true;
+    }
     match platform {
         HostPlatform::Windows => executable_exists_on_path(adapter.windows_target),
         HostPlatform::MacOs => mac_app_bundle_exists(adapter.macos_bundle),
@@ -157,6 +160,510 @@ pub fn detect_installed_adapters() -> Vec<DesktopAdapterInfo> {
             version: ADAPTER_VERSION,
         })
         .collect()
+}
+
+// Steam's text VDF manifests are read-only metadata; no game executable or launch
+// options are ever loaded from these files.
+const MAX_STEAM_VDF_BYTES: usize = 128 * 1024;
+const MAX_STEAM_VDF_DEPTH: usize = 16;
+const MAX_STEAM_VDF_ENTRIES: usize = 8_192;
+const MAX_STEAM_LIBRARIES: usize = 24;
+const MAX_STEAM_MANIFESTS: usize = 512;
+const MAX_STEAM_DIRECTORY_ENTRIES: usize = 4_096;
+const MAX_STEAM_OUTPUT_GAMES: usize = 24;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SteamVdfValue {
+    Scalar(String),
+    Object(Vec<(String, SteamVdfValue)>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SteamInstalledGame {
+    app_id: String,
+    name: String,
+}
+
+fn skip_steam_vdf_space_and_comments(chars: &[char], cursor: &mut usize) {
+    loop {
+        while *cursor < chars.len() && chars[*cursor].is_whitespace() {
+            *cursor += 1;
+        }
+        if *cursor + 1 < chars.len() && chars[*cursor] == '/' && chars[*cursor + 1] == '/' {
+            *cursor += 2;
+            while *cursor < chars.len() && chars[*cursor] != '\n' {
+                *cursor += 1;
+            }
+            continue;
+        }
+        if *cursor + 1 < chars.len() && chars[*cursor] == '/' && chars[*cursor + 1] == '*' {
+            *cursor += 2;
+            while *cursor + 1 < chars.len()
+                && !(chars[*cursor] == '*' && chars[*cursor + 1] == '/')
+            {
+                *cursor += 1;
+            }
+            if *cursor + 1 < chars.len() {
+                *cursor += 2;
+            } else {
+                *cursor = chars.len();
+            }
+            continue;
+        }
+        break;
+    }
+}
+
+fn parse_steam_vdf_atom(chars: &[char], cursor: &mut usize) -> Result<String, String> {
+    if *cursor >= chars.len() {
+        return Err("Unexpected end of Steam VDF.".to_string());
+    }
+    if chars[*cursor] == '"' {
+        *cursor += 1;
+        let mut value = String::new();
+        while *cursor < chars.len() {
+            let ch = chars[*cursor];
+            *cursor += 1;
+            match ch {
+                '"' => return Ok(value),
+                '\\' if *cursor < chars.len() => {
+                    let escaped = chars[*cursor];
+                    *cursor += 1;
+                    match escaped {
+                        '"' => value.push('"'),
+                        '\\' => value.push('\\'),
+                        'n' => value.push('\n'),
+                        'r' => value.push('\r'),
+                        't' => value.push('\t'),
+                        other => {
+                            value.push('\\');
+                            value.push(other);
+                        }
+                    }
+                }
+                other => value.push(other),
+            }
+            if value.len() > MAX_STEAM_VDF_BYTES {
+                return Err("Steam VDF value exceeds the configured limit.".to_string());
+            }
+        }
+        return Err("Unterminated quoted Steam VDF value.".to_string());
+    }
+
+    let start = *cursor;
+    while *cursor < chars.len()
+        && !chars[*cursor].is_whitespace()
+        && !matches!(chars[*cursor], '{' | '}' | '"')
+    {
+        *cursor += 1;
+    }
+    if *cursor == start {
+        return Err("Malformed Steam VDF token.".to_string());
+    }
+    Ok(chars[start..*cursor].iter().collect())
+}
+
+fn parse_steam_vdf_pairs(
+    chars: &[char],
+    cursor: &mut usize,
+    depth: usize,
+    require_close: bool,
+    entry_count: &mut usize,
+) -> Result<Vec<(String, SteamVdfValue)>, String> {
+    if depth > MAX_STEAM_VDF_DEPTH {
+        return Err("Steam VDF nesting exceeds the configured limit.".to_string());
+    }
+    let mut entries = Vec::new();
+    loop {
+        skip_steam_vdf_space_and_comments(chars, cursor);
+        if *cursor >= chars.len() {
+            if require_close {
+                return Err("Unclosed Steam VDF object.".to_string());
+            }
+            break;
+        }
+        if chars[*cursor] == '}' {
+            if !require_close {
+                return Err("Unexpected closing brace in Steam VDF.".to_string());
+            }
+            *cursor += 1;
+            break;
+        }
+
+        let key = parse_steam_vdf_atom(chars, cursor)?;
+        skip_steam_vdf_space_and_comments(chars, cursor);
+        if *cursor >= chars.len() {
+            return Err("Steam VDF key has no value.".to_string());
+        }
+
+        let value = if chars[*cursor] == '{' {
+            *cursor += 1;
+            SteamVdfValue::Object(parse_steam_vdf_pairs(
+                chars,
+                cursor,
+                depth + 1,
+                true,
+                entry_count,
+            )?)
+        } else {
+            SteamVdfValue::Scalar(parse_steam_vdf_atom(chars, cursor)?)
+        };
+
+        *entry_count += 1;
+        if *entry_count > MAX_STEAM_VDF_ENTRIES {
+            return Err("Steam VDF contains too many entries.".to_string());
+        }
+        entries.push((key, value));
+    }
+    Ok(entries)
+}
+
+fn parse_steam_vdf_document(raw: &str) -> Result<Vec<(String, SteamVdfValue)>, String> {
+    if raw.as_bytes().len() > MAX_STEAM_VDF_BYTES {
+        return Err("Steam VDF file exceeds the configured size limit.".to_string());
+    }
+    let chars: Vec<char> = raw.trim_start_matches('\u{feff}').chars().collect();
+    let mut cursor = 0;
+    let mut entry_count = 0;
+    parse_steam_vdf_pairs(&chars, &mut cursor, 0, false, &mut entry_count)
+}
+
+fn steam_vdf_value<'a>(
+    entries: &'a [(String, SteamVdfValue)],
+    key: &str,
+) -> Option<&'a SteamVdfValue> {
+    entries.iter()
+        .find(|(candidate, _)| candidate.eq_ignore_ascii_case(key))
+        .map(|(_, value)| value)
+}
+
+fn steam_vdf_scalar<'a>(
+    entries: &'a [(String, SteamVdfValue)],
+    key: &str,
+) -> Option<&'a str> {
+    match steam_vdf_value(entries, key)? {
+        SteamVdfValue::Scalar(value) => Some(value.as_str()),
+        SteamVdfValue::Object(_) => None,
+    }
+}
+
+fn steam_vdf_object<'a>(
+    entries: &'a [(String, SteamVdfValue)],
+    key: &str,
+) -> Option<&'a [(String, SteamVdfValue)]> {
+    match steam_vdf_value(entries, key)? {
+        SteamVdfValue::Object(value) => Some(value.as_slice()),
+        SteamVdfValue::Scalar(_) => None,
+    }
+}
+
+fn read_steam_vdf_file(path: &Path) -> Result<String, String> {
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|_| "Steam metadata file is unavailable.".to_string())?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() > MAX_STEAM_VDF_BYTES as u64 {
+        return Err("Steam metadata file is not a bounded regular file.".to_string());
+    }
+    let mut bytes = Vec::new();
+    File::open(path)
+        .and_then(|file| file.take((MAX_STEAM_VDF_BYTES + 1) as u64).read_to_end(&mut bytes))
+        .map_err(|_| "Could not read Steam metadata file.".to_string())?;
+    if bytes.len() > MAX_STEAM_VDF_BYTES {
+        return Err("Steam metadata file exceeds the configured size limit.".to_string());
+    }
+    String::from_utf8(bytes).map_err(|_| "Steam metadata file is not valid UTF-8.".to_string())
+}
+
+fn steam_root_candidates() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(configured) = env::var_os("RITAV_STEAM_ROOT") {
+        roots.push(PathBuf::from(configured));
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(path) = env::var_os("ProgramFiles(x86)") {
+            roots.push(PathBuf::from(path).join("Steam"));
+        }
+        if let Some(path) = env::var_os("ProgramFiles") {
+            roots.push(PathBuf::from(path).join("Steam"));
+        }
+        if let Some(path) = env::var_os("LOCALAPPDATA") {
+            roots.push(PathBuf::from(path).join("Steam"));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = env::var_os("HOME") {
+            roots.push(PathBuf::from(home).join("Library/Application Support/Steam"));
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(home) = env::var_os("HOME") {
+            let home = PathBuf::from(home);
+            roots.push(home.join(".local/share/Steam"));
+            roots.push(home.join(".steam/steam"));
+            roots.push(home.join(".steam/root"));
+            roots.push(home.join(".steam/debian-installation"));
+            roots.push(home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"));
+        }
+        if let Some(data_home) = env::var_os("XDG_DATA_HOME") {
+            roots.push(PathBuf::from(data_home).join("Steam"));
+        }
+    }
+    roots
+}
+
+fn canonical_steam_library_root(path: &Path) -> Option<PathBuf> {
+    let canonical = fs::canonicalize(path).ok()?;
+    if !canonical.is_absolute() || !is_safe_project_directory(&canonical) {
+        return None;
+    }
+    let steamapps = canonical.join("steamapps");
+    is_safe_project_directory(&steamapps).then_some(canonical)
+}
+
+fn discover_steam_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for candidate in steam_root_candidates() {
+        if let Some(canonical) = canonical_steam_library_root(&candidate) {
+            if !roots.contains(&canonical) {
+                roots.push(canonical);
+            }
+        }
+    }
+    roots
+}
+
+fn steam_library_roots(steam_root: &Path) -> Vec<PathBuf> {
+    let mut libraries = vec![steam_root.to_path_buf()];
+    let library_file = steam_root.join("steamapps").join("libraryfolders.vdf");
+    let raw = match read_steam_vdf_file(&library_file) {
+        Ok(value) => value,
+        Err(_) => return libraries,
+    };
+    let document = match parse_steam_vdf_document(&raw) {
+        Ok(value) => value,
+        Err(_) => return libraries,
+    };
+    let library_entries = document.iter().find_map(|(key, value)| {
+        if key.eq_ignore_ascii_case("libraryfolders") {
+            match value {
+                SteamVdfValue::Object(entries) => Some(entries.as_slice()),
+                SteamVdfValue::Scalar(_) => None,
+            }
+        } else {
+            None
+        }
+    });
+    let Some(library_entries) = library_entries else { return libraries; };
+
+    for (_, value) in library_entries {
+        if libraries.len() >= MAX_STEAM_LIBRARIES {
+            break;
+        }
+        let path_value = match value {
+            SteamVdfValue::Scalar(path) => Some(path.as_str()),
+            SteamVdfValue::Object(fields) => steam_vdf_scalar(fields, "path"),
+        };
+        let Some(path_value) = path_value else { continue; };
+        let normalized_path = path_value.trim();
+        if normalized_path.is_empty() || normalized_path.len() > 2_048 ||
+            normalized_path.chars().any(|character| character.is_control())
+        {
+            continue;
+        }
+        let candidate = Path::new(normalized_path);
+        if !candidate.is_absolute() {
+            continue;
+        }
+        if let Some(canonical) = canonical_steam_library_root(candidate) {
+            if !libraries.contains(&canonical) {
+                libraries.push(canonical);
+            }
+        }
+    }
+    libraries
+}
+
+fn steam_manifest_identity(path: &Path) -> Option<(String, String, String)> {
+    let filename = path.file_name()?.to_str()?;
+    let lower = filename.to_ascii_lowercase();
+    let app_id_from_file = lower.strip_prefix("appmanifest_")?.strip_suffix(".acf")?;
+    if app_id_from_file.is_empty()
+        || app_id_from_file.len() > 10
+        || !app_id_from_file.chars().all(|character| character.is_ascii_digit())
+        || app_id_from_file.parse::<u32>().ok()? == 0
+    {
+        return None;
+    }
+
+    let raw = read_steam_vdf_file(path).ok()?;
+    let document = parse_steam_vdf_document(&raw).ok()?;
+    let app_state = document.iter().find_map(|(key, value)| {
+        if key.eq_ignore_ascii_case("AppState") {
+            match value {
+                SteamVdfValue::Object(fields) => Some(fields.as_slice()),
+                SteamVdfValue::Scalar(_) => None,
+            }
+        } else {
+            None
+        }
+    })?;
+
+    let app_id = steam_vdf_scalar(app_state, "appid")?.trim().to_string();
+    let name = steam_vdf_scalar(app_state, "name")?.trim().to_string();
+    let install_dir = steam_vdf_scalar(app_state, "installdir")?.trim().to_string();
+    let flags = steam_vdf_scalar(app_state, "StateFlags")?.parse::<u32>().ok()?;
+    if app_id != app_id_from_file
+        || flags & 4 == 0
+        || name.is_empty()
+        || name.chars().any(|character| character.is_control())
+        || install_dir.is_empty()
+        || install_dir.len() > 160
+        || install_dir.chars().any(|character| character.is_control())
+        || install_dir.contains('/')
+        || install_dir.contains('\\')
+        || install_dir.contains(':')
+        || Path::new(&install_dir).components().count() != 1
+        || !matches!(Path::new(&install_dir).components().next(), Some(std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    Some((app_id, name, install_dir))
+}
+
+fn scan_steam_games_in_roots(steam_roots: &[PathBuf]) -> Vec<SteamInstalledGame> {
+    let mut games = std::collections::BTreeMap::<String, SteamInstalledGame>::new();
+    let mut scanned = 0usize;
+    let mut visited_entries = 0usize;
+    let mut visited_libraries = 0usize;
+
+    for steam_root in steam_roots {
+        for library_root in steam_library_roots(steam_root) {
+            if visited_libraries >= MAX_STEAM_LIBRARIES {
+                break;
+            }
+            visited_libraries += 1;
+            let steamapps = library_root.join("steamapps");
+            if !is_safe_project_directory(&steamapps) {
+                continue;
+            }
+            let entries = match fs::read_dir(&steamapps) {
+                Ok(value) => value,
+                Err(_) => continue,
+            };
+            for entry in entries.flatten() {
+                if scanned >= MAX_STEAM_MANIFESTS || visited_entries >= MAX_STEAM_DIRECTORY_ENTRIES {
+                    break;
+                }
+                visited_entries += 1;
+                let file_type = match entry.file_type() {
+                    Ok(value) => value,
+                    Err(_) => continue,
+                };
+                if !file_type.is_file() || file_type.is_symlink() {
+                    continue;
+                }
+                let filename = entry.file_name();
+                let filename = filename.to_string_lossy();
+                if !filename.to_ascii_lowercase().starts_with("appmanifest_")
+                    || !filename.to_ascii_lowercase().ends_with(".acf")
+                {
+                    continue;
+                }
+                scanned += 1;
+                let Some((app_id, name, install_dir)) = steam_manifest_identity(&entry.path()) else {
+                    continue;
+                };
+                let common_directory = steamapps.join("common");
+                if !is_safe_project_directory(&common_directory) {
+                    continue;
+                }
+                let game_directory = common_directory.join(&install_dir);
+                if !is_safe_project_directory(&game_directory) {
+                    continue;
+                }
+                games.entry(app_id.clone()).or_insert(SteamInstalledGame { app_id, name });
+            }
+            if scanned >= MAX_STEAM_MANIFESTS || visited_entries >= MAX_STEAM_DIRECTORY_ENTRIES || visited_libraries >= MAX_STEAM_LIBRARIES {
+                break;
+            }
+        }
+        if scanned >= MAX_STEAM_MANIFESTS || visited_entries >= MAX_STEAM_DIRECTORY_ENTRIES || visited_libraries >= MAX_STEAM_LIBRARIES {
+            break;
+        }
+    }
+
+    let mut result: Vec<SteamInstalledGame> = games.into_values().collect();
+    result.sort_by(|left, right| left.name.to_lowercase().cmp(&right.name.to_lowercase()));
+    result
+}
+
+/// Read-only Steam inventory: scans only Steam's bounded text manifests in detected libraries.
+pub fn discover_steam_games() -> Result<String, String> {
+    let roots = discover_steam_roots();
+    if roots.is_empty() {
+        return Err("Steam was not found in the standard install locations. Configure RITAV_STEAM_ROOT on the desktop host and retry.".to_string());
+    }
+    let games = scan_steam_games_in_roots(&roots);
+    if games.is_empty() {
+        return Ok("Steam was detected, but no fully installed games with a matching local game folder were found.".to_string());
+    }
+
+    let shown = games.len().min(MAX_STEAM_OUTPUT_GAMES);
+    let mut output = format!(
+        "Steam library scan complete: {shown} of {} installed games/apps shown.\nApp ID | Installed title",
+        games.len()
+    );
+    for game in games.iter().take(shown) {
+        let safe_name: String = game.name.chars().take(80)
+            .map(|character| if character.is_control() { ' ' } else { character })
+            .collect();
+        output.push_str(&format!("\n{} | {}", game.app_id, safe_name));
+    }
+    if games.len() > shown {
+        output.push_str(&format!("\n{} more entries are installed but not shown.", games.len() - shown));
+    }
+    Ok(output)
+}
+
+fn validate_steam_app_id(raw: &str) -> Result<String, String> {
+    let value = raw.trim();
+    if value.is_empty()
+        || value.len() > 10
+        || !value.chars().all(|character| character.is_ascii_digit())
+    {
+        return Err("Steam App ID must contain 1 to 10 decimal digits only.".to_string());
+    }
+    let numeric = value.parse::<u32>()
+        .map_err(|_| "Steam App ID is outside the supported numeric range.".to_string())?;
+    if numeric == 0 || value != numeric.to_string() {
+        return Err("Steam App ID must be a canonical positive number.".to_string());
+    }
+    Ok(value.to_string())
+}
+
+/// Launches only an App ID found in the local fully-installed manifest list.
+/// The OS opens Steam's registered URL handler; no game binary or shell is invoked.
+pub fn launch_steam_game(raw_app_id: &str) -> Result<String, String> {
+    let app_id = validate_steam_app_id(raw_app_id)?;
+    let roots = discover_steam_roots();
+    if roots.is_empty() {
+        return Err("Steam was not detected on the paired desktop.".to_string());
+    }
+    let game = scan_steam_games_in_roots(&roots)
+        .into_iter()
+        .find(|candidate| candidate.app_id == app_id)
+        .ok_or_else(|| "That App ID is not present in the paired host's fully-installed Steam library.".to_string())?;
+
+    let steam_uri = format!("steam://run/{app_id}");
+    open_steam_protocol_uri(&steam_uri)?;
+    Ok(format!(
+        "Steam launch request submitted for '{}' (App ID {}). The Steam protocol handler was opened; game startup is not independently verified.",
+        game.name,
+        game.app_id
+    ))
 }
 
 /// Validates a project against canonicalized owner-approved roots and adapter-specific project types.
@@ -2804,11 +3311,36 @@ pub fn open_project(raw_payload: &str) -> Result<String, String> {
         .map_err(|error| format!("Could not open project with {}: {error}", adapter.display_name))
 }
 
+/// Opens only an internally constructed Steam protocol URI through the OS handler.
+fn open_steam_protocol_uri(uri: &str) -> Result<(), String> {
+    if !uri.starts_with("steam://")
+        || uri.chars().any(|character| character.is_control() || character.is_whitespace())
+    {
+        return Err("Steam protocol URI is invalid.".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    let result = Command::new("explorer.exe").arg(uri).spawn();
+    #[cfg(target_os = "macos")]
+    let result = Command::new("open").arg(uri).spawn();
+    #[cfg(target_os = "linux")]
+    let result = Command::new("xdg-open").arg(uri).spawn();
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    let result: Result<Child, std::io::Error> = Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "Unsupported OS",
+    ));
+    result.map(|_| ()).map_err(|error| format!("Could not open the Steam URL handler: {error}"))
+}
+
 /// Launches a catalog app with no caller-controlled arguments or executable path.
 pub fn launch(target: &str) -> Result<String, String> {
     let platform = current_platform();
     let adapter = find_by_target(platform, target)
         .ok_or_else(|| "App target is not in Ritav's supported desktop launch catalog.".to_string())?;
+    if adapter.id == "steam" {
+        open_steam_protocol_uri("steam://open/games")?;
+        return Ok("Opened the Steam client through its registered protocol handler.".to_string());
+    }
 
     #[cfg(target_os = "windows")]
     let result = Command::new(adapter.windows_target).spawn();
@@ -4073,5 +4605,138 @@ mod tests {
         assert_eq!(fs::read(&target).unwrap(), replacement);
         let _ = fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn steam_vdf_parser_handles_nested_objects_comments_and_escaped_paths() {
+        let raw = r#"
+            // Steam library metadata
+            "libraryfolders"
+            {
+                "0"
+                {
+                    "path" "C:\\Program Files (x86)\\Steam"
+                    "apps" { "730" "1234" }
+                }
+                "1" { "path" "D:\\SteamLibrary" }
+            }
+        "#;
+        let document = parse_steam_vdf_document(raw).unwrap();
+        let folders = steam_vdf_object(&document, "libraryfolders").unwrap();
+        let primary = steam_vdf_object(folders, "0").unwrap();
+        assert_eq!(
+            steam_vdf_scalar(primary, "path"),
+            Some("C:\\Program Files (x86)\\Steam")
+        );
+        let second = steam_vdf_object(folders, "1").unwrap();
+        assert_eq!(steam_vdf_scalar(second, "path"), Some("D:\\SteamLibrary"));
+    }
+
+    #[test]
+    fn steam_vdf_parser_rejects_unclosed_objects_and_excessive_nesting() {
+        assert!(parse_steam_vdf_document(r#""AppState" { "appid" "730" "#).is_err());
+        let mut nested = String::from(r#""root" {"#);
+        for _ in 0..(MAX_STEAM_VDF_DEPTH + 2) {
+            nested.push_str(r#""nested" {"#);
+        }
+        nested.push_str(r#""value" "too-deep""#);
+        for _ in 0..(MAX_STEAM_VDF_DEPTH + 3) {
+            nested.push('}');
+        }
+        assert!(parse_steam_vdf_document(&nested).is_err());
+    }
+
+    #[test]
+    fn steam_manifest_inventory_only_lists_fully_installed_games_in_detected_libraries() {
+        let primary = temp_root("steam-primary-library");
+        let extra = temp_root("steam-extra-library");
+        let primary_apps = primary.join("steamapps");
+        let extra_apps = extra.join("steamapps");
+        fs::create_dir_all(primary_apps.join("common").join("Primary Game")).unwrap();
+        fs::create_dir_all(extra_apps.join("common").join("Extra Game")).unwrap();
+        fs::create_dir_all(primary_apps.join("common").join("Partial Game")).unwrap();
+
+        let library_folders = format!(
+            r#""libraryfolders" {{
+                "0" {{ "path" "{}" }}
+                "1" {{ "path" "{}" }}
+            }}"#,
+            primary.to_string_lossy().replace('\\', "\\\\"),
+            extra.to_string_lossy().replace('\\', "\\\\")
+        );
+        fs::write(primary_apps.join("libraryfolders.vdf"), library_folders).unwrap();
+        fs::write(
+            primary_apps.join("appmanifest_730.acf"),
+            r#""AppState" {
+                "appid" "730"
+                "name" "Primary Game"
+                "installdir" "Primary Game"
+                "StateFlags" "4"
+            }"#,
+        ).unwrap();
+        fs::write(
+            primary_apps.join("appmanifest_1234.acf"),
+            r#""AppState" {
+                "appid" "1234"
+                "name" "Partial Game"
+                "installdir" "Partial Game"
+                "StateFlags" "2"
+            }"#,
+        ).unwrap();
+        fs::write(
+            extra_apps.join("appmanifest_999999.acf"),
+            r#""AppState" {
+                "appid" "999999"
+                "name" "Extra Game"
+                "installdir" "Extra Game"
+                "StateFlags" "4"
+            }"#,
+        ).unwrap();
+
+        let found = scan_steam_games_in_roots(&[primary.clone()]);
+        assert_eq!(found.len(), 2);
+        assert!(found.iter().any(|game| game.app_id == "730" && game.name == "Primary Game"));
+        assert!(found.iter().any(|game| game.app_id == "999999" && game.name == "Extra Game"));
+        assert!(!found.iter().any(|game| game.app_id == "1234"));
+
+        let _ = fs::remove_dir_all(primary);
+        let _ = fs::remove_dir_all(extra);
+    }
+
+    #[test]
+    fn steam_manifest_inventory_rejects_traversal_install_directories_and_mismatched_ids() {
+        let root = temp_root("steam-invalid-manifests");
+        let steamapps = root.join("steamapps");
+        fs::create_dir_all(steamapps.join("common")).unwrap();
+        fs::write(
+            steamapps.join("appmanifest_730.acf"),
+            r#""AppState" {
+                "appid" "730"
+                "name" "Traversal Game"
+                "installdir" "../outside"
+                "StateFlags" "4"
+            }"#,
+        ).unwrap();
+        fs::write(
+            steamapps.join("appmanifest_731.acf"),
+            r#""AppState" {
+                "appid" "730"
+                "name" "Mismatched Game"
+                "installdir" "game"
+                "StateFlags" "4"
+            }"#,
+        ).unwrap();
+        let found = scan_steam_games_in_roots(&[root.clone()]);
+        assert!(found.is_empty());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn steam_app_ids_must_be_canonical_positive_decimal_values() {
+        assert_eq!(validate_steam_app_id("730").unwrap(), "730");
+        for invalid in ["", "0", "0730", "-1", "steam://run/730", "730/other", "4294967296", "12345678901"] {
+            assert!(validate_steam_app_id(invalid).is_err(), "accepted invalid App ID: {invalid}");
+        }
+    }
+
 
 }

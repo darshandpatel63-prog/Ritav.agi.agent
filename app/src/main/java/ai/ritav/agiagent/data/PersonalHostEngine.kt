@@ -276,7 +276,8 @@ object PersonalHostEngine {
         }
 
         val requiredCapability = when (action.lowercase(Locale.US)) {
-            "open-app" -> HostCapabilityScope.OPEN_APP
+            "open-app", "steam-launch-game" -> HostCapabilityScope.OPEN_APP
+            "steam-discover" -> HostCapabilityScope.STEAM_LIBRARY_READ
             "open-url" -> HostCapabilityScope.OPEN_URL
             "run-command" -> HostCapabilityScope.RUN_TERMINAL
             "system-info" -> HostCapabilityScope.SYSTEM_TELEMETRY
@@ -572,6 +573,8 @@ object PersonalHostEngine {
             } else {
                 val path = when (action.lowercase(Locale.US)) {
                     "open-app" -> "/api/control/open-app"
+                    "steam-discover" -> "/api/control/steam-discover"
+                    "steam-launch-game" -> "/api/control/steam-launch-game"
                     "open-project" -> "/api/control/open-project"
                     "inspect-project" -> "/api/control/inspect-project"
                     "open-url" -> "/api/control/open-url"
@@ -742,7 +745,401 @@ object PersonalHostEngine {
                 # Host owner allowlist defaults to system-info only.
                 ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info"
                 # Optional: explicitly grant app launching and URL opening:
-                # ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info,open-app,open-url"
+                # ${'                # Optional approved project folders (Windows paths separated by semicolons):
+                # ${'$'}env:RITAV_ALLOWED_PROJECT_ROOTS = "C:\Users\Owner\Projects;D:\Work"
+                # ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info,open-app,open-url,file-workspace"
+                # Optional one-file VS Code text read; grant only when needed by the paired Android controller:
+                # ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info,open-app,open-url,file-workspace,file-content-read"
+                # Optional VS Code edit/apply/backup recovery; Android controller must also grant Edit Project Files:
+                # ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info,open-app,open-url,file-workspace,file-content-read,file-content-write"
+                # Backups default to %LOCALAPPDATA%\\Ritav\\PersonalHost\\file-backups; overrides must remain inside LOCALAPPDATA.
+                # Optional dedicated Chrome browser control (owner opt-in):
+                # ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info,open-app,open-url,browser-control"
+                # ${'$'}env:RITAV_BROWSER_ALLOWED_ORIGINS = "https://example.com"
+                # ${'$'}env:RITAV_CHROME_DEBUGGING_PORT = "9222"
+                # chrome.exe --remote-debugging-port=9222 --user-data-dir="${'$'}env:LOCALAPPDATA\Ritav\Chrome-Control"
+                # Never attach your everyday browser profile or sign into sensitive accounts.
+                # Never port-forward this plain-HTTP service to the public internet.
+                .\RitavAgiAgent.exe
+            """.trimIndent()
+            RemoteOsPlatform.MACOS -> """
+                # Ritav Personal Host (macOS); host allowlist defaults to system-info only.
+                RITAV_PORT=$safePort RITAV_BIND_ADDRESS=127.0.0.1 \
+                  /Applications/RitavAgiAgent.app/Contents/MacOS/ritav-agi-agent
+                # For Tailscale: bind the Tailscale IP and set RITAV_ALLOW_INSECURE_LAN=true.
+                # Optional approved project folders (native path separator: colon):
+                # export RITAV_ALLOWED_PROJECT_ROOTS="${'                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-app,file-workspace
+                # Optional one-file VS Code text read; grant only when needed by the paired Android controller:
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-app,file-workspace,file-content-read
+                # Optional VS Code edit/apply/backup recovery; Android controller must also grant Edit Project Files:
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-app,file-workspace,file-content-read,file-content-write
+                # Backups default to ~/Library/Application Support/Ritav/PersonalHost/file-backups.
+                # Optional override (absolute directory outside the project):
+                # export RITAV_FILE_BACKUP_DIR="${'$'}HOME/Library/Application Support/Ritav/PersonalHost/file-backups"
+                # Optional dedicated Chrome browser control (owner opt-in):
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-url,browser-control
+                # export RITAV_BROWSER_ALLOWED_ORIGINS=https://example.com
+                # export RITAV_CHROME_DEBUGGING_PORT=9222
+                # open -na "Google Chrome" --args --remote-debugging-port=9222 --user-data-dir="${'$'}HOME/Library/Application Support/Ritav/Chrome-Control"
+                # Never attach your everyday browser profile or sign into sensitive accounts.
+                # Never port-forward this plain-HTTP service to the public internet.
+                # Optional: tailscale ip -4
+            """.trimIndent()
+}HOME/Projects:${'                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-app,file-workspace
+                # Optional one-file VS Code text read; grant only when needed by the paired Android controller:
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-app,file-workspace,file-content-read
+                # Optional VS Code edit/apply/backup recovery; Android controller must also grant Edit Project Files:
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-app,file-workspace,file-content-read,file-content-write
+                # Backups default to ~/Library/Application Support/Ritav/PersonalHost/file-backups.
+                # Optional override (absolute directory outside the project):
+                # export RITAV_FILE_BACKUP_DIR="${'$'}HOME/Library/Application Support/Ritav/PersonalHost/file-backups"
+                # Optional dedicated Chrome browser control (owner opt-in):
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-url,browser-control
+                # export RITAV_BROWSER_ALLOWED_ORIGINS=https://example.com
+                # export RITAV_CHROME_DEBUGGING_PORT=9222
+                # open -na "Google Chrome" --args --remote-debugging-port=9222 --user-data-dir="${'$'}HOME/Library/Application Support/Ritav/Chrome-Control"
+                # Never attach your everyday browser profile or sign into sensitive accounts.
+                # Never port-forward this plain-HTTP service to the public internet.
+                # Optional: tailscale ip -4
+            """.trimIndent()
+}HOME/Work"
+                # Optional read-only Steam library scan (append steam-library-read to existing capability grants):
+                # export RITAV_STEAM_ROOT="${'                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-app,file-workspace
+                # Optional one-file VS Code text read; grant only when needed by the paired Android controller:
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-app,file-workspace,file-content-read
+                # Optional VS Code edit/apply/backup recovery; Android controller must also grant Edit Project Files:
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-app,file-workspace,file-content-read,file-content-write
+                # Backups default to ~/Library/Application Support/Ritav/PersonalHost/file-backups.
+                # Optional override (absolute directory outside the project):
+                # export RITAV_FILE_BACKUP_DIR="${'$'}HOME/Library/Application Support/Ritav/PersonalHost/file-backups"
+                # Optional dedicated Chrome browser control (owner opt-in):
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-url,browser-control
+                # export RITAV_BROWSER_ALLOWED_ORIGINS=https://example.com
+                # export RITAV_CHROME_DEBUGGING_PORT=9222
+                # open -na "Google Chrome" --args --remote-debugging-port=9222 --user-data-dir="${'$'}HOME/Library/Application Support/Ritav/Chrome-Control"
+                # Never attach your everyday browser profile or sign into sensitive accounts.
+                # Never port-forward this plain-HTTP service to the public internet.
+                # Optional: tailscale ip -4
+            """.trimIndent()
+}HOME/Library/Application Support/Steam"
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-app,steam-library-read
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-app,file-workspace
+                # Optional one-file VS Code text read; grant only when needed by the paired Android controller:
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-app,file-workspace,file-content-read
+                # Optional VS Code edit/apply/backup recovery; Android controller must also grant Edit Project Files:
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-app,file-workspace,file-content-read,file-content-write
+                # Backups default to ~/Library/Application Support/Ritav/PersonalHost/file-backups.
+                # Optional override (absolute directory outside the project):
+                # export RITAV_FILE_BACKUP_DIR="${'$'}HOME/Library/Application Support/Ritav/PersonalHost/file-backups"
+                # Optional dedicated Chrome browser control (owner opt-in):
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-url,browser-control
+                # export RITAV_BROWSER_ALLOWED_ORIGINS=https://example.com
+                # export RITAV_CHROME_DEBUGGING_PORT=9222
+                # open -na "Google Chrome" --args --remote-debugging-port=9222 --user-data-dir="${'$'}HOME/Library/Application Support/Ritav/Chrome-Control"
+                # Never attach your everyday browser profile or sign into sensitive accounts.
+                # Never port-forward this plain-HTTP service to the public internet.
+                # Optional: tailscale ip -4
+            """.trimIndent()
+            RemoteOsPlatform.LINUX -> """
+                # Ritav Personal Host (Linux); host allowlist defaults to system-info only.
+                RITAV_PORT=$safePort RITAV_BIND_ADDRESS=127.0.0.1 \
+                  ./ritav-agi-agent
+                # For Tailscale: bind the Tailscale IP and set RITAV_ALLOW_INSECURE_LAN=true.
+                # Optional approved project folders (native path separator: colon):
+                # export RITAV_ALLOWED_PROJECT_ROOTS="${'                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-app,file-workspace
+                # Optional one-file VS Code text read; grant only when needed by the paired Android controller:
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-app,file-workspace,file-content-read
+                # Optional VS Code edit/apply/backup recovery; Android controller must also grant Edit Project Files:
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-app,file-workspace,file-content-read,file-content-write
+                # Backups default to ${'$'}XDG_STATE_HOME/ritav/personal-host/file-backups or ~/.local/state/ritav/personal-host/file-backups.
+                # Optional override (absolute directory outside the project):
+                # export RITAV_FILE_BACKUP_DIR="${'$'}HOME/.local/state/ritav/personal-host/file-backups"
+                # Optional dedicated Chrome browser control (owner opt-in):
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-url,browser-control
+                # export RITAV_BROWSER_ALLOWED_ORIGINS=https://example.com
+                # export RITAV_CHROME_DEBUGGING_PORT=9222
+                # google-chrome --remote-debugging-port=9222 --user-data-dir="${'$'}HOME/.local/share/ritav/chrome-control"
+                # Never attach your everyday browser profile or sign into sensitive accounts.
+                # Never port-forward this plain-HTTP service to the public internet.
+                # Optional: tailscale ip -4
+            """.trimIndent()
+}HOME/Projects:${'                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-app,file-workspace
+                # Optional one-file VS Code text read; grant only when needed by the paired Android controller:
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-app,file-workspace,file-content-read
+                # Optional VS Code edit/apply/backup recovery; Android controller must also grant Edit Project Files:
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-app,file-workspace,file-content-read,file-content-write
+                # Backups default to ${'$'}XDG_STATE_HOME/ritav/personal-host/file-backups or ~/.local/state/ritav/personal-host/file-backups.
+                # Optional override (absolute directory outside the project):
+                # export RITAV_FILE_BACKUP_DIR="${'$'}HOME/.local/state/ritav/personal-host/file-backups"
+                # Optional dedicated Chrome browser control (owner opt-in):
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-url,browser-control
+                # export RITAV_BROWSER_ALLOWED_ORIGINS=https://example.com
+                # export RITAV_CHROME_DEBUGGING_PORT=9222
+                # google-chrome --remote-debugging-port=9222 --user-data-dir="${'$'}HOME/.local/share/ritav/chrome-control"
+                # Never attach your everyday browser profile or sign into sensitive accounts.
+                # Never port-forward this plain-HTTP service to the public internet.
+                # Optional: tailscale ip -4
+            """.trimIndent()
+}HOME/Work"
+                # Optional read-only Steam library scan (append steam-library-read to existing capability grants):
+                # export RITAV_STEAM_ROOT="${'                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-app,file-workspace
+                # Optional one-file VS Code text read; grant only when needed by the paired Android controller:
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-app,file-workspace,file-content-read
+                # Optional VS Code edit/apply/backup recovery; Android controller must also grant Edit Project Files:
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-app,file-workspace,file-content-read,file-content-write
+                # Backups default to ${'$'}XDG_STATE_HOME/ritav/personal-host/file-backups or ~/.local/state/ritav/personal-host/file-backups.
+                # Optional override (absolute directory outside the project):
+                # export RITAV_FILE_BACKUP_DIR="${'$'}HOME/.local/state/ritav/personal-host/file-backups"
+                # Optional dedicated Chrome browser control (owner opt-in):
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-url,browser-control
+                # export RITAV_BROWSER_ALLOWED_ORIGINS=https://example.com
+                # export RITAV_CHROME_DEBUGGING_PORT=9222
+                # google-chrome --remote-debugging-port=9222 --user-data-dir="${'$'}HOME/.local/share/ritav/chrome-control"
+                # Never attach your everyday browser profile or sign into sensitive accounts.
+                # Never port-forward this plain-HTTP service to the public internet.
+                # Optional: tailscale ip -4
+            """.trimIndent()
+}HOME/.local/share/Steam"
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-app,steam-library-read
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-app,file-workspace
+                # Optional one-file VS Code text read; grant only when needed by the paired Android controller:
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-app,file-workspace,file-content-read
+                # Optional VS Code edit/apply/backup recovery; Android controller must also grant Edit Project Files:
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-app,file-workspace,file-content-read,file-content-write
+                # Backups default to ${'$'}XDG_STATE_HOME/ritav/personal-host/file-backups or ~/.local/state/ritav/personal-host/file-backups.
+                # Optional override (absolute directory outside the project):
+                # export RITAV_FILE_BACKUP_DIR="${'$'}HOME/.local/state/ritav/personal-host/file-backups"
+                # Optional dedicated Chrome browser control (owner opt-in):
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-url,browser-control
+                # export RITAV_BROWSER_ALLOWED_ORIGINS=https://example.com
+                # export RITAV_CHROME_DEBUGGING_PORT=9222
+                # google-chrome --remote-debugging-port=9222 --user-data-dir="${'$'}HOME/.local/share/ritav/chrome-control"
+                # Never attach your everyday browser profile or sign into sensitive accounts.
+                # Never port-forward this plain-HTTP service to the public internet.
+                # Optional: tailscale ip -4
+            """.trimIndent()
+            RemoteOsPlatform.IOS -> """
+                # Ritav iOS Companion Bridge
+                # Open Ritav iOS -> Settings -> Personal Host Bridge -> Port $safePort
+                # Trusted Controller ID: ${controllerIdentity.deviceId}
+            """.trimIndent()
+        }
+    }
+
+    private fun parseHealthBody(
+        body: String,
+        device: RemoteDeviceBridgeConfig
+    ): Triple<String, List<HostCapabilityScope>?, List<RemoteHostAdapterInfo>?> {
+        return runCatching {
+            val obj = jsonCodec.parseToJsonElement(body).jsonObject
+            val os = (obj["os"] as? JsonPrimitive)?.contentOrNull ?: device.platform.label
+            val host = (obj["hostname"] as? JsonPrimitive)?.contentOrNull ?: device.name
+            val capabilities = obj["capabilities"]?.jsonArray?.mapNotNull { value ->
+                when ((value as? JsonPrimitive)?.contentOrNull?.lowercase(Locale.US)) {
+                    "open-app" -> HostCapabilityScope.OPEN_APP
+                    "steam-library-read" -> HostCapabilityScope.STEAM_LIBRARY_READ
+                    "open-url" -> HostCapabilityScope.OPEN_URL
+                    "run-command" -> HostCapabilityScope.RUN_TERMINAL
+                    "system-info" -> HostCapabilityScope.SYSTEM_TELEMETRY
+                    "file-workspace" -> HostCapabilityScope.FILE_WORKSPACE
+                    "file-content-read" -> HostCapabilityScope.FILE_CONTENT_READ
+                    "file-content-write" -> HostCapabilityScope.FILE_CONTENT_WRITE
+                    "browser-control" -> HostCapabilityScope.BROWSER_CONTROL
+                    else -> null
+                }
+            }?.distinct()
+            val adapters = DesktopHostAdapterPolicy.parseManifest(obj["adapters"]?.toString())
+            val grants = when {
+                capabilities == null -> "host allowlist not reported"
+                capabilities.isEmpty() -> "no host capabilities granted"
+                else -> capabilities.joinToString { it.label }
+            }
+            val adapterSummary = when {
+                adapters == null -> "adapter manifest not reported"
+                adapters.isEmpty() -> "no dedicated app adapters"
+                else -> "adapters: " + adapters.joinToString { "${it.displayName} ${it.version}" }
+            }
+            Triple("$os ($host) ONLINE • Host grants: $grants • $adapterSummary", capabilities, adapters)
+        }.getOrElse {
+            Triple("${device.platform.label} Personal Host ONLINE • Host allowlist not reported", null, null)
+        }
+    }
+
+    internal fun safeDispatchLogTarget(action: String, target: String): String = when (action.lowercase(Locale.US)) {
+        "browser-action" -> "[BROWSER ACTION PAYLOAD REDACTED]"
+        "open-project" -> "[PROJECT PATH REDACTED]"
+        "inspect-project" -> "[PROJECT INSPECTION PAYLOAD REDACTED]"
+        else -> target.take(120)
+    }
+
+    private fun parseCommandOutput(body: String): String {
+        return runCatching {
+            val obj = jsonCodec.parseToJsonElement(body).jsonObject
+            val out = (obj["output"] as? JsonPrimitive)?.contentOrNull
+            val msg = (obj["message"] as? JsonPrimitive)?.contentOrNull
+            out?.takeIf { it.isNotBlank() } ?: msg?.takeIf { it.isNotBlank() } ?: body.take(300)
+        }.getOrElse { body.take(300).ifBlank { "Executed cleanly." } }
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String {
+        return MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+    }
+
+    private fun constantTimeEquals(a: String, b: String): Boolean {
+        if (a.length != b.length) return false
+        var diff = 0
+        for (i in a.indices) {
+            diff = diff or (a[i].code xor b[i].code)
+        }
+        return diff == 0
+    }
+}
+}env:RITAV_ALLOWED_CAPABILITIES = "system-info,open-app,open-url"
+                # Optional read-only Steam library scan: also grant Read Steam Library in the Android controller.
+                # For a non-standard Steam install, set its root (the folder containing steamapps):
+                # ${'                # Optional approved project folders (Windows paths separated by semicolons):
+                # ${'$'}env:RITAV_ALLOWED_PROJECT_ROOTS = "C:\Users\Owner\Projects;D:\Work"
+                # ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info,open-app,open-url,file-workspace"
+                # Optional one-file VS Code text read; grant only when needed by the paired Android controller:
+                # ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info,open-app,open-url,file-workspace,file-content-read"
+                # Optional VS Code edit/apply/backup recovery; Android controller must also grant Edit Project Files:
+                # ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info,open-app,open-url,file-workspace,file-content-read,file-content-write"
+                # Backups default to %LOCALAPPDATA%\\Ritav\\PersonalHost\\file-backups; overrides must remain inside LOCALAPPDATA.
+                # Optional dedicated Chrome browser control (owner opt-in):
+                # ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info,open-app,open-url,browser-control"
+                # ${'$'}env:RITAV_BROWSER_ALLOWED_ORIGINS = "https://example.com"
+                # ${'$'}env:RITAV_CHROME_DEBUGGING_PORT = "9222"
+                # chrome.exe --remote-debugging-port=9222 --user-data-dir="${'$'}env:LOCALAPPDATA\Ritav\Chrome-Control"
+                # Never attach your everyday browser profile or sign into sensitive accounts.
+                # Never port-forward this plain-HTTP service to the public internet.
+                .\RitavAgiAgent.exe
+            """.trimIndent()
+            RemoteOsPlatform.MACOS -> """
+                # Ritav Personal Host (macOS); host allowlist defaults to system-info only.
+                RITAV_PORT=$safePort RITAV_BIND_ADDRESS=127.0.0.1 \
+                  /Applications/RitavAgiAgent.app/Contents/MacOS/ritav-agi-agent
+                # For Tailscale: bind the Tailscale IP and set RITAV_ALLOW_INSECURE_LAN=true.
+                # Optional approved project folders (native path separator: colon):
+                # export RITAV_ALLOWED_PROJECT_ROOTS="${'$'}HOME/Projects:${'$'}HOME/Work"
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-app,file-workspace
+                # Optional one-file VS Code text read; grant only when needed by the paired Android controller:
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-app,file-workspace,file-content-read
+                # Optional VS Code edit/apply/backup recovery; Android controller must also grant Edit Project Files:
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-app,file-workspace,file-content-read,file-content-write
+                # Backups default to ~/Library/Application Support/Ritav/PersonalHost/file-backups.
+                # Optional override (absolute directory outside the project):
+                # export RITAV_FILE_BACKUP_DIR="${'$'}HOME/Library/Application Support/Ritav/PersonalHost/file-backups"
+                # Optional dedicated Chrome browser control (owner opt-in):
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-url,browser-control
+                # export RITAV_BROWSER_ALLOWED_ORIGINS=https://example.com
+                # export RITAV_CHROME_DEBUGGING_PORT=9222
+                # open -na "Google Chrome" --args --remote-debugging-port=9222 --user-data-dir="${'$'}HOME/Library/Application Support/Ritav/Chrome-Control"
+                # Never attach your everyday browser profile or sign into sensitive accounts.
+                # Never port-forward this plain-HTTP service to the public internet.
+                # Optional: tailscale ip -4
+            """.trimIndent()
+            RemoteOsPlatform.LINUX -> """
+                # Ritav Personal Host (Linux); host allowlist defaults to system-info only.
+                RITAV_PORT=$safePort RITAV_BIND_ADDRESS=127.0.0.1 \
+                  ./ritav-agi-agent
+                # For Tailscale: bind the Tailscale IP and set RITAV_ALLOW_INSECURE_LAN=true.
+                # Optional approved project folders (native path separator: colon):
+                # export RITAV_ALLOWED_PROJECT_ROOTS="${'$'}HOME/Projects:${'$'}HOME/Work"
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-app,file-workspace
+                # Optional one-file VS Code text read; grant only when needed by the paired Android controller:
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-app,file-workspace,file-content-read
+                # Optional VS Code edit/apply/backup recovery; Android controller must also grant Edit Project Files:
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-app,file-workspace,file-content-read,file-content-write
+                # Backups default to ${'$'}XDG_STATE_HOME/ritav/personal-host/file-backups or ~/.local/state/ritav/personal-host/file-backups.
+                # Optional override (absolute directory outside the project):
+                # export RITAV_FILE_BACKUP_DIR="${'$'}HOME/.local/state/ritav/personal-host/file-backups"
+                # Optional dedicated Chrome browser control (owner opt-in):
+                # export RITAV_ALLOWED_CAPABILITIES=system-info,open-url,browser-control
+                # export RITAV_BROWSER_ALLOWED_ORIGINS=https://example.com
+                # export RITAV_CHROME_DEBUGGING_PORT=9222
+                # google-chrome --remote-debugging-port=9222 --user-data-dir="${'$'}HOME/.local/share/ritav/chrome-control"
+                # Never attach your everyday browser profile or sign into sensitive accounts.
+                # Never port-forward this plain-HTTP service to the public internet.
+                # Optional: tailscale ip -4
+            """.trimIndent()
+            RemoteOsPlatform.IOS -> """
+                # Ritav iOS Companion Bridge
+                # Open Ritav iOS -> Settings -> Personal Host Bridge -> Port $safePort
+                # Trusted Controller ID: ${controllerIdentity.deviceId}
+            """.trimIndent()
+        }
+    }
+
+    private fun parseHealthBody(
+        body: String,
+        device: RemoteDeviceBridgeConfig
+    ): Triple<String, List<HostCapabilityScope>?, List<RemoteHostAdapterInfo>?> {
+        return runCatching {
+            val obj = jsonCodec.parseToJsonElement(body).jsonObject
+            val os = (obj["os"] as? JsonPrimitive)?.contentOrNull ?: device.platform.label
+            val host = (obj["hostname"] as? JsonPrimitive)?.contentOrNull ?: device.name
+            val capabilities = obj["capabilities"]?.jsonArray?.mapNotNull { value ->
+                when ((value as? JsonPrimitive)?.contentOrNull?.lowercase(Locale.US)) {
+                    "open-app" -> HostCapabilityScope.OPEN_APP
+                    "steam-library-read" -> HostCapabilityScope.STEAM_LIBRARY_READ
+                    "open-url" -> HostCapabilityScope.OPEN_URL
+                    "run-command" -> HostCapabilityScope.RUN_TERMINAL
+                    "system-info" -> HostCapabilityScope.SYSTEM_TELEMETRY
+                    "file-workspace" -> HostCapabilityScope.FILE_WORKSPACE
+                    "file-content-read" -> HostCapabilityScope.FILE_CONTENT_READ
+                    "file-content-write" -> HostCapabilityScope.FILE_CONTENT_WRITE
+                    "browser-control" -> HostCapabilityScope.BROWSER_CONTROL
+                    else -> null
+                }
+            }?.distinct()
+            val adapters = DesktopHostAdapterPolicy.parseManifest(obj["adapters"]?.toString())
+            val grants = when {
+                capabilities == null -> "host allowlist not reported"
+                capabilities.isEmpty() -> "no host capabilities granted"
+                else -> capabilities.joinToString { it.label }
+            }
+            val adapterSummary = when {
+                adapters == null -> "adapter manifest not reported"
+                adapters.isEmpty() -> "no dedicated app adapters"
+                else -> "adapters: " + adapters.joinToString { "${it.displayName} ${it.version}" }
+            }
+            Triple("$os ($host) ONLINE • Host grants: $grants • $adapterSummary", capabilities, adapters)
+        }.getOrElse {
+            Triple("${device.platform.label} Personal Host ONLINE • Host allowlist not reported", null, null)
+        }
+    }
+
+    internal fun safeDispatchLogTarget(action: String, target: String): String = when (action.lowercase(Locale.US)) {
+        "browser-action" -> "[BROWSER ACTION PAYLOAD REDACTED]"
+        "open-project" -> "[PROJECT PATH REDACTED]"
+        "inspect-project" -> "[PROJECT INSPECTION PAYLOAD REDACTED]"
+        else -> target.take(120)
+    }
+
+    private fun parseCommandOutput(body: String): String {
+        return runCatching {
+            val obj = jsonCodec.parseToJsonElement(body).jsonObject
+            val out = (obj["output"] as? JsonPrimitive)?.contentOrNull
+            val msg = (obj["message"] as? JsonPrimitive)?.contentOrNull
+            out?.takeIf { it.isNotBlank() } ?: msg?.takeIf { it.isNotBlank() } ?: body.take(300)
+        }.getOrElse { body.take(300).ifBlank { "Executed cleanly." } }
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String {
+        return MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+    }
+
+    private fun constantTimeEquals(a: String, b: String): Boolean {
+        if (a.length != b.length) return false
+        var diff = 0
+        for (i in a.indices) {
+            diff = diff or (a[i].code xor b[i].code)
+        }
+        return diff == 0
+    }
+}
+}env:RITAV_STEAM_ROOT = "D:\\Steam"
+                # Append steam-library-read to your current RITAV_ALLOWED_CAPABILITIES list.
                 # Optional approved project folders (Windows paths separated by semicolons):
                 # ${'$'}env:RITAV_ALLOWED_PROJECT_ROOTS = "C:\Users\Owner\Projects;D:\Work"
                 # ${'$'}env:RITAV_ALLOWED_CAPABILITIES = "system-info,open-app,open-url,file-workspace"
@@ -827,6 +1224,7 @@ object PersonalHostEngine {
             val capabilities = obj["capabilities"]?.jsonArray?.mapNotNull { value ->
                 when ((value as? JsonPrimitive)?.contentOrNull?.lowercase(Locale.US)) {
                     "open-app" -> HostCapabilityScope.OPEN_APP
+                    "steam-library-read" -> HostCapabilityScope.STEAM_LIBRARY_READ
                     "open-url" -> HostCapabilityScope.OPEN_URL
                     "run-command" -> HostCapabilityScope.RUN_TERMINAL
                     "system-info" -> HostCapabilityScope.SYSTEM_TELEMETRY

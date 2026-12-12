@@ -652,6 +652,7 @@ enum class RemoteTransportMode(val label: String) {
 @Serializable
 enum class HostCapabilityScope(val label: String) {
     OPEN_APP("Launch Apps"),
+    STEAM_LIBRARY_READ("Read Steam Library"),
     OPEN_URL("Open URLs"),
     RUN_TERMINAL("Read-only diagnostics"),
     SYSTEM_TELEMETRY("System Telemetry"),
