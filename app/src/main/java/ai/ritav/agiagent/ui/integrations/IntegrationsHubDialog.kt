@@ -2439,7 +2439,7 @@ fun IntegrationsHubDialog(
                                                                 ?: "Could not apply the Microsoft Graph profile shortcut."
                                                         }
                                                 },
-                                                enabled = microsoftGraphCanReadProfile,
+                                                enabled = !isLocalOnly && microsoftGraphCanReadProfile,
                                                 colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = Color.Black),
                                                 modifier = Modifier.testTag("apply_microsoft_graph_profile_btn")
                                             ) {
