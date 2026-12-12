@@ -62,7 +62,7 @@ A saved connector is a credential boundary, not merely a URL shortcut.
 - Authenticated connector credentials (including URL-path, bearer, API-key, query-param and Basic auth) are redacted from response bodies, extracted values, response-header values and transport errors. Common credential-bearing response headers are not exposed to the UI.
 
 
-## OAuth 2.0 PKCE and token handling
+## OAuth 2.0 public-client flows and token handling
 
 The provider-neutral OAuth foundation includes Authorization Code + PKCE (S256), public-client token exchange, refresh-token request construction, bounded token-response parsing, and a Keystore-only token vault adapter.
 
@@ -97,11 +97,11 @@ Official references:
 
 ## Microsoft Graph OAuth Device Code (public client)
 
-Ritav supports Microsoft Graph delegated user access through Microsoft's Device Authorization Grant. The owner registers a Microsoft Entra application for a public/native client, enables the device-code public-client flow, and supplies only the Application (client) ID. Ritav does not embed or send a client secret.
+Ritav supports Microsoft Graph delegated user access through Microsoft's Device Authorization Grant. The owner registers a Microsoft Entra application for a public/native client, enables the device-code public-client flow, and supplies only the Application (client) ID. Ritav does not embed or send a client secret. Microsoft recommends MSAL when practical; this slice implements the documented HTTP protocol directly to reuse Ritav's bounded transport and Keystore vault, and is not an MSAL integration.
 
 - Requests use only the fixed public-cloud `common` tenant endpoints: `https://login.microsoftonline.com/common/oauth2/v2.0/devicecode` and `https://login.microsoftonline.com/common/oauth2/v2.0/token`. The only accepted verification URL is `https://microsoft.com/devicelogin`; returned URLs are never opened unless they match this fixed value.
 - The initial delegated permission is `User.Read`, plus `offline_access` to request refresh credentials. No Mail, Files, Calendar, Teams or Chat scopes are requested. The current flow is intentionally limited to the authenticated user's profile and `GET /me`; broader Graph permissions require a separate least-privilege feature review.
-- Ritav displays Microsoft's one-time user code and opens the fixed verification page only after the owner taps the button. Polling starts only after a separate **I've Approved on Microsoft — Connect** action. Device codes remain in the authorization worker and are redacted from diagnostic string output; cancellation, denial, invalid code, slow-down and expiry are handled without exposing provider response bodies.
+- Ritav displays Microsoft's one-time user code and opens the fixed verification page only after the owner taps the button. Polling starts only after a separate **I've Approved on Microsoft — Connect** action. Personal Microsoft accounts using the `common` tenant may be asked to sign in again after entering the code; Microsoft documents this as expected behavior. Device codes remain in the authorization worker and are redacted from diagnostic string output; cancellation, denial, invalid code, slow-down and expiry are handled without exposing provider response bodies.
 - Token responses are bounded and must include a Bearer access token, expiry, a refresh token and the delegated `User.Read` scope before a connector is saved. Access/refresh credentials and expiry metadata are stored only through the Android Keystore vault.
 - The Microsoft Graph connector uses a per-connector refresh lock. Before an API request, an access token within 60 seconds of expiry is refreshed using the fixed token endpoint; rotated refresh credentials are verified in Keystore before the prior value is discarded. This is demand-driven, never a background job. A revoked/invalid grant requires owner reauthorization.
 - A new grant updates the selected Microsoft Graph connector in place and preserves its connector ID and project association. LOCAL-ONLY projects cannot request or complete the flow. No custom redirect URI or Android callback registration is involved because the device flow uses the owner-entered code.
