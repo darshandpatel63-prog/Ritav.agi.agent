@@ -48,7 +48,7 @@ pub struct DesktopAdapterInfo {
     pub version: &'static str,
 }
 
-const ADAPTER_VERSION: &str = "1.11.0";
+const ADAPTER_VERSION: &str = "1.12.0";
 const BLENDER_EXTENSIONS: &[&str] = &["blend"];
 const KRITA_EXTENSIONS: &[&str] = &["kra", "ora"];
 const GIMP_EXTENSIONS: &[&str] = &["xcf"];
@@ -1233,6 +1233,131 @@ fn inspect_godot_scene_summary(project: &Path) -> String {
     )
 }
 
+const MAX_NODE_PACKAGE_MANIFESTS: usize = 3;
+
+/// Reads only small package.json files inside an approved IDE workspace.
+/// It reports syntax, counts and fixed framework labels; manifest values and scripts are never returned or executed.
+fn inspect_node_package_manifests(
+    project: &Path,
+    files: &[(String, u64)]
+) -> Option<String> {
+    let package_paths: Vec<&(String, u64)> = files.iter().filter(|(relative_path, _)| {
+        Path::new(relative_path).file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| name.eq_ignore_ascii_case("package.json"))
+            .unwrap_or(false)
+    }).collect();
+    if package_paths.is_empty() {
+        return None;
+    }
+
+    let mut output = String::from("Node.js package manifest checks (read-only):\n");
+    for (relative_path, listed_size) in package_paths.iter().take(MAX_NODE_PACKAGE_MANIFESTS) {
+        if *listed_size > MAX_VSCODE_FILE_READ_BYTES {
+            output.push_str(&format!("{relative_path}: skipped (over the 16 KiB manifest limit).\n"));
+            continue;
+        }
+        let resolved = match resolve_vscode_file_path(project, relative_path) {
+            Ok(path) => path,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: skipped (path failed safe resolution).\n"));
+                continue;
+            }
+        };
+        let bytes = match read_vscode_file_bounded(
+            &resolved,
+            MAX_VSCODE_FILE_READ_BYTES,
+            "Node.js package manifest"
+        ) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: skipped (bounded read failed).\n"));
+                continue;
+            }
+        };
+        let content = match String::from_utf8(bytes) {
+            Ok(content) if !content.chars().any(|character| {
+                character == '\0' || (character.is_control() && character != '\n' && character != '\r' && character != '\t')
+            }) => content,
+            _ => {
+                output.push_str(&format!("{relative_path}: skipped (not safe UTF-8 text).\n"));
+                continue;
+            }
+        };
+        let manifest: serde_json::Value = match serde_json::from_str(&content) {
+            Ok(value) => value,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: invalid JSON; manifest contents withheld.\n"));
+                continue;
+            }
+        };
+        let Some(object) = manifest.as_object() else {
+            output.push_str(&format!("{relative_path}: JSON root must be an object; contents withheld.\n"));
+            continue;
+        };
+
+        let mut dependency_names = std::collections::BTreeSet::new();
+        let mut invalid_section = false;
+        for section in ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"] {
+            match object.get(section) {
+                Some(serde_json::Value::Object(values)) => {
+                    for name in values.keys() {
+                        dependency_names.insert(name.to_ascii_lowercase());
+                    }
+                }
+                Some(_) => invalid_section = true,
+                None => {}
+            }
+        }
+        let script_count = match object.get("scripts") {
+            Some(serde_json::Value::Object(values)) => values.len(),
+            Some(_) => invalid_section = true,
+            None => 0,
+        };
+        if invalid_section {
+            output.push_str(&format!("{relative_path}: JSON parsed, but dependency/script sections have an unexpected shape; contents withheld.\n"));
+            continue;
+        }
+
+        let has = |name: &str| dependency_names.contains(name);
+        let mut frameworks = std::collections::BTreeSet::new();
+        if has("react") || has("react-dom") { frameworks.insert("React"); }
+        if has("next") { frameworks.insert("Next.js"); }
+        if has("vue") { frameworks.insert("Vue"); }
+        if has("nuxt") { frameworks.insert("Nuxt"); }
+        if has("svelte") || has("@sveltejs/kit") { frameworks.insert("Svelte"); }
+        if has("@angular/core") { frameworks.insert("Angular"); }
+        if has("express") { frameworks.insert("Express"); }
+        if has("@nestjs/core") { frameworks.insert("NestJS"); }
+        if has("vite") { frameworks.insert("Vite"); }
+        if has("typescript") { frameworks.insert("TypeScript"); }
+        if has("expo") { frameworks.insert("Expo"); }
+        if has("react-native") { frameworks.insert("React Native"); }
+        if has("electron") { frameworks.insert("Electron"); }
+        if has("astro") { frameworks.insert("Astro"); }
+        if has("@remix-run/react") { frameworks.insert("Remix"); }
+        if has("solid-js") { frameworks.insert("SolidJS"); }
+        let framework_summary = if frameworks.is_empty() {
+            "none recognized".to_string()
+        } else {
+            frameworks.into_iter().collect::<Vec<_>>().join(", ")
+        };
+        output.push_str(&format!(
+            "{relative_path}: valid JSON • {} dependency name(s) • {script_count} script entry(s) • frameworks: {framework_summary}. Values and script bodies were not returned or executed.\n",
+            dependency_names.len()
+        ));
+    }
+    if package_paths.len() > MAX_NODE_PACKAGE_MANIFESTS {
+        output.push_str(&format!(
+            "{} additional package.json file(s) omitted by the {}-manifest cap.\n",
+            package_paths.len() - MAX_NODE_PACKAGE_MANIFESTS,
+            MAX_NODE_PACKAGE_MANIFESTS
+        ));
+    }
+    Some(output)
+}
+
+
 /// Verifies supported IDE workspaces, game-engine projects and creative documents.
 /// Project scans use bounded metadata only; creative documents expose only a fixed header signature.
 pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
@@ -1276,6 +1401,14 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
             .map(|extension| extension.eq_ignore_ascii_case("iml"))
             .unwrap_or(false)
     }).count();
+    let is_ide_workspace = project_metadata.is_dir() && matches!(
+        adapter_id.as_str(), "vscode" | "android-studio" | "intellij-idea" | "pycharm" | "webstorm" | "rider"
+    );
+    let node_manifest_summary = if is_ide_workspace {
+        inspect_node_package_manifests(&project, &files)
+    } else {
+        None
+    };
 
     // Marker filenames and source extensions are metadata only.
     let mut markers = std::collections::BTreeSet::new();
@@ -1344,7 +1477,13 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     }
 
     let creative_file = matches!(adapter_id.as_str(), "blender" | "krita" | "gimp" | "inkscape" | "audacity");
-    let inspection_mode = if creative_file { "bounded 4 KiB file-header check" } else { "metadata only; file contents not read" };
+    let inspection_mode = if creative_file {
+        "bounded 4 KiB file-header check"
+    } else if node_manifest_summary.is_some() {
+        "bounded package.json structure check plus metadata"
+    } else {
+        "metadata only; file contents not read"
+    };
     let mut output = format!(
         "{} project/document verification v{}\nTarget: {}\nAdapter: {}\n{} metadata entry(s) • {}\n",
         adapter.display_name,
@@ -1362,8 +1501,14 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
         output.push_str(&format!("\nJetBrains metadata: .idea directory {}; {} .iml module file(s) detected.",
             if has_idea_directory { "present" } else { "not found" }, iml_count));
     }
+    if let Some(summary) = &node_manifest_summary {
+        output.push_str("\n");
+        output.push_str(summary);
+    }
     output.push_str(if creative_file {
         "\nChecks: owner-approved document path; only a bounded file header signature was read; no document content was parsed, edited, uploaded or executed.\n"
+    } else if node_manifest_summary.is_some() {
+        "\nChecks: owner-approved project path; metadata scan plus up to three package.json reads capped at 16 KiB each; only JSON structure, dependency names/counts and fixed framework labels were inspected. Package values and script bodies were not returned or executed; no package installation, build or project command was run.\n"
     } else {
         "\nChecks: owner-approved project path; bounded metadata scan; symlinks and generated/dependency paths skipped; no source contents read and no build or project commands executed.\n"
     });
@@ -3916,6 +4061,66 @@ mod tests {
         assert!(validate_project_path("steam", valid.to_str().unwrap(), &[root.clone()]).is_err());
         assert!(validate_project_path("missing", valid.to_str().unwrap(), &[root.clone()]).is_err());
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn node_package_manifest_inspector_checks_json_and_fixed_framework_names_without_returning_values() {
+        let root = temp_root("node-manifest");
+        let project = root.join("workspace");
+        fs::create_dir_all(project.join("packages/app")).unwrap();
+        fs::write(
+            project.join("packages/app/package.json"),
+            br#"{"name":"private-internal-project-name","version":"9.9.9","scripts":{"build":"echo PRIVATE_SCRIPT_BODY"},"dependencies":{"react":"^18","next":"^14","vite":"^5","private-package":"1"}}"#
+        ).unwrap();
+
+        let files = collect_vscode_workspace_metadata(&project).unwrap().0;
+        let summary = inspect_node_package_manifests(&project, &files).unwrap();
+        assert!(summary.contains("valid JSON"));
+        assert!(summary.contains("React"));
+        assert!(summary.contains("Next.js"));
+        assert!(summary.contains("Vite"));
+        assert!(summary.contains("4 dependency name(s)"));
+        assert!(summary.contains("1 script entry(s)"));
+        assert!(!summary.contains("private-internal-project-name"));
+        assert!(!summary.contains("PRIVATE_SCRIPT_BODY"));
+        assert!(!summary.contains("9.9.9"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn node_package_manifest_inspector_rejects_malformed_sections_and_oversized_files() {
+        let root = temp_root("node-manifest-bounds");
+        let project = root.join("workspace");
+        fs::create_dir_all(&project).unwrap();
+        let malformed = project.join("package.json");
+        fs::write(&malformed, br#"{"dependencies":["not-an-object"]}"#).unwrap();
+        let files = vec![("package.json".to_string(), fs::metadata(&malformed).unwrap().len())];
+        let summary = inspect_node_package_manifests(&project, &files).unwrap();
+        assert!(summary.contains("unexpected shape"));
+
+        fs::write(&malformed, vec![b'a'; MAX_VSCODE_FILE_READ_BYTES as usize + 1]).unwrap();
+        let files = vec![("package.json".to_string(), fs::metadata(&malformed).unwrap().len())];
+        let oversized = inspect_node_package_manifests(&project, &files).unwrap();
+        assert!(oversized.contains("over the 16 KiB manifest limit"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn node_package_manifest_inspector_rejects_symlink_paths() {
+        use std::os::unix::fs::symlink;
+        let root = temp_root("node-manifest-symlink");
+        let project = root.join("workspace");
+        let outside = temp_root("node-manifest-symlink-outside");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(outside.join("package.json"), br#"{"dependencies":{"react":"18"}}"#).unwrap();
+        symlink(outside.join("package.json"), project.join("package.json")).unwrap();
+
+        let files = vec![("package.json".to_string(), fs::metadata(outside.join("package.json")).unwrap().len())];
+        let summary = inspect_node_package_manifests(&project, &files).unwrap();
+        assert!(summary.contains("path failed safe resolution"));
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(outside);
     }
 
     #[test]
