@@ -48,7 +48,7 @@ pub struct DesktopAdapterInfo {
     pub version: &'static str,
 }
 
-const ADAPTER_VERSION: &str = "1.13.0";
+const ADAPTER_VERSION: &str = "1.14.0";
 const BLENDER_EXTENSIONS: &[&str] = &["blend"];
 const KRITA_EXTENSIONS: &[&str] = &["kra", "ora"];
 const GIMP_EXTENSIONS: &[&str] = &["xcf"];
@@ -1545,6 +1545,241 @@ fn inspect_python_requirements_files(
 }
 
 
+const MAX_PYPROJECT_FILES: usize = 3;
+
+fn strip_toml_comment(line: &str) -> &str {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (index, character) in line.char_indices() {
+        if let Some(delimiter) = quote {
+            if delimiter == '"' && escaped {
+                escaped = false;
+            } else if delimiter == '"' && character == '\\' {
+                escaped = true;
+            } else if character == delimiter {
+                quote = None;
+            }
+        } else if character == '"' || character == '\'' {
+            quote = Some(character);
+        } else if character == '#' {
+            return &line[..index];
+        }
+    }
+    line
+}
+
+/// Parses only TOML arrays consisting of single-line basic/literal strings.
+/// Multiline strings, nested values and non-string values deliberately fail closed.
+fn parse_toml_dependency_array(
+    lines: &[&str],
+    start_line: usize,
+    first_line_remainder: &str
+) -> Result<(Vec<String>, usize), ()> {
+    let mut values = Vec::new();
+    for line_index in start_line..lines.len().min(512) {
+        let line = if line_index == start_line {
+            first_line_remainder
+        } else {
+            lines[line_index]
+        };
+        let mut characters = line.char_indices().peekable();
+        while let Some((_, character)) = characters.next() {
+            if character.is_whitespace() || character == ',' {
+                continue;
+            }
+            if character == '#' {
+                break;
+            }
+            if character == ']' {
+                if characters.any(|(_, trailing)| !trailing.is_whitespace() && trailing != '#') {
+                    return Err(());
+                }
+                return Ok((values, line_index));
+            }
+            if character != '"' && character != '\'' {
+                return Err(());
+            }
+            let delimiter = character;
+            let mut value = String::new();
+            let mut closed = false;
+            while let Some((_, item)) = characters.next() {
+                if item == delimiter {
+                    closed = true;
+                    break;
+                }
+                if item == '\\' || item == '\0' || item.is_control() {
+                    return Err(());
+                }
+                value.push(item);
+            }
+            if !closed {
+                return Err(());
+            }
+            if let Some((_, next)) = characters.peek() {
+                if !next.is_whitespace() && *next != ',' && *next != ']' && *next != '#' {
+                    return Err(());
+                }
+            }
+            values.push(value);
+        }
+    }
+    Err(())
+}
+
+/// Reads only PEP 621 dependency arrays from [project] and
+/// [project.optional-dependencies]. This is a constrained TOML subset parser, not a full TOML validator.
+fn parse_pep621_dependency_arrays(content: &str) -> Result<(std::collections::BTreeSet<String>, usize), ()> {
+    let lines: Vec<&str> = content.lines().take(513).collect();
+    if lines.len() > 512 {
+        return Err(());
+    }
+    let mut section = "";
+    let mut project_dependencies_seen = false;
+    let mut package_names = std::collections::BTreeSet::new();
+    let mut declaration_count = 0usize;
+    let mut index = 0usize;
+
+    while index < lines.len() {
+        let clean = strip_toml_comment(lines[index]).trim();
+        if clean.is_empty() {
+            index += 1;
+            continue;
+        }
+        if clean.starts_with('[') && clean.ends_with(']') {
+            section = match clean {
+                "[project]" => "project",
+                "[project.optional-dependencies]" => "optional",
+                _ => "",
+            };
+            index += 1;
+            continue;
+        }
+
+        let relevant = section == "optional" || (section == "project" && clean.starts_with("dependencies"));
+        if !relevant {
+            index += 1;
+            continue;
+        }
+        let Some((key, value)) = clean.split_once('=') else {
+            index += 1;
+            continue;
+        };
+        let key = key.trim();
+        let is_target = if section == "project" {
+            key == "dependencies"
+        } else {
+            !key.is_empty()
+        };
+        if !is_target {
+            index += 1;
+            continue;
+        }
+        if section == "project" {
+            if project_dependencies_seen {
+                return Err(());
+            }
+            project_dependencies_seen = true;
+        }
+        let value = value.trim_start();
+        let Some(remainder) = value.strip_prefix('[') else {
+            return Err(());
+        };
+        let (entries, end_line) = parse_toml_dependency_array(&lines, index, remainder)?;
+        for entry in entries {
+            if let Some(name) = parse_python_requirement_name(&entry) {
+                package_names.insert(name);
+                declaration_count = declaration_count.saturating_add(1);
+            }
+        }
+        index = end_line.saturating_add(1);
+    }
+    Ok((package_names, declaration_count))
+}
+
+fn inspect_pyproject_files(project: &Path, files: &[(String, u64)]) -> Option<String> {
+    let paths: Vec<&(String, u64)> = files.iter().filter(|(relative_path, _)| {
+        Path::new(relative_path).file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| name.eq_ignore_ascii_case("pyproject.toml"))
+            .unwrap_or(false)
+    }).collect();
+    if paths.is_empty() {
+        return None;
+    }
+
+    let mut output = String::from("Python pyproject.toml checks (read-only, PEP 621 dependency subset):\n");
+    for (relative_path, listed_size) in paths.iter().take(MAX_PYPROJECT_FILES) {
+        if *listed_size > MAX_VSCODE_FILE_READ_BYTES {
+            output.push_str(&format!("{relative_path}: skipped (over the 16 KiB file limit).\n"));
+            continue;
+        }
+        let resolved = match resolve_vscode_file_path(project, relative_path) {
+            Ok(path) => path,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: skipped (path failed safe resolution).\n"));
+                continue;
+            }
+        };
+        let bytes = match read_vscode_file_bounded(&resolved, MAX_VSCODE_FILE_READ_BYTES, "Python project manifest") {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: skipped (bounded read failed).\n"));
+                continue;
+            }
+        };
+        let content = match String::from_utf8(bytes) {
+            Ok(content) if !content.chars().any(|character| {
+                character == '\0' || (character.is_control() && character != '\n' && character != '\r' && character != '\t')
+            }) => content,
+            _ => {
+                output.push_str(&format!("{relative_path}: skipped (not safe UTF-8 text).\n"));
+                continue;
+            }
+        };
+        if contains_vscode_secret_marker(&content) {
+            output.push_str(&format!("{relative_path}: skipped (sensitive token pattern detected).\n"));
+            continue;
+        }
+        let (package_names, declaration_count) = match parse_pep621_dependency_arrays(&content) {
+            Ok(parsed) => parsed,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: unsupported or malformed PEP 621 dependency-array syntax; contents withheld.\n"));
+                continue;
+            }
+        };
+        let mut recognized = std::collections::BTreeSet::new();
+        let labels = [
+            ("django", "Django"), ("flask", "Flask"), ("fastapi", "FastAPI"),
+            ("starlette", "Starlette"), ("streamlit", "Streamlit"), ("gradio", "Gradio"),
+            ("dash", "Plotly Dash"), ("sanic", "Sanic"), ("tornado", "Tornado"),
+            ("celery", "Celery"), ("sqlalchemy", "SQLAlchemy"), ("pydantic", "Pydantic"),
+            ("pytest", "pytest"), ("numpy", "NumPy"), ("pandas", "pandas"),
+            ("scipy", "SciPy"), ("torch", "PyTorch"), ("tensorflow", "TensorFlow"),
+            ("scikit-learn", "scikit-learn"), ("jupyter", "Jupyter"),
+            ("jupyterlab", "JupyterLab"), ("transformers", "Hugging Face Transformers"),
+            ("langchain", "LangChain"), ("opencv-python", "OpenCV"), ("pillow", "Pillow")
+        ];
+        for (package, label) in labels {
+            if package_names.contains(package) {
+                recognized.insert(label);
+            }
+        }
+        let summary = if recognized.is_empty() {
+            "none recognized".to_string()
+        } else {
+            recognized.into_iter().collect::<Vec<_>>().join(", ")
+        };
+        output.push_str(&format!(
+            "{relative_path}: {declaration_count} PEP 621 dependency declaration(s) • Python tools/frameworks: {summary}. Package names, versions and dependency strings were not returned.\n"
+        ));
+    }
+    if paths.len() > MAX_PYPROJECT_FILES {
+        output.push_str(&format!("{} additional pyproject.toml file(s) omitted by the {}-file cap.\n", paths.len() - MAX_PYPROJECT_FILES, MAX_PYPROJECT_FILES));
+    }
+    Some(output)
+}
+
+
 /// Verifies supported IDE workspaces, game-engine projects and creative documents.
 /// Project scans use bounded metadata only; creative documents expose only a fixed header signature.
 pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
@@ -1598,6 +1833,11 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     };
     let python_requirements_summary = if is_ide_workspace {
         inspect_python_requirements_files(&project, &files)
+    } else {
+        None
+    };
+    let pyproject_summary = if is_ide_workspace {
+        inspect_pyproject_files(&project, &files)
     } else {
         None
     };
@@ -1671,7 +1911,7 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     let creative_file = matches!(adapter_id.as_str(), "blender" | "krita" | "gimp" | "inkscape" | "audacity");
     let inspection_mode = if creative_file {
         "bounded 4 KiB file-header check"
-    } else if node_manifest_summary.is_some() || python_requirements_summary.is_some() {
+    } else if node_manifest_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() {
         "bounded ecosystem manifest checks plus metadata"
     } else {
         "metadata only; file contents not read"
@@ -1701,10 +1941,14 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
         output.push_str("\n");
         output.push_str(summary);
     }
+    if let Some(summary) = &pyproject_summary {
+        output.push_str("\n");
+        output.push_str(summary);
+    }
     output.push_str(if creative_file {
         "\nChecks: owner-approved document path; only a bounded file header signature was read; no document content was parsed, edited, uploaded or executed.\n"
-    } else if node_manifest_summary.is_some() || python_requirements_summary.is_some() {
-        "\nChecks: owner-approved project path; metadata scan plus at most three package.json and three requirements*.txt reads, each capped at 16 KiB. Only JSON structure, package identifiers, declaration counts and fixed framework labels were inspected; values, script bodies, requirement versions, URLs and option values were not returned. No package installation, build or project command was run.\n"
+    } else if node_manifest_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() {
+        "\nChecks: owner-approved project path; metadata scan plus at most three package.json, three requirements*.txt and three pyproject.toml reads, each capped at 16 KiB. Only bounded JSON/TOML dependency structures, package identifiers, declaration counts and fixed framework labels were inspected; values, script bodies, versions, URLs and option values were not returned. No package installation, build or project command was run.\n"
     } else {
         "\nChecks: owner-approved project path; bounded metadata scan; symlinks and generated/dependency paths skipped; no source contents read and no build or project commands executed.\n"
     });
@@ -4378,6 +4622,60 @@ mod tests {
             let _ = fs::remove_dir_all(outside);
         }
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pyproject_inspector_reads_pep621_dependency_arrays_without_exposing_names_or_versions() {
+        let root = temp_root("pyproject-pep621");
+        let project = root.join("workspace");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(
+            project.join("pyproject.toml"),
+            "[build-system]\nrequires = [\"setuptools>=68\"]\n[project]\nname = \"private-internal-app\"\ndependencies = [\n  \"Django>=5.0\",\n  'fastapi[standard]>=0.110',\n]\n[project.optional-dependencies]\ntest = [\"pytest>=8\", \"private-internal-package==99.8\"]\n"
+        ).unwrap();
+        let files = collect_vscode_workspace_metadata(&project).unwrap().0;
+        let summary = inspect_pyproject_files(&project, &files).unwrap();
+        assert!(summary.contains("Django"));
+        assert!(summary.contains("FastAPI"));
+        assert!(summary.contains("pytest"));
+        assert!(summary.contains("4 PEP 621 dependency declaration(s)"));
+        assert!(!summary.contains("private-internal-app"));
+        assert!(!summary.contains("private-internal-package"));
+        assert!(!summary.contains("99.8"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pyproject_dependency_parser_rejects_non_string_arrays_and_duplicate_project_dependencies() {
+        assert!(parse_pep621_dependency_arrays("[project]\ndependencies = [{ include = \"secret\" }]\n").is_err());
+        assert!(parse_pep621_dependency_arrays("[project]\ndependencies = [\"Django\"]\ndependencies = [\"Flask\"]\n").is_err());
+        assert_eq!(
+            parse_pep621_dependency_arrays("[project]\ndependencies = [\"Django>=5\"]\n").unwrap().1,
+            1
+        );
+    }
+
+    #[test]
+    fn pyproject_inspector_skips_oversized_and_symlinked_manifests() {
+        let root = temp_root("pyproject-bounds");
+        let project = root.join("workspace");
+        let outside = temp_root("pyproject-outside");
+        fs::create_dir_all(&project).unwrap();
+        let manifest = project.join("pyproject.toml");
+        fs::write(&manifest, vec![b'a'; MAX_VSCODE_FILE_READ_BYTES as usize + 1]).unwrap();
+        let files = vec![("pyproject.toml".to_string(), fs::metadata(&manifest).unwrap().len())];
+        assert!(inspect_pyproject_files(&project, &files).unwrap().contains("over the 16 KiB file limit"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            fs::write(outside.join("pyproject.toml"), "[project]\ndependencies = [\"Django\"]\n").unwrap();
+            fs::remove_file(&manifest).unwrap();
+            symlink(outside.join("pyproject.toml"), &manifest).unwrap();
+            let files = vec![("pyproject.toml".to_string(), fs::metadata(outside.join("pyproject.toml")).unwrap().len())];
+            assert!(inspect_pyproject_files(&project, &files).unwrap().contains("path failed safe resolution"));
+        }
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(outside);
     }
 
     #[test]
