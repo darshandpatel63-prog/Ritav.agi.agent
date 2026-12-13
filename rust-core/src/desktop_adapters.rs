@@ -1397,7 +1397,6 @@ fn parse_python_requirement_name(line: &str) -> Option<String> {
         && !suffix.starts_with('~')
         && !suffix.starts_with(';')
         && !suffix.starts_with('#')
-        && !suffix.starts_with('@')
     {
         return None;
     }
@@ -1412,7 +1411,6 @@ fn parse_python_requirement_name(line: &str) -> Option<String> {
             && !after_extras.starts_with('~')
             && !after_extras.starts_with(';')
             && !after_extras.starts_with('#')
-            && !after_extras.starts_with('@')
         {
             return None;
         }
@@ -4351,6 +4349,7 @@ mod tests {
         assert_eq!(parse_python_requirement_name("--index-url=https://packages.invalid/simple"), None);
         assert_eq!(parse_python_requirement_name("git+https://example.invalid/repo.git"), None);
         assert_eq!(parse_python_requirement_name("https://example.invalid/package.whl"), None);
+        assert_eq!(parse_python_requirement_name("private-package @ https://example.invalid/private.whl"), None);
         assert_eq!(parse_python_requirement_name("../local-package"), None);
         assert_eq!(parse_python_requirement_name("-r other.txt"), None);
     }
