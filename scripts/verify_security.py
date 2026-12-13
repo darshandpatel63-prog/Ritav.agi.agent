@@ -269,6 +269,7 @@ def verify_personal_host_security() -> list[str]:
         "Gradle build-script inspection is bounded, read-only and withholds dependency coordinates and versions": all(marker in desktop_adapters for marker in [
             "MAX_GRADLE_BUILD_FILES: usize = 3",
             "parse_gradle_dependency_coordinate",
+            "gradle_brace_delta",
             "parse_gradle_dependency_declarations",
             "CONFIGURATIONS: &[&str]",
             "gradle_dependency_label",
