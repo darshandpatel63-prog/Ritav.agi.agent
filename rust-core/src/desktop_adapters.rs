@@ -48,7 +48,7 @@ pub struct DesktopAdapterInfo {
     pub version: &'static str,
 }
 
-const ADAPTER_VERSION: &str = "1.15.0";
+const ADAPTER_VERSION: &str = "1.16.0";
 const BLENDER_EXTENSIONS: &[&str] = &["blend"];
 const KRITA_EXTENSIONS: &[&str] = &["kra", "ora"];
 const GIMP_EXTENSIONS: &[&str] = &["xcf"];
@@ -1982,6 +1982,97 @@ fn inspect_go_mod_files(project: &Path, files: &[(String, u64)]) -> Option<Strin
 }
 
 
+const MAX_CARGO_MANIFEST_FILES: usize = 3;
+fn parse_cargo_toml_string(value:&str)->Result<&str,()>{
+ let value=value.trim();if value.len()<2{return Err(());}let bytes=value.as_bytes();let quote=bytes[0];
+ if (quote!=b'"'&&quote!=b'\'')||bytes[bytes.len()-1]!=quote{return Err(());}
+ let inner=&value[1..value.len()-1];
+ if inner.is_empty()||inner.len()>256||inner.chars().any(|c|c=='\\'||c=='"'||c=='\''||c=='\0'||c.is_control()){return Err(());}Ok(inner)
+}
+fn parse_cargo_package_name(raw:&str)->Result<String,()>{
+ let candidate=raw.trim();let name=if candidate.starts_with('"')||candidate.starts_with('\''){parse_cargo_toml_string(candidate)?}else{candidate};
+ if name.is_empty()||name.len()>128||!name.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_'){return Err(());}
+ Ok(name.to_ascii_lowercase().replace('_',"-"))
+}
+fn parse_cargo_version_requirement(raw:&str)->Result<(),()>{
+ let version=parse_cargo_toml_string(raw)?;
+ if !version.chars().all(|c|c.is_ascii_alphanumeric()||matches!(c,'.'|'*'|'^'|'~'|'<'|'>'|'='|'!'|'+'|','|' '|'-'|'_')){return Err(());}Ok(())
+}
+fn split_cargo_inline_table_fields(input:&str)->Result<Vec<&str>,()>{
+ let mut fields=Vec::new();let mut start=0usize;let mut quote:Option<char>=None;let mut depth=0usize;
+ for (index,ch) in input.char_indices(){
+  if let Some(delimiter)=quote{if ch=='\\'{return Err(());}if ch==delimiter{quote=None;}continue;}
+  match ch{
+   '"'|'\''=>quote=Some(ch),
+   '['=>depth=depth.saturating_add(1),
+   ']'=>{if depth==0{return Err(());}depth-=1;},
+   '{'|'}'=>return Err(()),
+   ',' if depth==0=>{let field=input[start..index].trim();if field.is_empty(){return Err(());}fields.push(field);start=index+1;},
+   _=>{}
+  }
+ }
+ if quote.is_some()||depth!=0{return Err(());}let tail=input[start..].trim();if tail.is_empty(){return Err(());}fields.push(tail);Ok(fields)
+}
+fn parse_cargo_dependency_value(value:&str)->Result<(bool,Option<String>),()>{
+ let value=strip_toml_comment(value).trim();
+ if value.starts_with('"')||value.starts_with('\''){parse_cargo_version_requirement(value)?;return Ok((true,None));}
+ if !value.starts_with('{'){return Ok((false,None));}if !value.ends_with('}')||value.len()<2{return Err(());}
+ let mut has_version=false;let mut package_override=None;
+ for field in split_cargo_inline_table_fields(&value[1..value.len()-1])?{
+  let Some((key,item))=field.split_once('=') else{return Err(());};let key=key.trim();let item=item.trim();if key.is_empty()||item.is_empty(){return Err(());}
+  match key{
+   "version"=>{if has_version{return Err(());}parse_cargo_version_requirement(item)?;has_version=true;},
+   "package"=>{if package_override.is_some(){return Err(());}package_override=Some(parse_cargo_package_name(parse_cargo_toml_string(item)?)?);},
+   _=>{if !key.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_'){return Err(());}}
+  }
+ }
+ Ok((has_version,package_override))
+}
+fn parse_cargo_manifest_dependencies(content:&str)->Result<(usize,std::collections::BTreeSet<String>),()>{
+ let lines:Vec<&str>=content.lines().take(513).collect();if lines.len()>512{return Err(());}
+ let mut section="";let mut count=0usize;let mut names=std::collections::BTreeSet::new();
+ for raw in lines{
+  let line=strip_toml_comment(raw).trim();if line.is_empty(){continue;}
+  if line.starts_with('[')&&line.ends_with(']'){
+   section=match line{"[dependencies]"=>"dependencies","[dev-dependencies]"=>"dev-dependencies","[build-dependencies]"=>"build-dependencies",_=>""};continue;
+  }
+  if section.is_empty(){continue;}let Some((raw_name,value))=line.split_once('=') else{return Err(());};
+  let raw_name=raw_name.trim();if raw_name.contains('.') {continue;}
+  let name=parse_cargo_package_name(raw_name)?;let (versioned,override_name)=parse_cargo_dependency_value(value)?;
+  if versioned{count=count.saturating_add(1);names.insert(override_name.unwrap_or(name));}
+ }
+ Ok((count,names))
+}
+fn cargo_dependency_label(name:&str)->Option<&'static str>{
+ const KNOWN:&[(&str,&str)]=&[
+  ("tokio","Tokio"),("serde","Serde"),("serde-json","Serde JSON"),("reqwest","Reqwest"),("hyper","Hyper"),("axum","Axum"),
+  ("actix-web","Actix Web"),("rocket","Rocket"),("warp","Warp"),("tonic","Tonic"),("prost","Protocol Buffers"),("prost-build","Protocol Buffers Build"),
+  ("sqlx","SQLx"),("diesel","Diesel"),("sea-orm","SeaORM"),("rusqlite","Rusqlite"),("clap","Clap"),("anyhow","anyhow"),("thiserror","thiserror"),
+  ("tracing","Tracing"),("tracing-subscriber","Tracing Subscriber"),("rayon","Rayon"),("bevy","Bevy"),("tauri","Tauri"),("wasm-bindgen","wasm-bindgen"),
+  ("eframe","egui/eframe"),("egui","egui/eframe"),("image","Image"),("ndarray","ndarray"),("polars","Polars"),("uuid","UUID"),("chrono","Chrono"),
+  ("rand","rand"),("regex","Regex"),("parking-lot","parking_lot"),("crossbeam","Crossbeam"),("futures","Futures"),("async-trait","async-trait")
+ ];
+ KNOWN.iter().find_map(|(key,label)|(*key==name).then_some(*label))
+}
+fn inspect_cargo_manifests(project:&Path,files:&[(String,u64)])->Option<String>{
+ let paths:Vec<&(String,u64)>=files.iter().filter(|(path,_)|Path::new(path).file_name().and_then(|n|n.to_str()).map(|n|n.eq_ignore_ascii_case("Cargo.toml")).unwrap_or(false)).collect();
+ if paths.is_empty(){return None;}let mut output=String::from("Rust Cargo.toml checks (read-only, dependency-table subset):\\n");
+ for (relative,size) in paths.iter().take(MAX_CARGO_MANIFEST_FILES){
+  if *size>MAX_VSCODE_FILE_READ_BYTES{output.push_str(&format!("{relative}: skipped (over the 16 KiB file limit).\\n"));continue;}
+  let resolved=match resolve_vscode_file_path(project,relative){Ok(p)=>p,Err(_)=>{output.push_str(&format!("{relative}: skipped (path failed safe resolution).\\n"));continue;}};
+  let bytes=match read_vscode_file_bounded(&resolved,MAX_VSCODE_FILE_READ_BYTES,"Cargo manifest"){Ok(b)=>b,Err(_)=>{output.push_str(&format!("{relative}: skipped (bounded read failed).\\n"));continue;}};
+  let content=match String::from_utf8(bytes){Ok(c)if !c.chars().any(|x|x=='\\0'||(x.is_control()&&x!='\\n'&&x!='\\r'&&x!='\\t'))=>c,_=>{output.push_str(&format!("{relative}: skipped (not safe UTF-8 text).\\n"));continue;}};
+  if contains_vscode_secret_marker(&content){output.push_str(&format!("{relative}: skipped (sensitive token pattern detected).\\n"));continue;}
+  let (count,names)=match parse_cargo_manifest_dependencies(&content){Ok(v)=>v,Err(_)=>{output.push_str(&format!("{relative}: unsupported or malformed Cargo dependency-table syntax; contents withheld.\\n"));continue;}};
+  let labels:std::collections::BTreeSet<&str>=names.iter().filter_map(|n|cargo_dependency_label(n)).collect();
+  let summary=if labels.is_empty(){"none recognized".to_string()}else{labels.into_iter().collect::<Vec<_>>().join(", ")};
+  output.push_str(&format!("{relative}: {count} versioned dependency declaration(s) • Rust crates: {summary}. Crate names and version requirements were not returned.\\n"));
+ }
+ if paths.len()>MAX_CARGO_MANIFEST_FILES{output.push_str(&format!("{} additional Cargo.toml file(s) omitted by the {}-file cap.\\n",paths.len()-MAX_CARGO_MANIFEST_FILES,MAX_CARGO_MANIFEST_FILES));}
+ Some(output)
+}
+
+
 /// Verifies supported IDE workspaces, game-engine projects and creative documents.
 /// Project scans use bounded metadata only; creative documents expose only a fixed header signature.
 pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
@@ -2045,6 +2136,11 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     };
     let go_mod_summary = if is_ide_workspace {
         inspect_go_mod_files(&project, &files)
+    } else {
+        None
+    };
+    let cargo_manifest_summary = if is_ide_workspace {
+        inspect_cargo_manifests(&project, &files)
     } else {
         None
     };
@@ -2118,7 +2214,7 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     let creative_file = matches!(adapter_id.as_str(), "blender" | "krita" | "gimp" | "inkscape" | "audacity");
     let inspection_mode = if creative_file {
         "bounded 4 KiB file-header check"
-    } else if node_manifest_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() {
+    } else if node_manifest_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() {
         "bounded ecosystem manifest checks plus metadata"
     } else {
         "metadata only; file contents not read"
@@ -2156,10 +2252,14 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
         output.push_str("\n");
         output.push_str(summary);
     }
+    if let Some(summary) = &cargo_manifest_summary {
+        output.push_str("\n");
+        output.push_str(summary);
+    }
     output.push_str(if creative_file {
         "\nChecks: owner-approved document path; only a bounded file header signature was read; no document content was parsed, edited, uploaded or executed.\n"
-    } else if node_manifest_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() {
-        "\nChecks: owner-approved project path; metadata scan plus at most three package.json, three requirements*.txt, three pyproject.toml and three go.mod reads, each capped at 16 KiB. Only bounded JSON/TOML/Go module declarations, package identifiers, declaration counts and fixed framework labels were inspected; values, script bodies, versions, module paths and URLs were not returned. No package installation, build or project command was run.\n"
+    } else if node_manifest_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() {
+        "\nChecks: owner-approved project path; metadata scan plus at most three package.json, three requirements*.txt, three pyproject.toml, three go.mod and three Cargo.toml reads, each capped at 16 KiB. Only bounded JSON/TOML/Go/Cargo dependency declarations, package identifiers, declaration counts and fixed framework labels were inspected; values, script bodies, versions, module paths and URLs were not returned. No package installation, build or project command was run.\n"
     } else {
         "\nChecks: owner-approved project path; bounded metadata scan; symlinks and generated/dependency paths skipped; no source contents read and no build or project commands executed.\n"
     });
@@ -4952,6 +5052,40 @@ mod tests {
         }
         let _ = fs::remove_dir_all(root);
         let _ = fs::remove_dir_all(outside);
+    }
+
+    #[test]
+    fn cargo_manifest_parser_recognizes_root_dependency_tables_and_allowlisted_crates() {
+        let content = "[package]\nname = \"private-app\"\n[dependencies]\ntokio = \"1.38\"\nserde = { version = \"1.0\", features = [\"derive\", \"rc\"] }\nmy_json = { package = \"serde_json\", version = \"1.0\" }\n[dev-dependencies]\nprost-build = \"0.13\"\n[build-dependencies]\ncc = \"1.0\"\n[target.'cfg(windows)'.dependencies]\nwindows = \"0.56\"\n";
+        let (count, names) = parse_cargo_manifest_dependencies(content).unwrap();
+        assert_eq!(count, 4); assert!(names.contains("tokio")); assert!(names.contains("serde"));
+        assert!(names.contains("serde-json")); assert!(names.contains("prost-build")); assert!(!names.contains("windows"));
+    }
+    #[test]
+    fn cargo_manifest_parser_rejects_malformed_inline_tables_and_duplicate_versions() {
+        assert!(parse_cargo_manifest_dependencies("[dependencies]\ntokio = { version = \"1.0\", version = \"2.0\" }\n").is_err());
+        assert!(parse_cargo_manifest_dependencies("[dependencies]\ntokio = { version = \"1.0\", features = [\"full\" }\n").is_err());
+        assert!(parse_cargo_manifest_dependencies("[dependencies]\ntokio = { version = \"1.0\", bad key = true }\n").is_err());
+        assert!(parse_cargo_manifest_dependencies(&format!("[dependencies]\ntokio = \"1\"\n{}", "x\n".repeat(512))).is_err());
+    }
+    #[test]
+    fn cargo_manifest_inspector_withholds_private_crate_names_and_versions() {
+        let root=temp_root("cargo-manifest-private");let project=root.join("workspace");fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("Cargo.toml"),"[package]\nname = \"private-app\"\n[dependencies]\nprivate-acme-crate = \"3.4.5\"\ntokio = \"1.42.0\"\n").unwrap();
+        let files=collect_vscode_workspace_metadata(&project).unwrap().0;assert!(files.iter().any(|(path,_)|path=="Cargo.toml"));
+        let summary=inspect_cargo_manifests(&project,&files).unwrap();assert!(summary.contains("Tokio"));
+        assert!(!summary.contains("private-acme-crate"));assert!(!summary.contains("3.4.5"));assert!(!summary.contains("1.42.0"));
+        let _=fs::remove_dir_all(root);
+    }
+    #[test]
+    fn cargo_manifest_inspector_rejects_oversized_and_symlinked_manifests() {
+        let root=temp_root("cargo-manifest-bounds");let project=root.join("workspace");let outside=temp_root("cargo-manifest-outside");fs::create_dir_all(&project).unwrap();
+        let manifest=project.join("Cargo.toml");fs::write(&manifest,vec![b'a';MAX_VSCODE_FILE_READ_BYTES as usize+1]).unwrap();
+        let files=vec![("Cargo.toml".to_string(),fs::metadata(&manifest).unwrap().len())];
+        assert!(inspect_cargo_manifests(&project,&files).unwrap().contains("over the 16 KiB file limit"));
+        #[cfg(unix)]{use std::os::unix::fs::symlink;fs::write(outside.join("Cargo.toml"),"[dependencies]\ntokio = \"1.0\"\n").unwrap();fs::remove_file(&manifest).unwrap();symlink(outside.join("Cargo.toml"),&manifest).unwrap();
+        let files=vec![("Cargo.toml".to_string(),fs::metadata(outside.join("Cargo.toml")).unwrap().len())];assert!(inspect_cargo_manifests(&project,&files).unwrap().contains("path failed safe resolution"));}
+        let _=fs::remove_dir_all(root);let _=fs::remove_dir_all(outside);
     }
 
     #[test]
