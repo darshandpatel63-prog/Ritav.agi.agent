@@ -266,7 +266,23 @@ def verify_personal_host_security() -> list[str]:
             "maven_pom_inspector_withholds_private_artifact_ids_and_versions",
             "maven_pom_inspector_rejects_oversized_and_symlinked_manifests"
         ]),
-        "desktop adapter catalog version reflects Maven verification v1.17": 'const ADAPTER_VERSION: &str = "1.17.0";' in desktop_adapters,
+        "Gradle build-script inspection is bounded, read-only and withholds dependency coordinates and versions": all(marker in desktop_adapters for marker in [
+            "MAX_GRADLE_BUILD_FILES: usize = 3",
+            "strip_gradle_line_comment",
+            "gradle_line_brace_delta",
+            "parse_gradle_dependency_declarations",
+            "parse_gradle_dependency_line",
+            "gradle_dependency_label",
+            "inspect_gradle_build_files",
+            "Artifact coordinates and versions were not returned.",
+            'include_vscode_inspection_file("build.gradle")',
+            'include_vscode_inspection_file("build.gradle.kts")',
+            "gradle_parser_recognizes_only_simple_direct_dependency_notations",
+            "gradle_parser_rejects_unclosed_blocks_and_ignores_dynamic_coordinates",
+            "gradle_inspector_withholds_private_coordinates_and_versions",
+            "gradle_inspector_rejects_oversized_and_symlinked_manifests"
+        ]),
+        "desktop adapter catalog version reflects Gradle verification v1.18": 'const ADAPTER_VERSION: &str = "1.18.0";' in desktop_adapters,
         "VS Code and JetBrains workspace verification route is guarded by the existing file-workspace host capability": '"/api/control/inspect-project" => Some("file-workspace")' in source and '"/api/control/inspect-project" => desktop_adapters::inspect_project_workspace(target)' in source,
         "desktop app launch uses the curated identifier catalog": "desktop_adapters::launch(app_name)" in source and "find_by_target" in desktop_adapters,
         "Steam discovery and launch routes use separate owner capabilities and fixed host actions": all(marker in source for marker in [
@@ -311,7 +327,7 @@ def verify_personal_host_security() -> list[str]:
         ]) and all(unsafe_call not in desktop_adapters.partition("pub fn launch_steam_game")[2].partition("/// Validates a project")[0] for unsafe_call in [
             'Command::new(\"sh\")', 'Command::new(\"cmd\")', 'Command::new(\"powershell\")'
         ]),
-        "All existing IDE creative and game project adapters retain their prior UI capabilities on v1.15.0 hosts": all(marker in remote_control_ui for marker in [
+        "All existing IDE creative and game project adapters retain their prior UI capabilities on v1.18.0 hosts": all(marker in remote_control_ui for marker in [
             '"1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0")',
             '"1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0")',
             '"1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0")'
