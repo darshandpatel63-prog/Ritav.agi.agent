@@ -5538,7 +5538,7 @@ mod tests {
     fn gradle_parser_rejects_unclosed_blocks_and_ignores_dynamic_coordinates() {
         assert!(parse_gradle_dependency_declarations("dependencies {\n implementation(\"org.example:library:1.0.0\")\n").is_err());
         let (count, artifacts) = parse_gradle_dependency_declarations(
-            "dependencies {\n implementation(\"org.example:library:$version\")\n implementation(project(\":shared\"))\n}\n"
+            "dependencies {\n implementation(\"org.example:library:$version\")\n implementation(\"org.example:dynamic:1.+\")\n implementation(project(\":shared\"))\n}\n"
         ).unwrap();
         assert_eq!(count, 0);
         assert!(artifacts.is_empty());
@@ -6426,7 +6426,7 @@ fn parse_gradle_dependency_coordinate(raw: &str) -> Option<String> {
         artifact.starts_with('.') || artifact.ends_with('.') || artifact.contains("..") ||
         !artifact.chars().all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_')) ||
         !version.chars().any(|character| character.is_ascii_digit()) ||
-        !version.chars().all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_' | '+'))
+        !version.chars().all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_'))
     { return None; }
     Some(artifact.to_ascii_lowercase())
 }
