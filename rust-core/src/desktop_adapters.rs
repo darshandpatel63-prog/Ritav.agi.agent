@@ -5686,6 +5686,7 @@ mod tests {
         assert!(names.contains("junit-jupiter"));
         assert!(names.contains("private-sdk"));
         assert!(!names.contains("jackson"));
+        assert!(!names.contains("dynamic"));
     }
 
     #[test]
