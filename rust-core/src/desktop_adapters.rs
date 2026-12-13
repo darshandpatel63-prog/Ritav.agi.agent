@@ -2405,8 +2405,30 @@ fn parse_gradle_dependency_coordinate(raw: &str) -> Option<String> {
     Some(artifact.to_ascii_lowercase())
 }
 
-/// Reads only a single root dependencies block with literal group:artifact:version
-/// declarations. No Gradle DSL or project code is evaluated.
+/// Counts braces outside single- and double-quoted strings.
+/// Escaped strings fail closed so quoted content cannot alter block depth.
+fn gradle_brace_delta(line: &str) -> Result<i32, ()> {
+    let mut quote: Option<char> = None;
+    let mut delta = 0i32;
+    for character in line.chars() {
+        if let Some(delimiter) = quote {
+            if character == '\\' { return Err(()); }
+            if character == delimiter { quote = None; }
+            continue;
+        }
+        match character {
+            '"' | '\'' => quote = Some(character),
+            '{' => delta += 1,
+            '}' => delta -= 1,
+            _ => {}
+        }
+    }
+    if quote.is_some() { return Err(()); }
+    Ok(delta)
+}
+
+/// Reads only a root dependencies block with literal group:artifact:version
+/// declarations. Nested project blocks and Gradle code are never evaluated.
 fn parse_gradle_dependency_declarations(content: &str) -> Result<(usize, std::collections::BTreeSet<String>), ()> {
     if content.len() > MAX_VSCODE_FILE_READ_BYTES as usize ||
         content.lines().take(513).count() > 512 ||
@@ -2422,6 +2444,7 @@ fn parse_gradle_dependency_declarations(content: &str) -> Result<(usize, std::co
     ];
     let mut block_seen = false;
     let mut in_dependencies = false;
+    let mut outer_depth = 0i32;
     let mut declaration_count = 0usize;
     let mut artifact_ids = std::collections::BTreeSet::new();
 
@@ -2429,15 +2452,20 @@ fn parse_gradle_dependency_declarations(content: &str) -> Result<(usize, std::co
         let line = raw.split("//").next().unwrap_or("").trim();
         if line.is_empty() { continue; }
         if !in_dependencies {
-            if line == "dependencies {" || line == "dependencies{" {
+            if outer_depth == 0 && (line == "dependencies {" || line == "dependencies{") {
                 if block_seen { return Err(()); }
                 block_seen = true;
                 in_dependencies = true;
+                outer_depth = 1;
+                continue;
             }
+            outer_depth += gradle_brace_delta(line)?;
+            if outer_depth < 0 || outer_depth > 32 { return Err(()); }
             continue;
         }
         if line == "}" {
             in_dependencies = false;
+            outer_depth = 0;
             continue;
         }
         if line.contains('{') || line.contains('}') { return Err(()); }
@@ -2457,7 +2485,7 @@ fn parse_gradle_dependency_declarations(content: &str) -> Result<(usize, std::co
             break;
         }
     }
-    if in_dependencies { return Err(()); }
+    if in_dependencies || outer_depth != 0 { return Err(()); }
     Ok((declaration_count, artifact_ids))
 }
 
@@ -5664,6 +5692,11 @@ mod tests {
     fn gradle_parser_rejects_nested_blocks_and_unclosed_dependencies() {
         assert!(parse_gradle_dependency_declarations("dependencies {\n constraints {\n }\n}\n").is_err());
         assert!(parse_gradle_dependency_declarations("dependencies {\n implementation(\"org.example:library:1.0\")\n").is_err());
+        let (count, names) = parse_gradle_dependency_declarations(
+            "subprojects {\n dependencies {\n implementation(\"org.example:nested:1.0\")\n }\n}\n"
+        ).unwrap();
+        assert_eq!(count, 0);
+        assert!(names.is_empty());
     }
 
     #[test]
