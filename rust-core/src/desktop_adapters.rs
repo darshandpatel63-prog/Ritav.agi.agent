@@ -1382,9 +1382,13 @@ fn normalize_composer_requirement_name(raw: &str) -> Option<String> {
     let mut parts = name.split('/');
     let vendor = parts.next()?;
     let package = parts.next()?;
-    if parts.next().is_some() || vendor.is_empty() || package.is_empty() ||
-        vendor.starts_with('-') || vendor.ends_with('-') ||
-        package.starts_with('-') || package.ends_with('-') {
+    let safe_component = |part: &str| {
+        let bytes = part.as_bytes();
+        !bytes.is_empty() &&
+            bytes[0].is_ascii_alphanumeric() &&
+            bytes[bytes.len() - 1].is_ascii_alphanumeric()
+    };
+    if parts.next().is_some() || !safe_component(vendor) || !safe_component(package) {
         return None;
     }
     Some(name)
@@ -5613,6 +5617,8 @@ mod tests {
         assert!(parse_composer_dependency_sections(r#"{"require":{"vendor/package":12}}"#).is_err());
         assert!(parse_composer_dependency_sections(r#"{"require":{"../outside/package":"1.0"}}"#).is_err());
         assert!(parse_composer_dependency_sections(r#"{"require":{"vendor//package":"1.0"}}"#).is_err());
+        assert!(parse_composer_dependency_sections(r#"{"require":{"vendor/.hidden":"1.0"}}"#).is_err());
+        assert!(parse_composer_dependency_sections(r#"{"require":{"vendor./package":"1.0"}}"#).is_err());
         assert!(parse_composer_dependency_sections(r#"["not-an-object"]"#).is_err());
     }
 
@@ -5629,7 +5635,7 @@ mod tests {
         let summary = inspect_composer_manifests(&project, &files).unwrap();
         assert!(summary.contains("Laravel"));
         assert!(summary.contains("PHPUnit"));
-        assert!(summary.contains("3 requirement declaration(s)"));
+        assert!(summary.contains("4 requirement declaration(s)"));
         assert!(!summary.contains("private-acme/app"));
         assert!(!summary.contains("acme/private-library"));
         assert!(!summary.contains("7.8.9"));
