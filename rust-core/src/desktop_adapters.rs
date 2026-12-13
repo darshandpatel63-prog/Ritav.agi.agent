@@ -48,7 +48,7 @@ pub struct DesktopAdapterInfo {
     pub version: &'static str,
 }
 
-const ADAPTER_VERSION: &str = "1.17.0";
+const ADAPTER_VERSION: &str = "1.18.0";
 const BLENDER_EXTENSIONS: &[&str] = &["blend"];
 const KRITA_EXTENSIONS: &[&str] = &["kra", "ora"];
 const GIMP_EXTENSIONS: &[&str] = &["xcf"];
@@ -2378,6 +2378,185 @@ fn inspect_maven_pom_files(project: &Path, files: &[(String, u64)]) -> Option<St
 }
 
 
+
+const MAX_GRADLE_BUILD_FILES: usize = 3;
+
+fn parse_gradle_dependency_coordinate(raw: &str) -> Option<String> {
+    let literal = raw.trim().strip_prefix('"')?.strip_suffix('"')?;
+    if literal.is_empty() || literal.len() > 384 || literal.contains('"') || literal.contains('\\') {
+        return None;
+    }
+    let mut parts = literal.split(':');
+    let group = parts.next()?;
+    let artifact = parts.next()?;
+    let version = parts.next()?;
+    if parts.next().is_some() || group.is_empty() || artifact.is_empty() || version.is_empty() {
+        return None;
+    }
+    let safe_group = group.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    let safe_artifact = artifact.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    let safe_version = version.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        && version.chars().any(|c| c.is_ascii_digit());
+    if !safe_group || !safe_artifact || !safe_version ||
+        group.starts_with('.') || group.ends_with('.') || group.contains("..") ||
+        artifact.starts_with('.') || artifact.ends_with('.') || artifact.contains("..") {
+        return None;
+    }
+    Some(artifact.to_ascii_lowercase())
+}
+
+/// Reads only a single root dependencies block with literal group:artifact:version
+/// declarations. No Gradle DSL or project code is evaluated.
+fn parse_gradle_dependency_declarations(content: &str) -> Result<(usize, std::collections::BTreeSet<String>), ()> {
+    if content.len() > MAX_VSCODE_FILE_READ_BYTES as usize ||
+        content.lines().take(513).count() > 512 ||
+        content.contains("/*") || content.contains("*/") {
+        return Err(());
+    }
+    const CONFIGURATIONS: &[&str] = &[
+        "implementation", "api", "compileOnly", "runtimeOnly",
+        "testImplementation", "testCompileOnly", "testRuntimeOnly",
+        "annotationProcessor", "testAnnotationProcessor", "kapt", "ksp",
+        "androidTestImplementation", "debugImplementation", "releaseImplementation",
+        "testFixturesApi", "testFixturesImplementation", "testFixturesRuntimeOnly"
+    ];
+    let mut block_seen = false;
+    let mut in_dependencies = false;
+    let mut declaration_count = 0usize;
+    let mut artifact_ids = std::collections::BTreeSet::new();
+
+    for raw in content.lines() {
+        let line = raw.split("//").next().unwrap_or("").trim();
+        if line.is_empty() { continue; }
+        if !in_dependencies {
+            if line == "dependencies {" || line == "dependencies{" {
+                if block_seen { return Err(()); }
+                block_seen = true;
+                in_dependencies = true;
+            }
+            continue;
+        }
+        if line == "}" {
+            in_dependencies = false;
+            continue;
+        }
+        if line.contains('{') || line.contains('}') { return Err(()); }
+
+        for configuration in CONFIGURATIONS {
+            let Some(remainder) = line.strip_prefix(configuration) else { continue; };
+            let remainder = remainder.trim();
+            let literal = if remainder.starts_with('(') && remainder.ends_with(')') {
+                &remainder[1..remainder.len() - 1]
+            } else {
+                remainder
+            };
+            if let Some(artifact) = parse_gradle_dependency_coordinate(literal) {
+                declaration_count = declaration_count.saturating_add(1);
+                artifact_ids.insert(artifact);
+            }
+            break;
+        }
+    }
+    if in_dependencies { return Err(()); }
+    Ok((declaration_count, artifact_ids))
+}
+
+fn gradle_dependency_label(artifact_id: &str) -> Option<&'static str> {
+    const KNOWN: &[(&str, &str)] = &[
+        ("spring-boot-starter-web", "Spring Boot Web"),
+        ("spring-boot-starter-test", "Spring Boot Test"),
+        ("spring-boot-starter", "Spring Boot"),
+        ("spring-webmvc", "Spring MVC"),
+        ("spring-security-core", "Spring Security"),
+        ("spring-security-config", "Spring Security"),
+        ("hibernate-core", "Hibernate"),
+        ("jakarta.servlet-api", "Servlet API"),
+        ("javax.servlet-api", "Servlet API"),
+        ("slf4j-api", "SLF4J"),
+        ("logback-classic", "Logback"),
+        ("junit", "JUnit"),
+        ("junit-jupiter", "JUnit 5"),
+        ("mockito-core", "Mockito"),
+        ("jackson-databind", "Jackson"),
+        ("lombok", "Lombok"),
+        ("postgresql", "PostgreSQL JDBC"),
+        ("mysql-connector-j", "MySQL JDBC"),
+        ("kafka-clients", "Apache Kafka"),
+        ("okhttp", "OkHttp"),
+        ("gson", "Gson"),
+        ("kotlin-stdlib", "Kotlin Standard Library"),
+        ("kotlinx-coroutines-core", "Kotlin Coroutines"),
+        ("kotlinx-serialization-json", "Kotlin Serialization"),
+        ("ktor-client-core", "Ktor Client")
+    ];
+    KNOWN.iter().find_map(|(name, label)| (*name == artifact_id).then_some(*label))
+}
+
+fn inspect_gradle_build_files(project: &Path, files: &[(String, u64)]) -> Option<String> {
+    let paths: Vec<&(String, u64)> = files.iter().filter(|(path, _)| {
+        Path::new(path).file_name().and_then(|name| name.to_str())
+            .map(|name| name.eq_ignore_ascii_case("build.gradle") ||
+                name.eq_ignore_ascii_case("build.gradle.kts"))
+            .unwrap_or(false)
+    }).collect();
+    if paths.is_empty() { return None; }
+
+    let mut output = String::from("Gradle build script checks (read-only, direct literal dependency subset):\n");
+    for (relative_path, listed_size) in paths.iter().take(MAX_GRADLE_BUILD_FILES) {
+        if *listed_size > MAX_VSCODE_FILE_READ_BYTES {
+            output.push_str(&format!("{relative_path}: skipped (over the 16 KiB file limit).\n"));
+            continue;
+        }
+        let resolved = match resolve_vscode_file_path(project, relative_path) {
+            Ok(path) => path,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: skipped (path failed safe resolution).\n"));
+                continue;
+            }
+        };
+        let bytes = match read_vscode_file_bounded(&resolved, MAX_VSCODE_FILE_READ_BYTES, "Gradle build script") {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: skipped (bounded read failed).\n"));
+                continue;
+            }
+        };
+        let content = match String::from_utf8(bytes) {
+            Ok(content) if !content.chars().any(|c| c == '\0' ||
+                (c.is_control() && c != '\n' && c != '\r' && c != '\t')) => content,
+            _ => {
+                output.push_str(&format!("{relative_path}: skipped (not safe UTF-8 text).\n"));
+                continue;
+            }
+        };
+        if contains_vscode_secret_marker(&content) {
+            output.push_str(&format!("{relative_path}: skipped (sensitive token pattern detected).\n"));
+            continue;
+        }
+        let (count, artifact_ids) = match parse_gradle_dependency_declarations(&content) {
+            Ok(parsed) => parsed,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: unsupported or malformed Gradle DSL subset; contents withheld.\n"));
+                continue;
+            }
+        };
+        let labels: std::collections::BTreeSet<&str> =
+            artifact_ids.iter().filter_map(|name| gradle_dependency_label(name)).collect();
+        let summary = if labels.is_empty() { "none recognized".to_string() }
+            else { labels.into_iter().collect::<Vec<_>>().join(", ") };
+        output.push_str(&format!(
+            "{relative_path}: {count} simple versioned dependency declaration(s) • Gradle libraries: {summary}. Artifact coordinates and versions were not returned.\n"
+        ));
+    }
+    if paths.len() > MAX_GRADLE_BUILD_FILES {
+        output.push_str(&format!(
+            "{} additional Gradle build script(s) omitted by the {}-file cap.\n",
+            paths.len() - MAX_GRADLE_BUILD_FILES, MAX_GRADLE_BUILD_FILES
+        ));
+    }
+    Some(output)
+}
+
 /// Verifies supported IDE workspaces, game-engine projects and creative documents.
 /// Project scans use bounded metadata only; creative documents expose only a fixed header signature.
 pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
@@ -2455,6 +2634,12 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
         None
     };
 
+    let gradle_build_summary = if is_ide_workspace {
+        inspect_gradle_build_files(&project, &files)
+    } else {
+        None
+    };
+
     // Marker filenames and source extensions are metadata only.
     let mut markers = std::collections::BTreeSet::new();
     let mut source_kinds = std::collections::BTreeSet::new();
@@ -2524,7 +2709,7 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     let creative_file = matches!(adapter_id.as_str(), "blender" | "krita" | "gimp" | "inkscape" | "audacity");
     let inspection_mode = if creative_file {
         "bounded 4 KiB file-header check"
-    } else if node_manifest_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() {
+    } else if node_manifest_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() {
         "bounded ecosystem manifest checks plus metadata"
     } else {
         "metadata only; file contents not read"
@@ -2570,10 +2755,14 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
         output.push_str("\n");
         output.push_str(summary);
     }
+    if let Some(summary) = &gradle_build_summary {
+        output.push_str("\n");
+        output.push_str(summary);
+    }
     output.push_str(if creative_file {
         "\nChecks: owner-approved document path; only a bounded file header signature was read; no document content was parsed, edited, uploaded or executed.\n"
-    } else if node_manifest_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() {
-        "\nChecks: owner-approved project path; metadata scan plus at most three package.json, three requirements*.txt, three pyproject.toml, three go.mod, three Cargo.toml and three pom.xml reads, each capped at 16 KiB. Only bounded JSON/TOML/Go/Cargo/Maven dependency declarations, package identifiers, declaration counts and fixed framework labels were inspected; values, script bodies, versions, module paths, artifact IDs and URLs were not returned. No package installation, build or project command was run.\n"
+    } else if node_manifest_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() {
+        "\nChecks: owner-approved project path; metadata scan plus at most three package.json, three requirements*.txt, three pyproject.toml, three go.mod, three Cargo.toml, three pom.xml and three Gradle build script reads, each capped at 16 KiB. Only bounded JSON/TOML/Go/Cargo/Maven/Gradle dependency declarations, package identifiers, declaration counts and fixed framework labels were inspected; values, script bodies, versions, module paths, artifact IDs, dependency coordinates and URLs were not returned. No package installation, build or project command was run.\n"
     } else {
         "\nChecks: owner-approved project path; bounded metadata scan; symlinks and generated/dependency paths skipped; no source contents read and no build or project commands executed.\n"
     });
@@ -5461,6 +5650,62 @@ mod tests {
     }
 
     #[test]
+    fn gradle_parser_recognizes_direct_quoted_dependencies_and_ignores_dynamic_values() {
+        let input = "plugins {\n id(\"java\")\n}\ndependencies {\n implementation(\"org.springframework.boot:spring-boot-starter-web:3.3.0\")\n testImplementation(\"org.junit.jupiter:junit-jupiter:5.11.0\")\n implementation(\"com.acme:private-sdk:1.2.3\")\n implementation(libs.jackson)\n implementation(\"org.example:dynamic:1.+\")\n}\n";
+        let (count, names) = parse_gradle_dependency_declarations(input).unwrap();
+        assert_eq!(count, 3);
+        assert!(names.contains("spring-boot-starter-web"));
+        assert!(names.contains("junit-jupiter"));
+        assert!(names.contains("private-sdk"));
+        assert!(!names.contains("jackson"));
+    }
+
+    #[test]
+    fn gradle_parser_rejects_nested_blocks_and_unclosed_dependencies() {
+        assert!(parse_gradle_dependency_declarations("dependencies {\n constraints {\n }\n}\n").is_err());
+        assert!(parse_gradle_dependency_declarations("dependencies {\n implementation(\"org.example:library:1.0\")\n").is_err());
+    }
+
+    #[test]
+    fn gradle_inspector_withholds_private_coordinates_and_versions() {
+        let root = temp_root("gradle-build-private");
+        let project = root.join("workspace");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("build.gradle.kts"),
+            "dependencies {\n implementation(\"org.springframework.boot:spring-boot-starter-web:3.3.0\")\n implementation(\"com.acme:private-sdk:7.8.9\")\n}\n"
+        ).unwrap();
+        let files = collect_vscode_workspace_metadata(&project).unwrap().0;
+        let summary = inspect_gradle_build_files(&project, &files).unwrap();
+        assert!(summary.contains("Spring Boot Web"));
+        assert!(!summary.contains("private-sdk"));
+        assert!(!summary.contains("7.8.9"));
+        assert!(!summary.contains("3.3.0"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn gradle_inspector_rejects_oversized_and_symlinked_manifests() {
+        let root = temp_root("gradle-build-bounds");
+        let project = root.join("workspace");
+        let outside = temp_root("gradle-build-outside");
+        fs::create_dir_all(&project).unwrap();
+        let manifest = project.join("build.gradle");
+        fs::write(&manifest, vec![b'a'; MAX_VSCODE_FILE_READ_BYTES as usize + 1]).unwrap();
+        let files = vec![("build.gradle".to_string(), fs::metadata(&manifest).unwrap().len())];
+        assert!(inspect_gradle_build_files(&project, &files).unwrap().contains("over the 16 KiB file limit"));
+        #[cfg(unix)] {
+            use std::os::unix::fs::symlink;
+            fs::write(outside.join("build.gradle"), "dependencies {}\n").unwrap();
+            fs::remove_file(&manifest).unwrap();
+            symlink(outside.join("build.gradle"), &manifest).unwrap();
+            let files = vec![("build.gradle".to_string(), fs::metadata(outside.join("build.gradle")).unwrap().len())];
+            assert!(inspect_gradle_build_files(&project, &files).unwrap().contains("path failed safe resolution"));
+        }
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(outside);
+    }
+
+    #[test]
     fn godot_project_requires_a_regular_project_manifest() {
         let root = temp_root("godot");
         let project = root.join("game");
@@ -5757,6 +6002,8 @@ mod tests {
         assert!(include_vscode_inspection_file("pyproject.toml"));
         assert!(include_vscode_inspection_file("go.mod"));
         assert!(include_vscode_inspection_file("pubspec.yaml"));
+        assert!(include_vscode_inspection_file("build.gradle"));
+        assert!(include_vscode_inspection_file("build.gradle.kts"));
         assert!(include_vscode_inspection_file("app.iml"));
         assert!(include_vscode_inspection_file("solution.sln"));
         assert!(include_vscode_inspection_file("Project.csproj"));
