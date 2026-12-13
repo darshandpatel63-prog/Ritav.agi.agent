@@ -238,6 +238,21 @@ def verify_personal_host_security() -> list[str]:
             "pubspec_inspector_withholds_private_package_names_and_version_constraints",
             "pubspec_inspector_rejects_oversized_and_symlinked_manifests"
         ]),
+        "Ruby Bundler lockfile inspection is bounded, read-only and withholds gem names and versions": all(marker in desktop_adapters for marker in [
+            "MAX_GEMFILE_LOCK_MANIFESTS: usize = 3",
+            "normalize_locked_gem_name",
+            "parse_gemfile_lock_specs",
+            "locked_gem_label",
+            "inspect_gemfile_lock_manifests",
+            'lower=="gemfile.lock"',
+            'include_vscode_inspection_file("Gemfile.lock")',
+            "resolved gem specification(s)",
+            "Gem names and versions were not returned; Ruby/Gemfile code was not executed.",
+            "gemfile_lock_parser_recognizes_locked_specs_without_names_or_versions",
+            "gemfile_lock_parser_rejects_malformed_spec_entries_and_unsafe_names",
+            "gemfile_lock_inspector_withholds_private_gem_names_and_versions",
+            "gemfile_lock_inspector_rejects_oversized_and_symlinked_lockfiles"
+        ]),
         "Python requirements manifests are bounded and report only fixed package labels without exposing raw lines": all(marker in desktop_adapters for marker in [
             "MAX_PYTHON_REQUIREMENT_FILES: usize = 3",
             "parse_python_requirement_name",
@@ -315,7 +330,7 @@ def verify_personal_host_security() -> list[str]:
             "gradle_inspector_withholds_private_coordinates_and_versions",
             "gradle_inspector_rejects_oversized_and_symlinked_manifests"
         ]),
-        "desktop adapter catalog version reflects Composer verification v1.19": 'const ADAPTER_VERSION: &str = "1.20.0";' in desktop_adapters,
+        "desktop adapter catalog version reflects Bundler lockfile verification v1.21": 'const ADAPTER_VERSION: &str = "1.21.0";' in desktop_adapters,
         "VS Code and JetBrains workspace verification route is guarded by the existing file-workspace host capability": '"/api/control/inspect-project" => Some("file-workspace")' in source and '"/api/control/inspect-project" => desktop_adapters::inspect_project_workspace(target)' in source,
         "desktop app launch uses the curated identifier catalog": "desktop_adapters::launch(app_name)" in source and "find_by_target" in desktop_adapters,
         "Steam discovery and launch routes use separate owner capabilities and fixed host actions": all(marker in source for marker in [
@@ -361,12 +376,12 @@ def verify_personal_host_security() -> list[str]:
             'Command::new(\"sh\")', 'Command::new(\"cmd\")', 'Command::new(\"powershell\")'
         ]),
         "All existing IDE creative and game project adapters retain their prior UI capabilities on v1.20.0 hosts": all(marker in remote_control_ui for marker in [
-            '"1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0")',
-            '"1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0")',
-            '"1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0")'
+            '"1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0")',
+            '"1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0")',
+            '"1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0")'
         ]),
         "Steam Android UI requires a reported supported adapter version, numeric App ID review and separate explicit launch confirmation": all(marker in remote_control_ui for marker in [
-            'it.id == \"steam\" && it.version in setOf(\"1.11.0\", \"1.12.0\", \"1.13.0\", \"1.14.0\", \"1.15.0\", \"1.16.0\", \"1.17.0\", \"1.18.0\", \"1.19.0\", \"1.20.0\")',
+            'it.id == \"steam\" && it.version in setOf(\"1.11.0\", \"1.12.0\", \"1.13.0\", \"1.14.0\", \"1.15.0\", \"1.16.0\", \"1.17.0\", \"1.18.0\", \"1.19.0\", \"1.20.0\", \"1.21.0\")',
             'onExecute(\"steam-discover\", \"\")',
             "steam_discover_library",
             "HostCapabilityScope.STEAM_LIBRARY_READ",
