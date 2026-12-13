@@ -208,6 +208,7 @@ def verify_personal_host_security() -> list[str]:
         "Composer manifests are bounded, read-only and withhold package names and version constraints": all(marker in desktop_adapters for marker in [
             "MAX_COMPOSER_MANIFESTS: usize = 3",
             "normalize_composer_requirement_name",
+            "safe_component",
             "parse_composer_dependency_sections",
             "composer_dependency_label",
             "inspect_composer_manifests",
