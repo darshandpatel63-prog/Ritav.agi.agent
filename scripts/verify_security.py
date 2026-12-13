@@ -391,7 +391,7 @@ def verify_personal_host_security() -> list[str]:
         ]) and all(unsafe_call not in desktop_adapters.partition("pub fn launch_steam_game")[2].partition("/// Validates a project")[0] for unsafe_call in [
             'Command::new(\"sh\")', 'Command::new(\"cmd\")', 'Command::new(\"powershell\")'
         ]),
-        "All existing IDE creative and game project adapters retain their prior UI capabilities on v1.21.0 hosts": all(marker in remote_control_ui for marker in [
+        "All existing IDE creative and game project adapters retain their prior UI capabilities on v1.22.0 hosts": all(marker in remote_control_ui for marker in [
             '"1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0")',
             '"1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0")',
             '"1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0")'
