@@ -48,7 +48,7 @@ pub struct DesktopAdapterInfo {
     pub version: &'static str,
 }
 
-const ADAPTER_VERSION: &str = "1.16.0";
+const ADAPTER_VERSION: &str = "1.17.0";
 const BLENDER_EXTENSIONS: &[&str] = &["blend"];
 const KRITA_EXTENSIONS: &[&str] = &["kra", "ora"];
 const GIMP_EXTENSIONS: &[&str] = &["xcf"];
@@ -2073,6 +2073,311 @@ fn inspect_cargo_manifests(project:&Path,files:&[(String,u64)])->Option<String>{
 }
 
 
+const MAX_MAVEN_POM_FILES: usize = 3;
+
+fn xml_local_name(raw_name: &str) -> &str {
+    raw_name.rsplit(':').next().unwrap_or(raw_name)
+}
+
+fn xml_tag_end(content: &str, start: usize) -> Result<usize, ()> {
+    let mut quote: Option<char> = None;
+    for (offset, character) in content[start..].char_indices() {
+        if let Some(delimiter) = quote {
+            if character == delimiter {
+                quote = None;
+            }
+            continue;
+        }
+        match character {
+            '"' | '\'' => quote = Some(character),
+            '>' => return Ok(start + offset),
+            _ => {}
+        }
+    }
+    Err(())
+}
+
+fn xml_safe_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else { return false; };
+    (first.is_ascii_alphabetic() || first == '_' || first == ':') &&
+        chars.all(|character| character.is_ascii_alphanumeric() || matches!(character, '_' | ':' | '-' | '.'))
+}
+
+/// Reads only direct project/dependencies/dependency/artifactId text from a
+/// deliberately bounded XML subset. DTD/entity declarations and nested markup
+/// inside artifactId values fail closed; Maven is never invoked.
+fn parse_maven_pom_dependencies(content: &str) -> Result<(usize, std::collections::BTreeSet<String>), ()> {
+    if content.len() > MAX_VSCODE_FILE_READ_BYTES as usize ||
+        content.lines().take(513).count() > 512 ||
+        content.to_ascii_lowercase().contains("<!doctype") ||
+        content.to_ascii_lowercase().contains("<!entity") {
+        return Err(());
+    }
+
+    let mut stack: Vec<String> = Vec::new();
+    let mut position = 0usize;
+    let mut root_seen = false;
+    let mut root_closed = false;
+    let mut direct_dependencies_sections = 0usize;
+    let mut dependency_artifact: Option<String> = None;
+    let mut capturing_artifact = false;
+    let mut captured_artifact = String::new();
+    let mut declaration_count = 0usize;
+    let mut artifact_ids = std::collections::BTreeSet::new();
+
+    while position < content.len() {
+        let tag_start = content[position..].find('<')
+            .map(|offset| position + offset)
+            .unwrap_or(content.len());
+
+        if capturing_artifact && tag_start > position {
+            let text = &content[position..tag_start];
+            if text.contains('&') || text.chars().any(|character| character.is_control() && !character.is_whitespace()) {
+                return Err(());
+            }
+            if captured_artifact.len().saturating_add(text.len()) > 256 {
+                return Err(());
+            }
+            captured_artifact.push_str(text);
+        } else if stack.is_empty() && tag_start > position &&
+            !content[position..tag_start].trim().is_empty() {
+            return Err(());
+        }
+
+        if tag_start == content.len() {
+            position = content.len();
+            break;
+        }
+
+        if content[tag_start..].starts_with("<!--") {
+            let end = content[tag_start + 4..].find("-->")
+                .map(|offset| tag_start + 4 + offset)
+                .ok_or(())?;
+            position = end + 3;
+            continue;
+        }
+        if content[tag_start..].starts_with("<?") {
+            let end = content[tag_start + 2..].find("?>")
+                .map(|offset| tag_start + 2 + offset)
+                .ok_or(())?;
+            position = end + 2;
+            continue;
+        }
+        if content[tag_start..].starts_with("<![CDATA[") {
+            if capturing_artifact { return Err(()); }
+            let end = content[tag_start + 9..].find("]]>")
+                .map(|offset| tag_start + 9 + offset)
+                .ok_or(())?;
+            position = end + 3;
+            continue;
+        }
+        if content[tag_start..].starts_with("<!") {
+            return Err(());
+        }
+
+        let tag_end = xml_tag_end(content, tag_start + 1)?;
+        let raw_tag = content[tag_start + 1..tag_end].trim();
+        if raw_tag.is_empty() { return Err(()); }
+        let is_closing = raw_tag.starts_with('/');
+        if is_closing {
+            let closing_name = raw_tag[1..].trim();
+            if !xml_safe_name(closing_name) || closing_name.split_whitespace().count() != 1 {
+                return Err(());
+            }
+            let Some(open_name) = stack.last() else { return Err(()); };
+            if open_name != closing_name { return Err(()); }
+            let local = xml_local_name(closing_name);
+
+            if capturing_artifact && local != "artifactId" {
+                return Err(());
+            }
+            if local == "artifactId" &&
+                stack.len() == 4 &&
+                xml_local_name(&stack[0]) == "project" &&
+                xml_local_name(&stack[1]) == "dependencies" &&
+                xml_local_name(&stack[2]) == "dependency" {
+                capturing_artifact = false;
+                let value = captured_artifact.trim();
+                if !value.is_empty() &&
+                    value.len() <= 128 &&
+                    value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')) {
+                    dependency_artifact = Some(value.to_ascii_lowercase());
+                }
+                captured_artifact.clear();
+            }
+
+            if local == "dependency" &&
+                stack.len() == 3 &&
+                xml_local_name(&stack[0]) == "project" &&
+                xml_local_name(&stack[1]) == "dependencies" {
+                if let Some(artifact_id) = dependency_artifact.take() {
+                    declaration_count = declaration_count.saturating_add(1);
+                    artifact_ids.insert(artifact_id);
+                }
+            }
+            if local == "project" && stack.len() == 1 {
+                root_closed = true;
+            }
+            stack.pop();
+        } else {
+            if capturing_artifact || root_closed { return Err(()); }
+            let self_closing = raw_tag.ends_with('/');
+            let body = if self_closing { raw_tag[..raw_tag.len() - 1].trim_end() } else { raw_tag };
+            let name = body.split_whitespace().next().ok_or(())?;
+            if !xml_safe_name(name) { return Err(()); }
+            let local = xml_local_name(name);
+
+            if stack.is_empty() {
+                if root_seen || local != "project" { return Err(()); }
+                root_seen = true;
+            } else if stack.len() == 1 &&
+                xml_local_name(&stack[0]) == "project" &&
+                local == "dependencies" {
+                direct_dependencies_sections = direct_dependencies_sections.saturating_add(1);
+                if direct_dependencies_sections > 1 { return Err(()); }
+            } else if stack.len() == 2 &&
+                xml_local_name(&stack[0]) == "project" &&
+                xml_local_name(&stack[1]) == "dependencies" &&
+                local == "dependency" {
+                if dependency_artifact.is_some() { return Err(()); }
+                dependency_artifact = None;
+            } else if stack.len() == 3 &&
+                xml_local_name(&stack[0]) == "project" &&
+                xml_local_name(&stack[1]) == "dependencies" &&
+                xml_local_name(&stack[2]) == "dependency" &&
+                local == "artifactId" {
+                if dependency_artifact.is_some() { return Err(()); }
+                capturing_artifact = true;
+                captured_artifact.clear();
+            }
+
+            if !self_closing {
+                stack.push(name.to_string());
+            } else if stack.is_empty() {
+                root_closed = true;
+            }
+        }
+        position = tag_end + 1;
+    }
+
+    if !stack.is_empty() || !root_seen || !root_closed || capturing_artifact {
+        return Err(());
+    }
+    Ok((declaration_count, artifact_ids))
+}
+
+fn maven_artifact_label(artifact_id: &str) -> Option<&'static str> {
+    const KNOWN: &[(&str, &str)] = &[
+        ("spring-boot-starter", "Spring Boot"),
+        ("spring-boot-starter-web", "Spring Boot Web"),
+        ("spring-boot-starter-test", "Spring Boot Test"),
+        ("spring-context", "Spring Framework"),
+        ("spring-webmvc", "Spring MVC"),
+        ("spring-security-core", "Spring Security"),
+        ("spring-security-web", "Spring Security"),
+        ("spring-data-jpa", "Spring Data JPA"),
+        ("hibernate-core", "Hibernate"),
+        ("jakarta.servlet-api", "Jakarta Servlet"),
+        ("javax.servlet-api", "Java Servlet"),
+        ("slf4j-api", "SLF4J"),
+        ("logback-classic", "Logback"),
+        ("log4j-core", "Log4j"),
+        ("junit", "JUnit"),
+        ("junit-jupiter", "JUnit 5"),
+        ("mockito-core", "Mockito"),
+        ("assertj-core", "AssertJ"),
+        ("jackson-databind", "Jackson"),
+        ("lombok", "Lombok"),
+        ("guava", "Guava"),
+        ("commons-lang3", "Apache Commons Lang"),
+        ("mysql-connector-j", "MySQL Connector"),
+        ("postgresql", "PostgreSQL JDBC"),
+        ("h2", "H2 Database"),
+        ("mongodb-driver-sync", "MongoDB Java Driver"),
+        ("kafka-clients", "Apache Kafka"),
+        ("aws-java-sdk-s3", "AWS SDK for Java"),
+        ("okhttp", "OkHttp"),
+        ("gson", "Gson"),
+        ("kotlin-stdlib", "Kotlin Standard Library"),
+        ("kotlinx-coroutines-core", "Kotlin Coroutines"),
+        ("kotlinx-serialization-json", "Kotlin Serialization")
+    ];
+    KNOWN.iter().find_map(|(name, label)| (*name == artifact_id).then_some(*label))
+}
+
+fn inspect_maven_pom_files(project: &Path, files: &[(String, u64)]) -> Option<String> {
+    let paths: Vec<&(String, u64)> = files.iter().filter(|(relative_path, _)| {
+        Path::new(relative_path).file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| name.eq_ignore_ascii_case("pom.xml"))
+            .unwrap_or(false)
+    }).collect();
+    if paths.is_empty() { return None; }
+
+    let mut output = String::from("Maven pom.xml checks (read-only, direct dependency subset):\n");
+    for (relative_path, listed_size) in paths.iter().take(MAX_MAVEN_POM_FILES) {
+        if *listed_size > MAX_VSCODE_FILE_READ_BYTES {
+            output.push_str(&format!("{relative_path}: skipped (over the 16 KiB file limit).\n"));
+            continue;
+        }
+        let resolved = match resolve_vscode_file_path(project, relative_path) {
+            Ok(path) => path,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: skipped (path failed safe resolution).\n"));
+                continue;
+            }
+        };
+        let bytes = match read_vscode_file_bounded(&resolved, MAX_VSCODE_FILE_READ_BYTES, "Maven POM") {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: skipped (bounded read failed).\n"));
+                continue;
+            }
+        };
+        let content = match String::from_utf8(bytes) {
+            Ok(content) if !content.chars().any(|character| {
+                character == '\0' || (character.is_control() && character != '\n' && character != '\r' && character != '\t')
+            }) => content,
+            _ => {
+                output.push_str(&format!("{relative_path}: skipped (not safe UTF-8 text).\n"));
+                continue;
+            }
+        };
+        if contains_vscode_secret_marker(&content) {
+            output.push_str(&format!("{relative_path}: skipped (sensitive token pattern detected).\n"));
+            continue;
+        }
+        let (declaration_count, artifact_ids) = match parse_maven_pom_dependencies(&content) {
+            Ok(parsed) => parsed,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: unsupported or malformed Maven XML subset; contents withheld.\n"));
+                continue;
+            }
+        };
+        let recognized: std::collections::BTreeSet<&str> = artifact_ids.iter()
+            .filter_map(|artifact_id| maven_artifact_label(artifact_id))
+            .collect();
+        let summary = if recognized.is_empty() {
+            "none recognized".to_string()
+        } else {
+            recognized.into_iter().collect::<Vec<_>>().join(", ")
+        };
+        output.push_str(&format!(
+            "{relative_path}: {declaration_count} direct dependency declaration(s) • Maven libraries: {summary}. Artifact IDs and versions were not returned.\n"
+        ));
+    }
+    if paths.len() > MAX_MAVEN_POM_FILES {
+        output.push_str(&format!(
+            "{} additional pom.xml file(s) omitted by the {}-file cap.\n",
+            paths.len() - MAX_MAVEN_POM_FILES,
+            MAX_MAVEN_POM_FILES
+        ));
+    }
+    Some(output)
+}
+
+
 /// Verifies supported IDE workspaces, game-engine projects and creative documents.
 /// Project scans use bounded metadata only; creative documents expose only a fixed header signature.
 pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
@@ -2141,6 +2446,11 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     };
     let cargo_manifest_summary = if is_ide_workspace {
         inspect_cargo_manifests(&project, &files)
+    } else {
+        None
+    };
+    let maven_pom_summary = if is_ide_workspace {
+        inspect_maven_pom_files(&project, &files)
     } else {
         None
     };
@@ -2214,7 +2524,7 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     let creative_file = matches!(adapter_id.as_str(), "blender" | "krita" | "gimp" | "inkscape" | "audacity");
     let inspection_mode = if creative_file {
         "bounded 4 KiB file-header check"
-    } else if node_manifest_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() {
+    } else if node_manifest_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() {
         "bounded ecosystem manifest checks plus metadata"
     } else {
         "metadata only; file contents not read"
@@ -2256,10 +2566,14 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
         output.push_str("\n");
         output.push_str(summary);
     }
+    if let Some(summary) = &maven_pom_summary {
+        output.push_str("\n");
+        output.push_str(summary);
+    }
     output.push_str(if creative_file {
         "\nChecks: owner-approved document path; only a bounded file header signature was read; no document content was parsed, edited, uploaded or executed.\n"
-    } else if node_manifest_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() {
-        "\nChecks: owner-approved project path; metadata scan plus at most three package.json, three requirements*.txt, three pyproject.toml, three go.mod and three Cargo.toml reads, each capped at 16 KiB. Only bounded JSON/TOML/Go/Cargo dependency declarations, package identifiers, declaration counts and fixed framework labels were inspected; values, script bodies, versions, module paths and URLs were not returned. No package installation, build or project command was run.\n"
+    } else if node_manifest_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() {
+        "\nChecks: owner-approved project path; metadata scan plus at most three package.json, three requirements*.txt, three pyproject.toml, three go.mod, three Cargo.toml and three pom.xml reads, each capped at 16 KiB. Only bounded JSON/TOML/Go/Cargo/Maven dependency declarations, package identifiers, declaration counts and fixed framework labels were inspected; values, script bodies, versions, module paths, artifact IDs and URLs were not returned. No package installation, build or project command was run.\n"
     } else {
         "\nChecks: owner-approved project path; bounded metadata scan; symlinks and generated/dependency paths skipped; no source contents read and no build or project commands executed.\n"
     });
@@ -5086,6 +5400,64 @@ mod tests {
         #[cfg(unix)]{use std::os::unix::fs::symlink;fs::write(outside.join("Cargo.toml"),"[dependencies]\ntokio = \"1.0\"\n").unwrap();fs::remove_file(&manifest).unwrap();symlink(outside.join("Cargo.toml"),&manifest).unwrap();
         let files=vec![("Cargo.toml".to_string(),fs::metadata(outside.join("Cargo.toml")).unwrap().len())];assert!(inspect_cargo_manifests(&project,&files).unwrap().contains("path failed safe resolution"));}
         let _=fs::remove_dir_all(root);let _=fs::remove_dir_all(outside);
+    }
+
+    #[test]
+    fn maven_pom_parser_recognizes_only_direct_allowlisted_dependencies() {
+        let content = "<?xml version=\"1.0\"?>\n<project xmlns=\"http://maven.apache.org/POM/4.0.0\">\n<modelVersion>4.0.0</modelVersion>\n<dependencies>\n<dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId><version>3.3.0</version></dependency>\n<dependency><groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-databind</artifactId><version>2.17.0</version></dependency>\n<dependency><groupId>junit</groupId><artifactId>junit</artifactId><version>4.13</version><scope>test</scope></dependency>\n</dependencies>\n<dependencyManagement><dependencies><dependency><artifactId>hibernate-core</artifactId></dependency></dependencies></dependencyManagement>\n<build><plugins><plugin><dependencies><dependency><artifactId>private-plugin</artifactId></dependency></dependencies></plugin></plugins></build>\n</project>";
+        let (count, artifacts) = parse_maven_pom_dependencies(content).unwrap();
+        assert_eq!(count, 3);
+        assert!(artifacts.contains("spring-boot-starter-web"));
+        assert!(artifacts.contains("jackson-databind"));
+        assert!(artifacts.contains("junit"));
+        assert!(!artifacts.contains("hibernate-core"));
+        assert!(!artifacts.contains("private-plugin"));
+    }
+
+    #[test]
+    fn maven_pom_parser_rejects_malformed_xml_and_entity_declarations() {
+        assert!(parse_maven_pom_dependencies("<project><dependencies></project>").is_err());
+        assert!(parse_maven_pom_dependencies("<!DOCTYPE project [<!ENTITY x \"bad\">]><project/>").is_err());
+        assert!(parse_maven_pom_dependencies("<project><dependencies><dependency><artifactId><x>bad</x></artifactId></dependency></dependencies></project>").is_err());
+    }
+
+    #[test]
+    fn maven_pom_inspector_withholds_private_artifact_ids_and_versions() {
+        let root = temp_root("maven-pom-private");
+        let project = root.join("workspace");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("pom.xml"),
+            "<project><dependencies><dependency><artifactId>private-acme-library</artifactId><version>7.8.9</version></dependency><dependency><artifactId>spring-boot-starter-web</artifactId></dependency></dependencies></project>"
+        ).unwrap();
+        let files = collect_vscode_workspace_metadata(&project).unwrap().0;
+        assert!(files.iter().any(|(path, _)| path == "pom.xml"));
+        let summary = inspect_maven_pom_files(&project, &files).unwrap();
+        assert!(summary.contains("Spring Boot Web"));
+        assert!(!summary.contains("private-acme-library"));
+        assert!(!summary.contains("7.8.9"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn maven_pom_inspector_rejects_oversized_and_symlinked_manifests() {
+        let root = temp_root("maven-pom-bounds");
+        let project = root.join("workspace");
+        let outside = temp_root("maven-pom-outside");
+        fs::create_dir_all(&project).unwrap();
+        let manifest = project.join("pom.xml");
+        fs::write(&manifest, vec![b'a'; MAX_VSCODE_FILE_READ_BYTES as usize + 1]).unwrap();
+        let files = vec![("pom.xml".to_string(), fs::metadata(&manifest).unwrap().len())];
+        assert!(inspect_maven_pom_files(&project, &files).unwrap().contains("over the 16 KiB file limit"));
+        #[cfg(unix)] {
+            use std::os::unix::fs::symlink;
+            fs::write(outside.join("pom.xml"), "<project/>").unwrap();
+            fs::remove_file(&manifest).unwrap();
+            symlink(outside.join("pom.xml"), &manifest).unwrap();
+            let files = vec![("pom.xml".to_string(), fs::metadata(outside.join("pom.xml")).unwrap().len())];
+            assert!(inspect_maven_pom_files(&project, &files).unwrap().contains("path failed safe resolution"));
+        }
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(outside);
     }
 
     #[test]
