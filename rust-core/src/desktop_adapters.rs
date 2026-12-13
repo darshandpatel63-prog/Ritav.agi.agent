@@ -48,7 +48,7 @@ pub struct DesktopAdapterInfo {
     pub version: &'static str,
 }
 
-const ADAPTER_VERSION: &str = "1.21.0";
+const ADAPTER_VERSION: &str = "1.22.0";
 const BLENDER_EXTENSIONS: &[&str] = &["blend"];
 const KRITA_EXTENSIONS: &[&str] = &["kra", "ora"];
 const GIMP_EXTENSIONS: &[&str] = &["xcf"];
@@ -1866,6 +1866,114 @@ fn inspect_gemfile_lock_manifests(project:&Path,files:&[(String,u64)])->Option<S
 }
 
 
+
+
+const MAX_NUGET_LOCK_MANIFESTS: usize = 3;
+
+fn normalize_nuget_package_id(raw: &str) -> Option<String> {
+    let name=raw.trim().to_ascii_lowercase();let bytes=name.as_bytes();
+    if bytes.is_empty()||bytes.len()>128||!bytes[0].is_ascii_alphanumeric()||
+       !bytes[bytes.len()-1].is_ascii_alphanumeric()||
+       !bytes.iter().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'.'|b'_'|b'-'))||name.contains(".."){return None;}
+    Some(name)
+}
+
+/// Reads only NuGet's root lock version and target-framework dependency maps.
+fn parse_nuget_lock_dependencies(content:&str)->Result<(usize,usize,usize,std::collections::BTreeSet<String>),()>{
+    if content.len()>MAX_VSCODE_FILE_READ_BYTES as usize||content.lines().take(513).count()>512{return Err(());}
+    let manifest:serde_json::Value=serde_json::from_str(content).map_err(|_|())?;
+    let root=manifest.as_object().ok_or(())?;
+    if root.get("version").and_then(serde_json::Value::as_u64)!=Some(1){return Err(());}
+    let frameworks=root.get("dependencies").and_then(serde_json::Value::as_object).ok_or(())?;
+    if frameworks.is_empty(){return Err(());}
+    let mut direct=0usize;let mut transitive=0usize;let mut names=std::collections::BTreeSet::new();
+    for (framework,packages_value) in frameworks {
+        if framework.is_empty()||framework.len()>128||framework.chars().any(|c|c.is_control()){return Err(());}
+        let packages=packages_value.as_object().ok_or(())?;
+        for (raw_name,package_value) in packages {
+            let name=normalize_nuget_package_id(raw_name).ok_or(())?;
+            let package=package_value.as_object().ok_or(())?;
+            match package.get("type").and_then(serde_json::Value::as_str).ok_or(())? {
+                "Direct"=>direct=direct.saturating_add(1),
+                "Transitive"=>transitive=transitive.saturating_add(1),
+                _=>return Err(()),
+            }
+            let resolved=package.get("resolved").and_then(serde_json::Value::as_str).ok_or(())?;
+            if resolved.is_empty()||resolved.len()>128||resolved.chars().any(|c|c.is_control()){return Err(());}
+            if let Some(requested)=package.get("requested"){
+                let v=requested.as_str().ok_or(())?;
+                if v.is_empty()||v.len()>256||v.chars().any(|c|c.is_control()){return Err(());}
+            }
+            if let Some(hash)=package.get("contentHash"){
+                let v=hash.as_str().ok_or(())?;
+                if v.len()>256||v.chars().any(|c|c.is_control()){return Err(());}
+            }
+            if let Some(nested)=package.get("dependencies"){
+                for (dependency_name,version_value) in nested.as_object().ok_or(())?{
+                    let dependency=normalize_nuget_package_id(dependency_name).ok_or(())?;
+                    let version=version_value.as_str().ok_or(())?;
+                    if version.is_empty()||version.len()>256||version.chars().any(|c|c.is_control()){return Err(());}
+                    names.insert(dependency);
+                }
+            }
+            names.insert(name);
+        }
+    }
+    let total=direct.saturating_add(transitive);if total==0{return Err(());}
+    Ok((total,direct,transitive,names))
+}
+
+fn nuget_package_label(name:&str)->Option<&'static str>{
+    const KNOWN:&[(&str,&str)]=&[
+        ("microsoft.aspnetcore.app","ASP.NET Core"),("microsoft.aspnetcore.mvc","ASP.NET Core MVC"),
+        ("microsoft.aspnetcore.authentication.jwtbearer","ASP.NET JWT Authentication"),
+        ("microsoft.extensions.http","HttpClient Factory"),("microsoft.extensions.dependencyinjection","Dependency Injection"),
+        ("microsoft.extensions.logging","Microsoft Logging"),("microsoft.extensions.configuration","Microsoft Configuration"),
+        ("microsoft.entityframeworkcore","Entity Framework Core"),("microsoft.entityframeworkcore.sqlserver","EF Core SQL Server"),
+        ("microsoft.entityframeworkcore.sqlite","EF Core SQLite"),("npgsql","PostgreSQL / Npgsql"),("dapper","Dapper"),
+        ("newtonsoft.json","Newtonsoft JSON"),("system.text.json","System.Text.Json"),("serilog","Serilog"),
+        ("serilog.aspnetcore","Serilog ASP.NET Core"),("serilog.sinks.console","Serilog Console"),
+        ("serilog.sinks.file","Serilog File"),("xunit","xUnit"),("xunit.runner.visualstudio","xUnit Visual Studio Runner"),
+        ("microsoft.net.test.sdk",".NET Test SDK"),("nunit","NUnit"),("nunit3testadapter","NUnit Adapter"),
+        ("moq","Moq"),("mstest.testframework","MSTest"),("polly","Polly"),("swashbuckle.aspnetcore","Swagger / Swashbuckle"),
+        ("autofac","Autofac"),("mediatr","MediatR"),("grpc.net.client","gRPC Client"),("google.protobuf","Protocol Buffers"),
+        ("azure.identity","Azure Identity"),("azure.storage.blobs","Azure Blob Storage"),("awssdk.s3","AWS SDK for .NET"),
+        ("stackexchange.redis","Redis / StackExchange"),("mongodb.driver","MongoDB Driver"),("fluentvalidation","FluentValidation"),
+        ("automapper","AutoMapper"),("mapster","Mapster"),("hangfire.core","Hangfire"),("quartz","Quartz.NET"),
+        ("communitytoolkit.mvvm","CommunityToolkit MVVM"),("microsoft.extensions.ai","Microsoft.Extensions.AI"),
+        ("microsoft.ml","ML.NET"),("microsoft.ml.fasttree","ML.NET FastTree"),("microsoft.data.sqlite","Microsoft.Data.Sqlite"),
+        ("microsoft.data.sqlclient","Microsoft SQL Client"),("identitymodel","IdentityModel"),
+        ("identitymodel.oidcclient","OpenID Connect Client"),("microsoft.identity.client","Microsoft Authentication Library"),
+        ("microsoft.identity.web","Microsoft.Identity.Web"),("microsoft.graph","Microsoft Graph SDK"),
+        ("firebaseadmin","Firebase Admin .NET"),("stripe.net","Stripe .NET"),("pdfsharp","PDFsharp"),
+        ("itext","iText"),("questpdf","QuestPDF"),("closedxml","ClosedXML"),("epplus","EPPlus"),
+        ("sixlabors.imagesharp","ImageSharp"),
+    ];
+    KNOWN.iter().find_map(|(key,label)|(*key==name).then_some(*label))
+}
+
+fn inspect_nuget_lock_manifests(project:&Path,files:&[(String,u64)])->Option<String>{
+    let paths:Vec<&(String,u64)>=files.iter().filter(|(path,_)|
+        Path::new(path).file_name().and_then(|n|n.to_str()).map(|n|n.eq_ignore_ascii_case("packages.lock.json")).unwrap_or(false)
+    ).collect();
+    if paths.is_empty(){return None;}
+    let mut output=String::from(".NET / NuGet packages.lock.json checks (read-only):\n");
+    for (relative,size) in paths.iter().take(MAX_NUGET_LOCK_MANIFESTS){
+        if *size>MAX_VSCODE_FILE_READ_BYTES{output.push_str(&format!("{relative}: skipped (over the 16 KiB lockfile limit).\n"));continue;}
+        let resolved=match resolve_vscode_file_path(project,relative){Ok(p)=>p,Err(_)=>{output.push_str(&format!("{relative}: skipped (path failed safe resolution).\n"));continue;}};
+        let bytes=match read_vscode_file_bounded(&resolved,MAX_VSCODE_FILE_READ_BYTES,"NuGet lockfile"){Ok(b)=>b,Err(_)=>{output.push_str(&format!("{relative}: skipped (bounded read failed).\n"));continue;}};
+        let content=match String::from_utf8(bytes){Ok(c)if !c.chars().any(|x|x=='\0'||(x.is_control()&&x!='\n'&&x!='\r'&&x!='\t'))=>c,_=>{output.push_str(&format!("{relative}: skipped (not safe UTF-8 text).\n"));continue;}};
+        if contains_vscode_secret_marker(&content){output.push_str(&format!("{relative}: skipped (sensitive token pattern detected).\n"));continue;}
+        let (total,direct,transitive,names)=match parse_nuget_lock_dependencies(&content){Ok(v)=>v,Err(_)=>{output.push_str(&format!("{relative}: unsupported or malformed NuGet lockfile JSON; contents withheld.\n"));continue;}};
+        let labels:std::collections::BTreeSet<&str>=names.iter().filter_map(|n|nuget_package_label(n)).collect();
+        let summary=if labels.is_empty(){"none recognized".to_string()}else{labels.into_iter().collect::<Vec<_>>().join(", ")};
+        output.push_str(&format!("{relative}: {total} package specification(s) • {direct} direct • {transitive} transitive • .NET libraries: {summary}. Package IDs, versions, hashes and framework values were not returned.\n"));
+    }
+    if paths.len()>MAX_NUGET_LOCK_MANIFESTS{output.push_str(&format!("{} additional packages.lock.json file(s) omitted by the {}-manifest cap.\n",paths.len()-MAX_NUGET_LOCK_MANIFESTS,MAX_NUGET_LOCK_MANIFESTS));}
+    Some(output)
+}
+
+
 const MAX_PYTHON_REQUIREMENT_FILES: usize = 3;
 
 fn normalize_python_requirement_name(raw: &str) -> String {
@@ -3159,6 +3267,11 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     } else {
         None
     };
+    let nuget_lock_summary = if is_ide_workspace {
+        inspect_nuget_lock_manifests(&project, &files)
+    } else {
+        None
+    };
     let python_requirements_summary = if is_ide_workspace {
         inspect_python_requirements_files(&project, &files)
     } else {
@@ -3206,6 +3319,7 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
             "gemfile" => Some("Ruby"),
             "gemfile.lock" => Some("Ruby / Bundler"),
             "composer.json" => Some("PHP / Composer"),
+            "packages.lock.json" => Some(".NET / NuGet"),
             "pubspec.yaml" => Some("Dart / Flutter"),
             _ => None,
         };
@@ -3261,7 +3375,7 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     let creative_file = matches!(adapter_id.as_str(), "blender" | "krita" | "gimp" | "inkscape" | "audacity");
     let inspection_mode = if creative_file {
         "bounded 4 KiB file-header check"
-    } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || gemfile_lock_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() {
+    } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || gemfile_lock_summary.is_some() || nuget_lock_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() {
         "bounded ecosystem manifest checks plus metadata"
     } else {
         "metadata only; file contents not read"
@@ -3299,6 +3413,10 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
         output.push_str("\n");
         output.push_str(summary);
     }
+    if let Some(summary) = &nuget_lock_summary {
+        output.push_str("\n");
+        output.push_str(summary);
+    }
     if let Some(summary) = &python_requirements_summary {
         output.push_str("\n");
         output.push_str(summary);
@@ -3325,8 +3443,8 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     }
     output.push_str(if creative_file {
         "\nChecks: owner-approved document path; only a bounded file header signature was read; no document content was parsed, edited, uploaded or executed.\n"
-    } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || gemfile_lock_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() {
-        "\nChecks: owner-approved project path; metadata scan plus at most three package.json, three composer.json, three pubspec.yaml, three Gemfile.lock, three requirements*.txt, three pyproject.toml, three go.mod, three Cargo.toml, three pom.xml and three Gradle build script reads, each capped at 16 KiB. Only bounded JSON/Composer/pubspec YAML/Bundler lockfile/TOML/Go/Cargo/Maven/Gradle dependency declarations, package identifiers, declaration counts and fixed framework labels were inspected; values, script bodies, versions, module paths, artifact IDs, dependency coordinates, Composer package names, Ruby gem names and dependency constraints were not returned. No package installation, build or project command was run.\n"
+    } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || gemfile_lock_summary.is_some() || nuget_lock_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() {
+        "\nChecks: owner-approved project path; metadata scan plus at most three package.json, three composer.json, three pubspec.yaml, three Gemfile.lock, three packages.lock.json, three requirements*.txt, three pyproject.toml, three go.mod, three Cargo.toml, three pom.xml and three Gradle build script reads, each capped at 16 KiB. Only bounded JSON/Composer/pubspec YAML/Bundler/NuGet lockfiles/TOML/Go/Cargo/Maven/Gradle dependency declarations, package identifiers, declaration counts and fixed framework labels were inspected; values, script bodies, versions, module paths, artifact IDs, dependency coordinates, Composer package names, Ruby gem names, NuGet package IDs and dependency constraints were not returned. No package installation, build or project command was run.\n"
     } else {
         "\nChecks: owner-approved project path; bounded metadata scan; symlinks and generated/dependency paths skipped; no source contents read and no build or project commands executed.\n"
     });
@@ -6155,6 +6273,59 @@ dependency_overrides:
     }
 
     #[test]
+    fn nuget_lock_parser_recognizes_direct_and_transitive_packages_without_ids_or_versions() {
+        let content=r#"{"version":1,"dependencies":{".NETCoreApp,Version=v8.0":{"Microsoft.EntityFrameworkCore":{"type":"Direct","requested":"[8.0.0, )","resolved":"8.0.0","contentHash":"PRIVATE_HASH_VALUE","dependencies":{"Microsoft.Extensions.Caching.Memory":"8.0.0"}},"Newtonsoft.Json":{"type":"Transitive","resolved":"13.0.3"},"Acme.Private.Library":{"type":"Direct","requested":"[4.5.0, )","resolved":"4.5.0"}}}}"#;
+        let(total,direct,transitive,names)=parse_nuget_lock_dependencies(content).unwrap();
+        assert_eq!(total,3);assert_eq!(direct,2);assert_eq!(transitive,1);
+        assert!(names.contains("microsoft.entityframeworkcore"));
+        assert!(names.contains("microsoft.extensions.caching.memory"));
+        assert!(names.contains("newtonsoft.json"));assert!(names.contains("acme.private.library"));
+    }
+
+    #[test]
+    fn nuget_lock_parser_rejects_invalid_schema_package_ids_and_version_shapes() {
+        assert!(parse_nuget_lock_dependencies(r#"{"version":2,"dependencies":{".NETCoreApp,Version=v8.0":{}}}"#).is_err());
+        assert!(parse_nuget_lock_dependencies(r#"{"version":1,"dependencies":[]}"#).is_err());
+        assert!(parse_nuget_lock_dependencies(r#"{"version":1,"dependencies":{"net8.0":{"../escape":{"type":"Direct","resolved":"1.0.0"}}}}"#).is_err());
+        assert!(parse_nuget_lock_dependencies(r#"{"version":1,"dependencies":{"net8.0":{"Safe.Package":{"type":"Project","resolved":"1.0.0"}}}}"#).is_err());
+        assert!(parse_nuget_lock_dependencies(r#"{"version":1,"dependencies":{"net8.0":{"Safe.Package":{"type":"Direct","resolved":12}}}}"#).is_err());
+        assert!(parse_nuget_lock_dependencies(r#"{"version":1,"dependencies":{"net8.0":{"Safe.Package":{"type":"Direct","resolved":"1.0.0","dependencies":{"bad/name":">=1"}}}}}"#).is_err());
+    }
+
+    #[test]
+    fn nuget_lock_inspector_withholds_private_package_ids_versions_hashes_and_frameworks() {
+        let root=temp_root("nuget-lock-private");let project=root.join("workspace");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("packages.lock.json"),r#"{"version":1,"dependencies":{".NETCoreApp,Version=v8.0":{"Microsoft.EntityFrameworkCore":{"type":"Direct","requested":"[8.0.0, )","resolved":"8.0.0","contentHash":"PRIVATE_HASH_VALUE"},"Acme.Private.Library":{"type":"Transitive","resolved":"7.8.9"}}}}"#).unwrap();
+        let files=collect_vscode_workspace_metadata(&project).unwrap().0;
+        assert!(files.iter().any(|(path,_)|path=="packages.lock.json"));
+        let summary=inspect_nuget_lock_manifests(&project,&files).unwrap();
+        assert!(summary.contains("Entity Framework Core"));assert!(summary.contains("2 package specification(s)"));
+        assert!(!summary.contains("Acme.Private.Library"));assert!(!summary.contains("7.8.9"));
+        assert!(!summary.contains("8.0.0"));assert!(!summary.contains("PRIVATE_HASH_VALUE"));
+        assert!(!summary.contains(".NETCoreApp"));
+        let _=fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn nuget_lock_inspector_rejects_oversized_and_symlinked_manifests() {
+        let root=temp_root("nuget-lock-bounds");let project=root.join("workspace");
+        let outside=temp_root("nuget-lock-outside");fs::create_dir_all(&project).unwrap();
+        let manifest=project.join("packages.lock.json");
+        fs::write(&manifest,vec![b'a';MAX_VSCODE_FILE_READ_BYTES as usize+1]).unwrap();
+        let files=vec![("packages.lock.json".to_string(),fs::metadata(&manifest).unwrap().len())];
+        assert!(inspect_nuget_lock_manifests(&project,&files).unwrap().contains("over the 16 KiB lockfile limit"));
+        #[cfg(unix)]{
+            use std::os::unix::fs::symlink;
+            fs::write(outside.join("packages.lock.json"),r#"{"version":1,"dependencies":{"net8.0":{"Safe.Package":{"type":"Direct","resolved":"1.0.0"}}}}"#).unwrap();
+            fs::remove_file(&manifest).unwrap();symlink(outside.join("packages.lock.json"),&manifest).unwrap();
+            let files=vec![("packages.lock.json".to_string(),fs::metadata(outside.join("packages.lock.json")).unwrap().len())];
+            assert!(inspect_nuget_lock_manifests(&project,&files).unwrap().contains("path failed safe resolution"));
+        }
+        let _=fs::remove_dir_all(root);let _=fs::remove_dir_all(outside);
+    }
+
+    #[test]
     fn python_requirements_inspector_recognizes_fixed_framework_names_without_returning_versions_or_private_names() {
         let root = temp_root("python-requirements");
         let project = root.join("workspace");
@@ -6787,6 +6958,7 @@ dependency_overrides:
         assert!(include_vscode_inspection_file("go.mod"));
         assert!(include_vscode_inspection_file("pubspec.yaml"));
         assert!(include_vscode_inspection_file("Gemfile.lock"));
+        assert!(include_vscode_inspection_file("packages.lock.json"));
         assert!(include_vscode_inspection_file("build.gradle"));
         assert!(include_vscode_inspection_file("build.gradle.kts"));
         assert!(include_vscode_inspection_file("app.iml"));
