@@ -5956,6 +5956,90 @@ mod tests {
     }
 
     #[test]
+    fn pubspec_parser_recognizes_root_dependency_sections_and_flutter_sdk_entries_without_names_or_versions() {
+        let content = r#"
+name: private-acme/mobile
+environment:
+  sdk: ^3.2.0
+dependencies:
+  flutter:
+    sdk: flutter
+  provider: ^6.1.2
+  private_widgets: "1.2.3"
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+dependency_overrides:
+  hidden_override: ^9.0.0
+"#;
+        let (count, names) = parse_pubspec_dependency_sections(content).unwrap();
+        assert_eq!(count, 5);
+        assert!(names.contains("flutter"));
+        assert!(names.contains("flutter_test"));
+        assert!(names.contains("provider"));
+        assert!(names.contains("private_widgets"));
+        assert!(names.contains("flutter_lints"));
+        assert!(!names.contains("hidden_override"));
+        assert!(!names.contains("private-acme"));
+    }
+
+    #[test]
+    fn pubspec_parser_rejects_yaml_features_and_unsafe_dependency_entries() {
+        assert!(parse_pubspec_dependency_sections("dependencies:\n  bad-name: ^1.0.0\n").is_err());
+        assert!(parse_pubspec_dependency_sections("dependencies:\n  provider: &shared ^6.0.0\n").is_err());
+        assert!(parse_pubspec_dependency_sections("dependencies:\n  private_package:\n    path: ../outside\n").is_err());
+        assert!(parse_pubspec_dependency_sections("dependencies:\n  provider: ^6.0.0\n  provider: ^7.0.0\n").is_err());
+        assert!(parse_pubspec_dependency_sections("dependencies:\n  flutter:\n    sdk: dart\n").is_err());
+        assert!(parse_pubspec_dependency_sections("---\ndependencies:\n  provider: ^6.0.0\n").is_err());
+    }
+
+    #[test]
+    fn pubspec_inspector_withholds_private_package_names_and_version_constraints() {
+        let root = temp_root("pubspec-manifest-private");
+        let project = root.join("workspace");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(
+            project.join("pubspec.yaml"),
+            "name: private-acme/mobile\ndependencies:\n  flutter:\n    sdk: flutter\n  provider: ^6.1.2\n  private_widgets: 7.8.9\ndev_dependencies:\n  flutter_test:\n    sdk: flutter\n  flutter_lints: ^5.0.0\n"
+        ).unwrap();
+        let files = collect_vscode_workspace_metadata(&project).unwrap().0;
+        assert!(files.iter().any(|(path, _)| path == "pubspec.yaml"));
+        let summary = inspect_pubspec_manifests(&project, &files).unwrap();
+        assert!(summary.contains("Provider"));
+        assert!(summary.contains("Flutter SDK"));
+        assert!(summary.contains("Flutter Test SDK"));
+        assert!(summary.contains("5 dependency declaration(s)"));
+        assert!(!summary.contains("private-acme/mobile"));
+        assert!(!summary.contains("private_widgets"));
+        assert!(!summary.contains("7.8.9"));
+        assert!(!summary.contains("6.1.2"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pubspec_inspector_rejects_oversized_and_symlinked_manifests() {
+        let root = temp_root("pubspec-manifest-bounds");
+        let project = root.join("workspace");
+        let outside = temp_root("pubspec-manifest-outside");
+        fs::create_dir_all(&project).unwrap();
+        let manifest = project.join("pubspec.yaml");
+        fs::write(&manifest, vec![b'a'; MAX_VSCODE_FILE_READ_BYTES as usize + 1]).unwrap();
+        let files = vec![("pubspec.yaml".to_string(), fs::metadata(&manifest).unwrap().len())];
+        assert!(inspect_pubspec_manifests(&project, &files).unwrap().contains("over the 16 KiB manifest limit"));
+        #[cfg(unix)] {
+            use std::os::unix::fs::symlink;
+            fs::write(outside.join("pubspec.yaml"), "dependencies:\n  provider: ^6.0.0\n").unwrap();
+            fs::remove_file(&manifest).unwrap();
+            symlink(outside.join("pubspec.yaml"), &manifest).unwrap();
+            let files = vec![("pubspec.yaml".to_string(), fs::metadata(outside.join("pubspec.yaml")).unwrap().len())];
+            assert!(inspect_pubspec_manifests(&project, &files).unwrap().contains("path failed safe resolution"));
+        }
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(outside);
+    }
+
+    #[test]
     fn python_requirements_inspector_recognizes_fixed_framework_names_without_returning_versions_or_private_names() {
         let root = temp_root("python-requirements");
         let project = root.join("workspace");
