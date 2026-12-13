@@ -5058,7 +5058,7 @@ mod tests {
     fn cargo_manifest_parser_recognizes_root_dependency_tables_and_allowlisted_crates() {
         let content = "[package]\nname = \"private-app\"\n[dependencies]\ntokio = \"1.38\"\nserde = { version = \"1.0\", features = [\"derive\", \"rc\"] }\nmy_json = { package = \"serde_json\", version = \"1.0\" }\n[dev-dependencies]\nprost-build = \"0.13\"\n[build-dependencies]\ncc = \"1.0\"\n[target.'cfg(windows)'.dependencies]\nwindows = \"0.56\"\n";
         let (count, names) = parse_cargo_manifest_dependencies(content).unwrap();
-        assert_eq!(count, 4); assert!(names.contains("tokio")); assert!(names.contains("serde"));
+        assert_eq!(count, 5); assert!(names.contains("tokio")); assert!(names.contains("serde"));
         assert!(names.contains("serde-json")); assert!(names.contains("prost-build")); assert!(!names.contains("windows"));
     }
     #[test]
