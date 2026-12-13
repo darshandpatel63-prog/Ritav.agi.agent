@@ -328,12 +328,12 @@ def verify_personal_host_security() -> list[str]:
             'Command::new(\"sh\")', 'Command::new(\"cmd\")', 'Command::new(\"powershell\")'
         ]),
         "All existing IDE creative and game project adapters retain their prior UI capabilities on v1.18.0 hosts": all(marker in remote_control_ui for marker in [
-            '"1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0")',
-            '"1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0")',
-            '"1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0")'
+            '"1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0")',
+            '"1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0")',
+            '"1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0")'
         ]),
         "Steam Android UI requires a reported supported adapter version, numeric App ID review and separate explicit launch confirmation": all(marker in remote_control_ui for marker in [
-            'it.id == \"steam\" && it.version in setOf(\"1.11.0\", \"1.12.0\", \"1.13.0\", \"1.14.0\", \"1.15.0\")',
+            'it.id == \"steam\" && it.version in setOf(\"1.11.0\", \"1.12.0\", \"1.13.0\", \"1.14.0\", \"1.15.0\", \"1.16.0\", \"1.17.0\", \"1.18.0\")',
             'onExecute(\"steam-discover\", \"\")',
             "steam_discover_library",
             "HostCapabilityScope.STEAM_LIBRARY_READ",
