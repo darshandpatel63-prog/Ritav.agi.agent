@@ -48,7 +48,7 @@ pub struct DesktopAdapterInfo {
     pub version: &'static str,
 }
 
-const ADAPTER_VERSION: &str = "1.20.0";
+const ADAPTER_VERSION: &str = "1.21.0";
 const BLENDER_EXTENSIONS: &[&str] = &["blend"];
 const KRITA_EXTENSIONS: &[&str] = &["kra", "ora"];
 const GIMP_EXTENSIONS: &[&str] = &["xcf"];
@@ -807,42 +807,15 @@ fn skip_vscode_inspection_directory(name: &str) -> bool {
 }
 
 fn include_vscode_inspection_file(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    if lower.starts_with('.')
-        || lower.contains("credential")
-        || lower.contains("secret")
-        || lower.contains("service-account")
-        || lower.contains("firebase-adminsdk")
-        || matches!(
-            lower.as_str(),
-            ".netrc" | ".npmrc" | ".pypirc" | "id_rsa" | "id_ed25519" |
-            "gradle.properties" | "local.properties" | "application.properties" | "settings.xml"
-        )
-        || [".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"]
-            .iter().any(|suffix| lower.ends_with(*suffix))
-    {
-        return false;
-    }
-    let extension = Path::new(name)
-        .extension()
-        .and_then(|value| value.to_str())
-        .map(|value| value.to_ascii_lowercase());
-    matches!(
-        extension.as_deref(),
-        Some(
-            "rs" | "kt" | "kts" | "java" | "py" | "js" | "jsx" | "ts" | "tsx" |
-            "mjs" | "cjs" | "go" | "mod" | "rb" | "php" | "swift" | "c" | "h" | "cc" |
-            "cpp" | "hpp" | "cs" | "html" | "css" | "scss" | "sass" | "vue" |
-            "svelte" | "json" | "jsonc" | "md" | "txt" | "yaml" | "yml" |
-            "toml" | "xml" | "gradle" | "properties" | "sql" | "graphql" |
-            "gql" | "sh" | "ps1" | "bat" | "cmd" | "dart" | "iml" | "sln" | "slnx" | "csproj" |
-            "gd" | "gdshader" | "tscn" | "tres" | "shader" | "compute" | "hlsl" | "cginc" | "asmdef" | "asset" | "ex" | "exs" |
-            "erl" | "hs" | "lua" | "tf" | "proto" | "ipynb"
-        )
-    ) || matches!(
-        lower.as_str(),
-        "dockerfile" | "makefile" | "justfile" | "license" | "readme"
-    )
+    let lower=name.to_ascii_lowercase();
+    if lower.starts_with('.')||lower.contains("credential")||lower.contains("secret")||
+       lower.contains("service-account")||lower.contains("firebase-adminsdk")||
+       matches!(lower.as_str(),".netrc"|".npmrc"|".pypirc"|"id_rsa"|"id_ed25519"|"gradle.properties"|"local.properties"|"application.properties"|"settings.xml")||
+       [".pem",".key",".p12",".pfx",".jks",".keystore"].iter().any(|suffix|lower.ends_with(*suffix)){return false;}
+    if lower=="gemfile.lock"{return true;}
+    let extension=Path::new(name).extension().and_then(|v|v.to_str()).map(|v|v.to_ascii_lowercase());
+    matches!(extension.as_deref(),Some("rs"|"kt"|"kts"|"java"|"py"|"js"|"jsx"|"ts"|"tsx"|"mjs"|"cjs"|"go"|"mod"|"rb"|"php"|"swift"|"c"|"h"|"cc"|"cpp"|"hpp"|"cs"|"html"|"css"|"scss"|"sass"|"vue"|"svelte"|"json"|"jsonc"|"md"|"txt"|"yaml"|"yml"|"toml"|"xml"|"gradle"|"properties"|"sql"|"graphql"|"gql"|"sh"|"ps1"|"bat"|"cmd"|"dart"|"iml"|"sln"|"slnx"|"csproj"|"gd"|"gdshader"|"tscn"|"tres"|"shader"|"compute"|"hlsl"|"cginc"|"asmdef"|"asset"|"ex"|"exs"|"erl"|"hs"|"lua"|"tf"|"proto"|"ipynb"))||
+        matches!(lower.as_str(),"dockerfile"|"makefile"|"justfile"|"license"|"readme")
 }
 
 /// Traverses only regular files; symlinks, hidden folders, build/dependency trees,
@@ -1810,6 +1783,87 @@ fn inspect_pubspec_manifests(project: &Path, files: &[(String, u64)]) -> Option<
     Some(output)
 }
 
+
+
+
+
+const MAX_GEMFILE_LOCK_MANIFESTS: usize = 3;
+
+fn normalize_locked_gem_name(raw: &str) -> Option<String> {
+    let name = raw.trim().to_ascii_lowercase();
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes.len() > 128 ||
+        !bytes[0].is_ascii_alphanumeric() || !bytes[bytes.len()-1].is_ascii_alphanumeric() ||
+        !bytes.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b,b'.'|b'_'|b'-')) || name.contains("..") {
+        return None;
+    }
+    Some(name)
+}
+
+fn parse_gemfile_lock_specs(content: &str) -> Result<(usize, std::collections::BTreeSet<String>), ()> {
+    if content.len() > MAX_VSCODE_FILE_READ_BYTES as usize || content.lines().take(513).count() > 512 { return Err(()); }
+    let mut source_section=false; let mut in_specs=false; let mut count=0usize;
+    let mut names=std::collections::BTreeSet::new();
+    for raw in content.lines() {
+        let line=raw.trim_end_matches('\r');
+        if line.trim().is_empty(){continue;}
+        if line.contains('\t') || line.chars().any(|c|c=='\0'||c.is_control()){return Err(());}
+        let indent=line.len()-line.trim_start_matches(' ').len();
+        if indent==0 { source_section=matches!(line.trim(),"GEM"|"GIT"|"PATH"); in_specs=false; continue; }
+        if !source_section {continue;}
+        if indent==2 {in_specs=line.trim()=="specs:";continue;}
+        if !in_specs || indent!=4 {continue;}
+        let (raw_name,version)=line.trim().split_once(" (").ok_or(())?;
+        let version=version.strip_suffix(')').ok_or(())?;
+        if version.is_empty()||version.len()>128||!version.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'.'|b'+'|b'_'|b'-')){return Err(());}
+        names.insert(normalize_locked_gem_name(raw_name).ok_or(())?);
+        count=count.saturating_add(1);
+    }
+    Ok((count,names))
+}
+
+fn locked_gem_label(name:&str)->Option<&'static str>{
+    const KNOWN:&[(&str,&str)]=&[
+        ("rails","Rails"),("railties","Rails"),("actionpack","Rails Action Pack"),("actionview","Rails Action View"),
+        ("activerecord","Rails Active Record"),("activesupport","Rails Active Support"),("actioncable","Rails Action Cable"),
+        ("actionmailer","Rails Action Mailer"),("activestorage","Rails Active Storage"),("activejob","Rails Active Job"),
+        ("sinatra","Sinatra"),("hanami","Hanami"),("roda","Roda"),("grape","Grape"),("rack","Rack"),("puma","Puma"),
+        ("unicorn","Unicorn"),("passenger","Phusion Passenger"),("sidekiq","Sidekiq"),("resque","Resque"),
+        ("devise","Devise"),("warden","Warden"),("rspec","RSpec"),("rspec-core","RSpec Core"),("rspec-rails","RSpec Rails"),
+        ("minitest","Minitest"),("capybara","Capybara"),("cucumber","Cucumber"),("factory_bot","Factory Bot"),("faker","Faker"),
+        ("rubocop","RuboCop"),("rubocop-rails","RuboCop Rails"),("brakeman","Brakeman"),("bundler-audit","Bundler Audit"),
+        ("rake","Rake"),("thor","Thor"),("dotenv","Dotenv"),("dotenv-rails","Dotenv Rails"),("pg","PostgreSQL"),
+        ("sqlite3","SQLite"),("mysql2","MySQL"),("redis","Redis"),("redis-client","Redis Client"),("mongo","MongoDB"),
+        ("mongoid","Mongoid"),("elasticsearch","Elasticsearch"),("opensearch-ruby","OpenSearch"),("aws-sdk-s3","AWS SDK for Ruby"),
+        ("google-cloud-storage","Google Cloud Storage"),("azure-storage-blob","Azure Storage"),("faraday","Faraday"),
+        ("httparty","HTTParty"),("http","HTTP.rb"),("typhoeus","Typhoeus"),("nokogiri","Nokogiri"),("loofah","Loofah"),
+        ("devise-two-factor","Devise Two-Factor"),("jwt","JWT"),("bcrypt","BCrypt"),("omniauth","OmniAuth"),
+        ("omniauth-oauth2","OmniAuth OAuth2"),("pundit","Pundit"),("cancancan","CanCanCan"),("prawn","Prawn PDF"),
+        ("wicked_pdf","Wicked PDF"),("rubyzip","Rubyzip"),("roo","Roo"),("carrierwave","CarrierWave"),
+        ("image_processing","Image Processing"),("mini_magick","MiniMagick"),("sidekiq-cron","Sidekiq Cron"),
+        ("rswag","Rswag"),("graphql","GraphQL"),
+    ];
+    KNOWN.iter().find_map(|(key,label)|(*key==name).then_some(*label))
+}
+
+fn inspect_gemfile_lock_manifests(project:&Path,files:&[(String,u64)])->Option<String>{
+    let paths:Vec<&(String,u64)>=files.iter().filter(|(path,_)|Path::new(path).file_name().and_then(|n|n.to_str()).map(|n|n.eq_ignore_ascii_case("Gemfile.lock")).unwrap_or(false)).collect();
+    if paths.is_empty(){return None;}
+    let mut output=String::from("Ruby / Bundler Gemfile.lock checks (read-only):\n");
+    for (relative,size) in paths.iter().take(MAX_GEMFILE_LOCK_MANIFESTS){
+        if *size>MAX_VSCODE_FILE_READ_BYTES{output.push_str(&format!("{relative}: skipped (over the 16 KiB lockfile limit).\n"));continue;}
+        let resolved=match resolve_vscode_file_path(project,relative){Ok(p)=>p,Err(_)=>{output.push_str(&format!("{relative}: skipped (path failed safe resolution).\n"));continue;}};
+        let bytes=match read_vscode_file_bounded(&resolved,MAX_VSCODE_FILE_READ_BYTES,"Bundler lockfile"){Ok(b)=>b,Err(_)=>{output.push_str(&format!("{relative}: skipped (bounded read failed).\n"));continue;}};
+        let content=match String::from_utf8(bytes){Ok(c)if !c.chars().any(|x|x=='\0'||(x.is_control()&&x!='\n'&&x!='\r'))=>c,_=>{output.push_str(&format!("{relative}: skipped (not safe UTF-8 text).\n"));continue;}};
+        if contains_vscode_secret_marker(&content){output.push_str(&format!("{relative}: skipped (sensitive token pattern detected).\n"));continue;}
+        let (count,names)=match parse_gemfile_lock_specs(&content){Ok(v)=>v,Err(_)=>{output.push_str(&format!("{relative}: unsupported or malformed Bundler lockfile subset; contents withheld.\n"));continue;}};
+        let labels:std::collections::BTreeSet<&str>=names.iter().filter_map(|name|locked_gem_label(name)).collect();
+        let summary=if labels.is_empty(){"none recognized".to_string()}else{labels.into_iter().collect::<Vec<_>>().join(", ")};
+        output.push_str(&format!("{relative}: supported lockfile sections • {count} resolved gem specification(s) • Ruby ecosystem: {summary}. Gem names and versions were not returned; Ruby/Gemfile code was not executed.\n"));
+    }
+    if paths.len()>MAX_GEMFILE_LOCK_MANIFESTS{output.push_str(&format!("{} additional Gemfile.lock file(s) omitted by the {}-manifest cap.\n",paths.len()-MAX_GEMFILE_LOCK_MANIFESTS,MAX_GEMFILE_LOCK_MANIFESTS));}
+    Some(output)
+}
 
 
 const MAX_PYTHON_REQUIREMENT_FILES: usize = 3;
@@ -3100,6 +3154,11 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     } else {
         None
     };
+    let gemfile_lock_summary = if is_ide_workspace {
+        inspect_gemfile_lock_manifests(&project, &files)
+    } else {
+        None
+    };
     let python_requirements_summary = if is_ide_workspace {
         inspect_python_requirements_files(&project, &files)
     } else {
@@ -3145,6 +3204,7 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
             "go.mod" => Some("Go"),
             "pom.xml" | "build.gradle" | "build.gradle.kts" | "settings.gradle" | "settings.gradle.kts" => Some("JVM / Gradle or Maven"),
             "gemfile" => Some("Ruby"),
+            "gemfile.lock" => Some("Ruby / Bundler"),
             "composer.json" => Some("PHP / Composer"),
             "pubspec.yaml" => Some("Dart / Flutter"),
             _ => None,
@@ -3201,7 +3261,7 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     let creative_file = matches!(adapter_id.as_str(), "blender" | "krita" | "gimp" | "inkscape" | "audacity");
     let inspection_mode = if creative_file {
         "bounded 4 KiB file-header check"
-    } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() {
+    } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || gemfile_lock_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() {
         "bounded ecosystem manifest checks plus metadata"
     } else {
         "metadata only; file contents not read"
@@ -3235,6 +3295,10 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
         output.push_str("\n");
         output.push_str(summary);
     }
+    if let Some(summary) = &gemfile_lock_summary {
+        output.push_str("\n");
+        output.push_str(summary);
+    }
     if let Some(summary) = &python_requirements_summary {
         output.push_str("\n");
         output.push_str(summary);
@@ -3261,8 +3325,8 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     }
     output.push_str(if creative_file {
         "\nChecks: owner-approved document path; only a bounded file header signature was read; no document content was parsed, edited, uploaded or executed.\n"
-    } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() {
-        "\nChecks: owner-approved project path; metadata scan plus at most three package.json, three composer.json, three pubspec.yaml, three requirements*.txt, three pyproject.toml, three go.mod, three Cargo.toml, three pom.xml and three Gradle build script reads, each capped at 16 KiB. Only bounded JSON/Composer/pubspec YAML/TOML/Go/Cargo/Maven/Gradle dependency declarations, package identifiers, declaration counts and fixed framework labels were inspected; values, script bodies, versions, module paths, artifact IDs, dependency coordinates, Composer package names and dependency constraints were not returned. No package installation, build or project command was run.\n"
+    } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || gemfile_lock_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() {
+        "\nChecks: owner-approved project path; metadata scan plus at most three package.json, three composer.json, three pubspec.yaml, three Gemfile.lock, three requirements*.txt, three pyproject.toml, three go.mod, three Cargo.toml, three pom.xml and three Gradle build script reads, each capped at 16 KiB. Only bounded JSON/Composer/pubspec YAML/Bundler lockfile/TOML/Go/Cargo/Maven/Gradle dependency declarations, package identifiers, declaration counts and fixed framework labels were inspected; values, script bodies, versions, module paths, artifact IDs, dependency coordinates, Composer package names, Ruby gem names and dependency constraints were not returned. No package installation, build or project command was run.\n"
     } else {
         "\nChecks: owner-approved project path; bounded metadata scan; symlinks and generated/dependency paths skipped; no source contents read and no build or project commands executed.\n"
     });
@@ -6040,6 +6104,57 @@ dependency_overrides:
     }
 
     #[test]
+    fn gemfile_lock_parser_recognizes_locked_specs_without_names_or_versions() {
+        let content="GEM\n  remote: https://rubygems.org/\n  specs:\n    actionpack (7.1.2)\n    rails (7.1.2)\n      actionpack (= 7.1.2)\n    rspec (3.13.0)\n      rspec-core (~> 3.13)\n    private_internal_gem (9.8.7)\nGIT\n  remote: https://example.invalid/private.git\n  revision: abcdef123\n  specs:\n    internal_git_gem (1.2.3)\nDEPENDENCIES\n  rails (~> 7.1)\n  private_internal_gem\nBUNDLED WITH\n   2.5.6\n";
+        let (count,names)=parse_gemfile_lock_specs(content).unwrap();
+        assert_eq!(count,5);
+        assert!(names.contains("rails")); assert!(names.contains("rspec"));
+        assert!(names.contains("private_internal_gem")); assert!(names.contains("internal_git_gem"));
+    }
+
+    #[test]
+    fn gemfile_lock_parser_rejects_malformed_spec_entries_and_unsafe_names() {
+        assert!(parse_gemfile_lock_specs("GEM\n  specs:\n    ../escape (1.0.0)\n").is_err());
+        assert!(parse_gemfile_lock_specs("GEM\n  specs:\n    gem-without-version\n").is_err());
+        assert!(parse_gemfile_lock_specs("GEM\n  specs:\n    invalid_gem (bad/version)\n").is_err());
+        assert!(parse_gemfile_lock_specs("GEM\n\tspecs:\n    rails (7.1.0)\n").is_err());
+        assert!(parse_gemfile_lock_specs("GEM\n  specs:\n    rails (7.1.0)\n    rails (bad version)\n").is_err());
+    }
+
+    #[test]
+    fn gemfile_lock_inspector_withholds_private_gem_names_and_versions() {
+        let root=temp_root("gemfile-lock-private"); let project=root.join("workspace");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("Gemfile.lock"),"GEM\n  remote: https://rubygems.org/\n  specs:\n    rails (7.1.2)\n    rspec (3.13.0)\n    private_internal_gem (7.8.9)\n").unwrap();
+        let files=collect_vscode_workspace_metadata(&project).unwrap().0;
+        assert!(files.iter().any(|(path,_)|path=="Gemfile.lock"));
+        let summary=inspect_gemfile_lock_manifests(&project,&files).unwrap();
+        assert!(summary.contains("Rails")); assert!(summary.contains("RSpec"));
+        assert!(summary.contains("3 resolved gem specification(s)"));
+        assert!(!summary.contains("private_internal_gem"));
+        assert!(!summary.contains("7.8.9")); assert!(!summary.contains("7.1.2"));
+        let _=fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn gemfile_lock_inspector_rejects_oversized_and_symlinked_lockfiles() {
+        let root=temp_root("gemfile-lock-bounds"); let project=root.join("workspace");
+        let outside=temp_root("gemfile-lock-outside"); fs::create_dir_all(&project).unwrap();
+        let manifest=project.join("Gemfile.lock");
+        fs::write(&manifest,vec![b'a';MAX_VSCODE_FILE_READ_BYTES as usize+1]).unwrap();
+        let files=vec![("Gemfile.lock".to_string(),fs::metadata(&manifest).unwrap().len())];
+        assert!(inspect_gemfile_lock_manifests(&project,&files).unwrap().contains("over the 16 KiB lockfile limit"));
+        #[cfg(unix)] {
+            use std::os::unix::fs::symlink;
+            fs::write(outside.join("Gemfile.lock"),"GEM\n  specs:\n    rails (7.1.0)\n").unwrap();
+            fs::remove_file(&manifest).unwrap(); symlink(outside.join("Gemfile.lock"),&manifest).unwrap();
+            let files=vec![("Gemfile.lock".to_string(),fs::metadata(outside.join("Gemfile.lock")).unwrap().len())];
+            assert!(inspect_gemfile_lock_manifests(&project,&files).unwrap().contains("path failed safe resolution"));
+        }
+        let _=fs::remove_dir_all(root); let _=fs::remove_dir_all(outside);
+    }
+
+    #[test]
     fn python_requirements_inspector_recognizes_fixed_framework_names_without_returning_versions_or_private_names() {
         let root = temp_root("python-requirements");
         let project = root.join("workspace");
@@ -6671,6 +6786,7 @@ dependency_overrides:
         assert!(include_vscode_inspection_file("pyproject.toml"));
         assert!(include_vscode_inspection_file("go.mod"));
         assert!(include_vscode_inspection_file("pubspec.yaml"));
+        assert!(include_vscode_inspection_file("Gemfile.lock"));
         assert!(include_vscode_inspection_file("build.gradle"));
         assert!(include_vscode_inspection_file("build.gradle.kts"));
         assert!(include_vscode_inspection_file("app.iml"));
