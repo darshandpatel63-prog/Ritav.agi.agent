@@ -48,7 +48,7 @@ pub struct DesktopAdapterInfo {
     pub version: &'static str,
 }
 
-const ADAPTER_VERSION: &str = "1.19.0";
+const ADAPTER_VERSION: &str = "1.20.0";
 const BLENDER_EXTENSIONS: &[&str] = &["blend"];
 const KRITA_EXTENSIONS: &[&str] = &["kra", "ora"];
 const GIMP_EXTENSIONS: &[&str] = &["xcf"];
@@ -1531,6 +1531,287 @@ fn inspect_composer_manifests(project: &Path, files: &[(String, u64)]) -> Option
 }
 
 
+const MAX_PUBSPEC_MANIFESTS: usize = 3;
+
+fn normalize_pubspec_package_name(raw: &str) -> Option<String> {
+    let name = raw.trim().to_ascii_lowercase();
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes.len() > 64 ||
+        !bytes[0].is_ascii_lowercase() ||
+        !bytes.iter().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'_') {
+        return None;
+    }
+    Some(name)
+}
+
+fn strip_pubspec_inline_comment(raw: &str) -> &str {
+    let mut quote: Option<char> = None;
+    for (index, character) in raw.char_indices() {
+        if let Some(active) = quote {
+            if character == active {
+                quote = None;
+            }
+        } else if character == '\'' || character == '"' {
+            quote = Some(character);
+        } else if character == '#' &&
+            (index == 0 || raw[..index].chars().last().map(char::is_whitespace).unwrap_or(true)) {
+            return raw[..index].trim_end();
+        }
+    }
+    raw.trim_end()
+}
+
+fn validate_pubspec_version_scalar(raw: &str) -> Result<(), ()> {
+    let value = raw.trim();
+    if value.is_empty() || value.len() > 256 {
+        return Err(());
+    }
+    let scalar = if value.starts_with('"') || value.starts_with('\'') {
+        let quote = value.chars().next().ok_or(())?;
+        if !value.ends_with(quote) || value.len() < 2 {
+            return Err(());
+        }
+        &value[1..value.len() - 1]
+    } else {
+        value
+    };
+    if scalar.is_empty() || scalar.chars().any(|character| {
+        !(character.is_ascii_alphanumeric() || matches!(character, ' ' | '.' | '_' | '-' | '+' | '<' | '>' | '^' | '~' | '!' | '='))
+    }) {
+        return Err(());
+    }
+    Ok(())
+}
+
+/// Parses only direct scalar entries in the root dependencies/dev_dependencies maps.
+/// The sole supported nested form is the exact Flutter SDK declaration; YAML aliases,
+/// tags, collections, path/git/hosted maps and general YAML features are not interpreted.
+fn parse_pubspec_dependency_sections(content: &str) -> Result<(usize, std::collections::BTreeSet<String>), ()> {
+    if content.len() > MAX_VSCODE_FILE_READ_BYTES as usize ||
+        content.lines().take(513).count() > 512 {
+        return Err(());
+    }
+
+    let mut active_section: Option<&str> = None;
+    let mut pending_sdk_package: Option<String> = None;
+    let mut seen_sections = std::collections::BTreeSet::new();
+    let mut seen_entries = std::collections::BTreeSet::new();
+    let mut declaration_count = 0usize;
+    let mut package_names = std::collections::BTreeSet::new();
+
+    for raw_line in content.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if line.trim().is_empty() || line.trim_start().starts_with('#') {
+            continue;
+        }
+        if line.contains('\t') || line.chars().any(|character| character == '\0') {
+            return Err(());
+        }
+        let uncommented = strip_pubspec_inline_comment(line);
+        if uncommented.trim().is_empty() {
+            continue;
+        }
+        let indentation = uncommented.len() - uncommented.trim_start().len();
+
+        if indentation == 0 {
+            if pending_sdk_package.is_some() {
+                return Err(());
+            }
+            let root = uncommented.trim();
+            if root == "---" || root == "..." {
+                return Err(());
+            }
+            let (key, value) = root.split_once(':').ok_or(())?;
+            let key = key.trim();
+            if key == "dependencies" || key == "dev_dependencies" {
+                if !value.trim().is_empty() || !seen_sections.insert(key) {
+                    return Err(());
+                }
+                active_section = Some(if key == "dependencies" { "dependencies" } else { "dev_dependencies" });
+            } else {
+                active_section = None;
+            }
+            continue;
+        }
+
+        if let Some(section) = active_section {
+            if indentation == 2 {
+                if pending_sdk_package.is_some() {
+                    return Err(());
+                }
+                let entry = &uncommented[2..];
+                let (raw_name, raw_value) = entry.split_once(':').ok_or(())?;
+                if raw_name.trim() != raw_name || raw_name.is_empty() {
+                    return Err(());
+                }
+                let package_name = normalize_pubspec_package_name(raw_name).ok_or(())?;
+                if !seen_entries.insert((section.to_string(), package_name.clone())) {
+                    return Err(());
+                }
+                if raw_value.trim().is_empty() {
+                    pending_sdk_package = Some(package_name);
+                } else {
+                    validate_pubspec_version_scalar(raw_value)?;
+                    declaration_count = declaration_count.saturating_add(1);
+                    package_names.insert(package_name);
+                }
+            } else if indentation == 4 {
+                let package_name = pending_sdk_package.take().ok_or(())?;
+                let sdk_entry = uncommented[4..].trim();
+                let (key, value) = sdk_entry.split_once(':').ok_or(())?;
+                if key.trim() != "sdk" || value.trim() != "flutter" {
+                    return Err(());
+                }
+                declaration_count = declaration_count.saturating_add(1);
+                package_names.insert(package_name);
+            } else {
+                return Err(());
+            }
+        }
+    }
+
+    if pending_sdk_package.is_some() {
+        return Err(());
+    }
+    Ok((declaration_count, package_names))
+}
+
+fn pubspec_dependency_label(package_name: &str) -> Option<&'static str> {
+    const KNOWN: &[(&str, &str)] = &[
+        ("flutter", "Flutter SDK"),
+        ("flutter_test", "Flutter Test SDK"),
+        ("flutter_lints", "Flutter Lints"),
+        ("provider", "Provider"),
+        ("bloc", "BLoC"),
+        ("flutter_bloc", "Flutter BLoC"),
+        ("riverpod", "Riverpod"),
+        ("flutter_riverpod", "Flutter Riverpod"),
+        ("hooks_riverpod", "Hooks Riverpod"),
+        ("go_router", "GoRouter"),
+        ("auto_route", "AutoRoute"),
+        ("dio", "Dio"),
+        ("http", "HTTP"),
+        ("shared_preferences", "Shared Preferences"),
+        ("sqflite", "SQLite"),
+        ("hive", "Hive"),
+        ("hive_flutter", "Hive Flutter"),
+        ("drift", "Drift"),
+        ("path_provider", "Path Provider"),
+        ("url_launcher", "URL Launcher"),
+        ("image_picker", "Image Picker"),
+        ("camera", "Camera"),
+        ("permission_handler", "Permission Handler"),
+        ("geolocator", "Geolocator"),
+        ("firebase_core", "Firebase Core"),
+        ("firebase_auth", "Firebase Authentication"),
+        ("cloud_firestore", "Cloud Firestore"),
+        ("firebase_messaging", "Firebase Messaging"),
+        ("firebase_storage", "Firebase Storage"),
+        ("google_sign_in", "Google Sign-In"),
+        ("flutter_local_notifications", "Local Notifications"),
+        ("intl", "Internationalization"),
+        ("get_it", "GetIt"),
+        ("get", "GetX"),
+        ("equatable", "Equatable"),
+        ("freezed_annotation", "Freezed"),
+        ("build_runner", "Build Runner"),
+        ("freezed", "Freezed Generator"),
+        ("json_annotation", "JSON Annotation"),
+        ("json_serializable", "JSON Serializable"),
+        ("cached_network_image", "Cached Network Image"),
+        ("flutter_svg", "Flutter SVG"),
+        ("lottie", "Lottie"),
+        ("google_fonts", "Google Fonts"),
+        ("flutter_secure_storage", "Flutter Secure Storage"),
+        ("file_picker", "File Picker"),
+        ("share_plus", "Share Plus"),
+        ("package_info_plus", "Package Info Plus"),
+        ("device_info_plus", "Device Info Plus"),
+        ("connectivity_plus", "Connectivity Plus"),
+        ("webview_flutter", "WebView Flutter"),
+        ("video_player", "Video Player"),
+        ("just_audio", "Just Audio"),
+        ("audioplayers", "Audio Players"),
+        ("record", "Record"),
+        ("pdf", "PDF"),
+        ("printing", "Printing"),
+    ];
+    KNOWN.iter().find_map(|(name, label)| (*name == package_name).then_some(*label))
+}
+
+fn inspect_pubspec_manifests(project: &Path, files: &[(String, u64)]) -> Option<String> {
+    let paths: Vec<&(String, u64)> = files.iter().filter(|(relative_path, _)| {
+        Path::new(relative_path).file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| name.eq_ignore_ascii_case("pubspec.yaml"))
+            .unwrap_or(false)
+    }).collect();
+    if paths.is_empty() {
+        return None;
+    }
+
+    let mut output = String::from("Dart / Flutter pubspec.yaml checks (read-only, bounded YAML subset):\n");
+    for (relative_path, listed_size) in paths.iter().take(MAX_PUBSPEC_MANIFESTS) {
+        if *listed_size > MAX_VSCODE_FILE_READ_BYTES {
+            output.push_str(&format!("{relative_path}: skipped (over the 16 KiB manifest limit).\n"));
+            continue;
+        }
+        let resolved = match resolve_vscode_file_path(project, relative_path) {
+            Ok(path) => path,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: skipped (path failed safe resolution).\n"));
+                continue;
+            }
+        };
+        let bytes = match read_vscode_file_bounded(&resolved, MAX_VSCODE_FILE_READ_BYTES, "Flutter pubspec manifest") {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: skipped (bounded read failed).\n"));
+                continue;
+            }
+        };
+        let content = match String::from_utf8(bytes) {
+            Ok(content) if !content.chars().any(|character| character == '\0' ||
+                (character.is_control() && character != '\n' && character != '\r' && character != '\t')) => content,
+            _ => {
+                output.push_str(&format!("{relative_path}: skipped (not safe UTF-8 text).\n"));
+                continue;
+            }
+        };
+        if contains_vscode_secret_marker(&content) {
+            output.push_str(&format!("{relative_path}: skipped (sensitive token pattern detected).\n"));
+            continue;
+        }
+        let (count, package_names) = match parse_pubspec_dependency_sections(&content) {
+            Ok(parsed) => parsed,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: unsupported or malformed pubspec YAML subset; contents withheld.\n"));
+                continue;
+            }
+        };
+        let labels: std::collections::BTreeSet<&str> = package_names.iter()
+            .filter_map(|name| pubspec_dependency_label(name)).collect();
+        let summary = if labels.is_empty() {
+            "none recognized".to_string()
+        } else {
+            labels.into_iter().collect::<Vec<_>>().join(", ")
+        };
+        output.push_str(&format!(
+            "{relative_path}: supported dependency subset • {count} dependency declaration(s) • Dart/Flutter: {summary}. Package names and version constraints were not returned; YAML was not executed.\n"
+        ));
+    }
+    if paths.len() > MAX_PUBSPEC_MANIFESTS {
+        output.push_str(&format!(
+            "{} additional pubspec.yaml file(s) omitted by the {}-manifest cap.\n",
+            paths.len() - MAX_PUBSPEC_MANIFESTS,
+            MAX_PUBSPEC_MANIFESTS
+        ));
+    }
+    Some(output)
+}
+
+
+
 const MAX_PYTHON_REQUIREMENT_FILES: usize = 3;
 
 fn normalize_python_requirement_name(raw: &str) -> String {
@@ -2814,6 +3095,11 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     } else {
         None
     };
+    let pubspec_summary = if is_ide_workspace {
+        inspect_pubspec_manifests(&project, &files)
+    } else {
+        None
+    };
     let python_requirements_summary = if is_ide_workspace {
         inspect_python_requirements_files(&project, &files)
     } else {
@@ -2915,7 +3201,7 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     let creative_file = matches!(adapter_id.as_str(), "blender" | "krita" | "gimp" | "inkscape" | "audacity");
     let inspection_mode = if creative_file {
         "bounded 4 KiB file-header check"
-    } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() {
+    } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() {
         "bounded ecosystem manifest checks plus metadata"
     } else {
         "metadata only; file contents not read"
@@ -2945,6 +3231,10 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
         output.push_str("\n");
         output.push_str(summary);
     }
+    if let Some(summary) = &pubspec_summary {
+        output.push_str("\n");
+        output.push_str(summary);
+    }
     if let Some(summary) = &python_requirements_summary {
         output.push_str("\n");
         output.push_str(summary);
@@ -2971,8 +3261,8 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     }
     output.push_str(if creative_file {
         "\nChecks: owner-approved document path; only a bounded file header signature was read; no document content was parsed, edited, uploaded or executed.\n"
-    } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() {
-        "\nChecks: owner-approved project path; metadata scan plus at most three package.json, three composer.json, three requirements*.txt, three pyproject.toml, three go.mod, three Cargo.toml, three pom.xml and three Gradle build script reads, each capped at 16 KiB. Only bounded JSON/Composer/TOML/Go/Cargo/Maven/Gradle dependency declarations, package identifiers, declaration counts and fixed framework labels were inspected; values, script bodies, versions, module paths, artifact IDs, dependency coordinates, Composer package names and URLs were not returned. No package installation, build or project command was run.\n"
+    } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() {
+        "\nChecks: owner-approved project path; metadata scan plus at most three package.json, three composer.json, three pubspec.yaml, three requirements*.txt, three pyproject.toml, three go.mod, three Cargo.toml, three pom.xml and three Gradle build script reads, each capped at 16 KiB. Only bounded JSON/Composer/pubspec YAML/TOML/Go/Cargo/Maven/Gradle dependency declarations, package identifiers, declaration counts and fixed framework labels were inspected; values, script bodies, versions, module paths, artifact IDs, dependency coordinates, Composer package names and dependency constraints were not returned. No package installation, build or project command was run.\n"
     } else {
         "\nChecks: owner-approved project path; bounded metadata scan; symlinks and generated/dependency paths skipped; no source contents read and no build or project commands executed.\n"
     });
