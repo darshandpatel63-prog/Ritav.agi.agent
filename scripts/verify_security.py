@@ -205,6 +205,20 @@ def verify_personal_host_security() -> list[str]:
             "node_package_manifest_inspector_rejects_malformed_sections_and_oversized_files",
             "node_package_manifest_inspector_rejects_symlink_paths"
         ]),
+        "Composer manifests are bounded, read-only and withhold package names and version constraints": all(marker in desktop_adapters for marker in [
+            "MAX_COMPOSER_MANIFESTS: usize = 3",
+            "normalize_composer_requirement_name",
+            "parse_composer_dependency_sections",
+            "composer_dependency_label",
+            "inspect_composer_manifests",
+            "require-dev",
+            "Package names and version constraints were not returned; scripts were not executed.",
+            'include_vscode_inspection_file("composer.json")',
+            "composer_parser_recognizes_require_and_dev_dependencies_without_returning_names_or_versions",
+            "composer_parser_rejects_invalid_requirement_shapes_and_unsafe_package_names",
+            "composer_inspector_withholds_private_package_names_and_version_constraints",
+            "composer_inspector_rejects_oversized_and_symlinked_manifests"
+        ]),
         "Python requirements manifests are bounded and report only fixed package labels without exposing raw lines": all(marker in desktop_adapters for marker in [
             "MAX_PYTHON_REQUIREMENT_FILES: usize = 3",
             "parse_python_requirement_name",
@@ -282,7 +296,7 @@ def verify_personal_host_security() -> list[str]:
             "gradle_inspector_withholds_private_coordinates_and_versions",
             "gradle_inspector_rejects_oversized_and_symlinked_manifests"
         ]),
-        "desktop adapter catalog version reflects Gradle verification v1.18": 'const ADAPTER_VERSION: &str = "1.18.0";' in desktop_adapters,
+        "desktop adapter catalog version reflects Composer verification v1.19": 'const ADAPTER_VERSION: &str = "1.19.0";' in desktop_adapters,
         "VS Code and JetBrains workspace verification route is guarded by the existing file-workspace host capability": '"/api/control/inspect-project" => Some("file-workspace")' in source and '"/api/control/inspect-project" => desktop_adapters::inspect_project_workspace(target)' in source,
         "desktop app launch uses the curated identifier catalog": "desktop_adapters::launch(app_name)" in source and "find_by_target" in desktop_adapters,
         "Steam discovery and launch routes use separate owner capabilities and fixed host actions": all(marker in source for marker in [
@@ -327,10 +341,10 @@ def verify_personal_host_security() -> list[str]:
         ]) and all(unsafe_call not in desktop_adapters.partition("pub fn launch_steam_game")[2].partition("/// Validates a project")[0] for unsafe_call in [
             'Command::new(\"sh\")', 'Command::new(\"cmd\")', 'Command::new(\"powershell\")'
         ]),
-        "All existing IDE creative and game project adapters retain their prior UI capabilities on v1.18.0 hosts": all(marker in remote_control_ui for marker in [
-            '"1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0")',
-            '"1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0")',
-            '"1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0")'
+        "All existing IDE creative and game project adapters retain their prior UI capabilities on v1.19.0 hosts": all(marker in remote_control_ui for marker in [
+            '"1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0")',
+            '"1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0")',
+            '"1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0")'
         ]),
         "Steam Android UI requires a reported supported adapter version, numeric App ID review and separate explicit launch confirmation": all(marker in remote_control_ui for marker in [
             'it.id == \"steam\" && it.version in setOf(\"1.11.0\", \"1.12.0\", \"1.13.0\", \"1.14.0\", \"1.15.0\", \"1.16.0\", \"1.17.0\", \"1.18.0\")',
