@@ -205,7 +205,19 @@ def verify_personal_host_security() -> list[str]:
             "node_package_manifest_inspector_rejects_malformed_sections_and_oversized_files",
             "node_package_manifest_inspector_rejects_symlink_paths"
         ]),
-        "desktop adapter catalog version reflects Node manifest verification v1.12": 'const ADAPTER_VERSION: &str = "1.12.0";' in desktop_adapters,
+        "Python requirements manifests are bounded and report only fixed package labels without exposing raw lines": all(marker in desktop_adapters for marker in [
+            "MAX_PYTHON_REQUIREMENT_FILES: usize = 3",
+            "parse_python_requirement_name",
+            "resolve_vscode_file_path(project, relative_path)",
+            "MAX_VSCODE_FILE_READ_BYTES",
+            "scanned_lines > 512",
+            "contains_vscode_secret_marker(&content)",
+            "Raw requirements, versions, URLs and option values were not returned.",
+            "python_requirements_inspector_recognizes_fixed_framework_names_without_returning_versions_or_private_names",
+            "python_requirements_parser_ignores_options_urls_and_local_paths",
+            "python_requirements_inspector_rejects_oversized_and_symlink_files"
+        ]),
+        "desktop adapter catalog version reflects Python and Node manifest verification v1.13": 'const ADAPTER_VERSION: &str = "1.13.0";' in desktop_adapters,
         "VS Code and JetBrains workspace verification route is guarded by the existing file-workspace host capability": '"/api/control/inspect-project" => Some("file-workspace")' in source and '"/api/control/inspect-project" => desktop_adapters::inspect_project_workspace(target)' in source,
         "desktop app launch uses the curated identifier catalog": "desktop_adapters::launch(app_name)" in source and "find_by_target" in desktop_adapters,
         "Steam discovery and launch routes use separate owner capabilities and fixed host actions": all(marker in source for marker in [
@@ -250,13 +262,13 @@ def verify_personal_host_security() -> list[str]:
         ]) and all(unsafe_call not in desktop_adapters.partition("pub fn launch_steam_game")[2].partition("/// Validates a project")[0] for unsafe_call in [
             'Command::new(\"sh\")', 'Command::new(\"cmd\")', 'Command::new(\"powershell\")'
         ]),
-        "All existing IDE creative and game project adapters retain their prior UI capabilities on v1.12.0 hosts": all(marker in remote_control_ui for marker in [
-            '"1.10.0", "1.11.0", "1.12.0")',
-            '"1.9.0", "1.10.0", "1.11.0", "1.12.0")',
-            '"1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0")'
+        "All existing IDE creative and game project adapters retain their prior UI capabilities on v1.13.0 hosts": all(marker in remote_control_ui for marker in [
+            '"1.10.0", "1.11.0", "1.12.0", "1.13.0")',
+            '"1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0")',
+            '"1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0")'
         ]),
         "Steam Android UI requires a reported supported adapter version, numeric App ID review and separate explicit launch confirmation": all(marker in remote_control_ui for marker in [
-            'it.id == \"steam\" && it.version in setOf(\"1.11.0\", \"1.12.0\")',
+            'it.id == \"steam\" && it.version in setOf(\"1.11.0\", \"1.12.0\", \"1.13.0\")',
             'onExecute(\"steam-discover\", \"\")',
             "steam_discover_library",
             "HostCapabilityScope.STEAM_LIBRARY_READ",
@@ -299,7 +311,7 @@ def verify_personal_host_security() -> list[str]:
         "IDE verification skips symlinks, generated/dependency folders and likely credentials": "kind.is_symlink()" in desktop_adapters and "skip_vscode_inspection_directory" in desktop_adapters and "include_vscode_inspection_file" in desktop_adapters and "lower.starts_with('.')" in desktop_adapters and "MAX_VSCODE_INSPECTION_FILE_BYTES" in desktop_adapters,
         "IDE and game-engine verification recognizes project markers while guarding manifests from symlinks": all(marker in desktop_adapters for marker in ["cargo.toml", "package.json", "pyproject.toml", "go.mod", "build.gradle", "pubspec.yaml", "JetBrains .idea metadata directory", "JetBrains module file(s)", "Unity Assets directory", "Unity ProjectSettings directory", "Godot project.godot manifest", "is_safe_project_file", '"gdshader"', '"tscn"', '"tres"', '"compute"', '"asmdef"']) and "JetBrains checks also report .idea directory and .iml module metadata" in remote_control_ui,
         "Godot main-scene inspection is bounded, read-only and validates project-local resource paths without following symlinks": all(marker in desktop_adapters for marker in ["MAX_GODOT_PROJECT_CONFIG_BYTES", "MAX_GODOT_SCENE_BYTES", "MAX_GODOT_SCENE_LINES", "parse_godot_main_scene_setting", "resolve_godot_project_resource", "inspect_godot_scene_summary", "run/main_scene", "[gd_scene", "res://", "uid://", "is_symlink()"]) and all(marker in desktop_adapters for marker in ["godot_scene_inspector_summarizes_safe_main_scene", "godot_scene_inspector_rejects_traversal", "godot_scene_inspector_rejects_symlinked_external_resources"]),
-        "Project verification is limited to explicitly selected host-reported IDE engine and creative adapters with 1.9-only game/document gates": 'val supportedWorkspaceVerifierIds = setOf(' in remote_control_ui and all(adapter in remote_control_ui for adapter in ['"blender"', '"unity"', '"godot"', '"krita"', '"gimp"', '"inkscape"', '"audacity"']) and 'it.version in setOf("1.9.0", "1.10.0", "1.11.0", "1.12.0")' in remote_control_ui and "supportsProjectWorkspaceVerification" in remote_control_ui and "inspect_ide_workspace_readonly" in remote_control_ui and 'onExecute("inspect-project", payload)' in remote_control_ui,
+        "Project verification is limited to explicitly selected host-reported IDE engine and creative adapters with 1.9-only game/document gates": 'val supportedWorkspaceVerifierIds = setOf(' in remote_control_ui and all(adapter in remote_control_ui for adapter in ['"blender"', '"unity"', '"godot"', '"krita"', '"gimp"', '"inkscape"', '"audacity"']) and 'it.version in setOf("1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0")' in remote_control_ui and "supportsProjectWorkspaceVerification" in remote_control_ui and "inspect_ide_workspace_readonly" in remote_control_ui and 'onExecute("inspect-project", payload)' in remote_control_ui,
         "Creative document verification reads only a bounded format header and never parses or edits the document": "MAX_CREATIVE_DOCUMENT_HEADER_BYTES: u64 = 4 * 1024" in creative_document_reader and "file.take(MAX_CREATIVE_DOCUMENT_HEADER_BYTES)" in creative_document_reader and "document_signature_summary" in creative_document_reader and "read_to_end" in creative_document_reader and "no document content was parsed, edited, uploaded or executed" in desktop_adapters,
         "Inkscape SVG replacement preview is exact-field, bounded, permission-gated and never writes": "preview_inkscape_svg_edit" in desktop_adapters and "MAX_CREATIVE_EDIT_REQUEST_BYTES" in inkscape_svg_editor and 'Some("inkscape")' in inkscape_svg_editor and "validate_inkscape_svg" in inkscape_svg_editor and '"writePerformed": false' in inkscape_svg_editor and '"/api/control/preview-creative-document-edit" => Some("file-content-write")' in source and '"/api/control/preview-creative-document-edit" => desktop_adapters::preview_inkscape_svg_edit(target)' in source,
         "Inkscape SVG preview rejects scripts event handlers entities and external references": all(marker in inkscape_svg_editor for marker in ['"<!doctype"', '"<!entity"', '"<script"', '"<foreignobject"', '"javascript:"', '"url(http"', "contains_svg_event_handler", "8 KiB"]) and "inkscape_svg_editor_accepts_benign_svg_and_rejects_active_content" in desktop_adapters,
