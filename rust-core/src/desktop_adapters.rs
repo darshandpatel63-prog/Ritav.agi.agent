@@ -48,7 +48,7 @@ pub struct DesktopAdapterInfo {
     pub version: &'static str,
 }
 
-const ADAPTER_VERSION: &str = "1.12.0";
+const ADAPTER_VERSION: &str = "1.13.0";
 const BLENDER_EXTENSIONS: &[&str] = &["blend"];
 const KRITA_EXTENSIONS: &[&str] = &["kra", "ora"];
 const GIMP_EXTENSIONS: &[&str] = &["xcf"];
@@ -1358,6 +1358,195 @@ fn inspect_node_package_manifests(
 }
 
 
+const MAX_PYTHON_REQUIREMENT_FILES: usize = 3;
+
+fn normalize_python_requirement_name(raw: &str) -> String {
+    let mut normalized = String::new();
+    for character in raw.chars() {
+        if matches!(character, '-' | '_' | '.') {
+            if !normalized.is_empty() && !normalized.ends_with('-') {
+                normalized.push('-');
+            }
+        } else {
+            normalized.push(character.to_ascii_lowercase());
+        }
+    }
+    normalized.trim_end_matches('-').to_string()
+}
+
+/// Extracts a PEP 508-style leading distribution name only; options, paths and bare URLs are ignored.
+fn parse_python_requirement_name(line: &str) -> Option<String> {
+    let clean = line.trim();
+    if clean.is_empty() || clean.starts_with('#') || clean.starts_with('-') {
+        return None;
+    }
+    let end = clean.char_indices()
+        .find(|(_, character)| !(character.is_ascii_alphanumeric() || matches!(*character, '.' | '-' | '_')))
+        .map(|(index, _)| index)
+        .unwrap_or(clean.len());
+    if end == 0 || !clean.as_bytes()[0].is_ascii_alphanumeric() {
+        return None;
+    }
+    let suffix = clean[end..].trim_start();
+    if !suffix.is_empty()
+        && !suffix.starts_with('[')
+        && !suffix.starts_with('=')
+        && !suffix.starts_with('<')
+        && !suffix.starts_with('>')
+        && !suffix.starts_with('!')
+        && !suffix.starts_with('~')
+        && !suffix.starts_with(';')
+        && !suffix.starts_with('#')
+        && !suffix.starts_with('@')
+    {
+        return None;
+    }
+    if suffix.starts_with('[') {
+        let Some(close) = suffix.find(']') else { return None; };
+        let after_extras = suffix[close + 1..].trim_start();
+        if !after_extras.is_empty()
+            && !after_extras.starts_with('=')
+            && !after_extras.starts_with('<')
+            && !after_extras.starts_with('>')
+            && !after_extras.starts_with('!')
+            && !after_extras.starts_with('~')
+            && !after_extras.starts_with(';')
+            && !after_extras.starts_with('#')
+            && !after_extras.starts_with('@')
+        {
+            return None;
+        }
+    }
+    let normalized = normalize_python_requirement_name(&clean[..end]);
+    if normalized.is_empty() { None } else { Some(normalized) }
+}
+
+/// Reads at most three small requirements*.txt files inside the approved workspace.
+/// Only fixed labels and counts are returned; raw lines, versions, URLs and credentials are never returned.
+fn inspect_python_requirements_files(
+    project: &Path,
+    files: &[(String, u64)]
+) -> Option<String> {
+    let requirement_paths: Vec<&(String, u64)> = files.iter().filter(|(relative_path, _)| {
+        Path::new(relative_path).file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| {
+                let lower = name.to_ascii_lowercase();
+                lower.starts_with("requirements") && lower.ends_with(".txt")
+            })
+            .unwrap_or(false)
+    }).collect();
+    if requirement_paths.is_empty() {
+        return None;
+    }
+
+    let mut output = String::from("Python requirements checks (read-only):\n");
+    for (relative_path, listed_size) in requirement_paths.iter().take(MAX_PYTHON_REQUIREMENT_FILES) {
+        if *listed_size > MAX_VSCODE_FILE_READ_BYTES {
+            output.push_str(&format!("{relative_path}: skipped (over the 16 KiB file limit).\n"));
+            continue;
+        }
+        let resolved = match resolve_vscode_file_path(project, relative_path) {
+            Ok(path) => path,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: skipped (path failed safe resolution).\n"));
+                continue;
+            }
+        };
+        let bytes = match read_vscode_file_bounded(
+            &resolved,
+            MAX_VSCODE_FILE_READ_BYTES,
+            "Python requirements file"
+        ) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: skipped (bounded read failed).\n"));
+                continue;
+            }
+        };
+        let content = match String::from_utf8(bytes) {
+            Ok(content) if !content.chars().any(|character| {
+                character == '\0' || (character.is_control() && character != '\n' && character != '\r' && character != '\t')
+            }) => content,
+            _ => {
+                output.push_str(&format!("{relative_path}: skipped (not safe UTF-8 text).\n"));
+                continue;
+            }
+        };
+        if contains_vscode_secret_marker(&content) {
+            output.push_str(&format!("{relative_path}: skipped (sensitive token pattern detected).\n"));
+            continue;
+        }
+
+        let mut package_names = std::collections::BTreeSet::new();
+        let mut scanned_lines = 0usize;
+        let mut truncated = false;
+        for line in content.lines() {
+            scanned_lines += 1;
+            if scanned_lines > 512 {
+                truncated = true;
+                break;
+            }
+            if let Some(name) = parse_python_requirement_name(line) {
+                package_names.insert(name);
+            }
+        }
+
+        let mut recognized = std::collections::BTreeSet::new();
+        let labels = [
+            ("django", "Django"),
+            ("flask", "Flask"),
+            ("fastapi", "FastAPI"),
+            ("starlette", "Starlette"),
+            ("streamlit", "Streamlit"),
+            ("gradio", "Gradio"),
+            ("dash", "Plotly Dash"),
+            ("sanic", "Sanic"),
+            ("tornado", "Tornado"),
+            ("celery", "Celery"),
+            ("sqlalchemy", "SQLAlchemy"),
+            ("pydantic", "Pydantic"),
+            ("pytest", "pytest"),
+            ("numpy", "NumPy"),
+            ("pandas", "pandas"),
+            ("scipy", "SciPy"),
+            ("torch", "PyTorch"),
+            ("tensorflow", "TensorFlow"),
+            ("scikit-learn", "scikit-learn"),
+            ("jupyter", "Jupyter"),
+            ("jupyterlab", "JupyterLab"),
+            ("transformers", "Hugging Face Transformers"),
+            ("langchain", "LangChain"),
+            ("opencv-python", "OpenCV"),
+            ("pillow", "Pillow")
+        ];
+        for (package, label) in labels {
+            if package_names.contains(package) {
+                recognized.insert(label);
+            }
+        }
+        let recognized_summary = if recognized.is_empty() {
+            "none recognized".to_string()
+        } else {
+            recognized.into_iter().collect::<Vec<_>>().join(", ")
+        };
+        let truncation_note = if truncated { " • line scan capped at 512" } else { "" };
+        output.push_str(&format!(
+            "{relative_path}: {} package declaration(s) recognized • Python tools/frameworks: {recognized_summary}{truncation_note}. Raw requirements, versions, URLs and option values were not returned.\n",
+            package_names.len()
+        ));
+    }
+    if requirement_paths.len() > MAX_PYTHON_REQUIREMENT_FILES {
+        output.push_str(&format!(
+            "{} additional requirements file(s) omitted by the {}-file cap.\n",
+            requirement_paths.len() - MAX_PYTHON_REQUIREMENT_FILES,
+            MAX_PYTHON_REQUIREMENT_FILES
+        ));
+    }
+    Some(output)
+}
+
+
 /// Verifies supported IDE workspaces, game-engine projects and creative documents.
 /// Project scans use bounded metadata only; creative documents expose only a fixed header signature.
 pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
@@ -1406,6 +1595,11 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     );
     let node_manifest_summary = if is_ide_workspace {
         inspect_node_package_manifests(&project, &files)
+    } else {
+        None
+    };
+    let python_requirements_summary = if is_ide_workspace {
+        inspect_python_requirements_files(&project, &files)
     } else {
         None
     };
@@ -1479,8 +1673,8 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     let creative_file = matches!(adapter_id.as_str(), "blender" | "krita" | "gimp" | "inkscape" | "audacity");
     let inspection_mode = if creative_file {
         "bounded 4 KiB file-header check"
-    } else if node_manifest_summary.is_some() {
-        "bounded package.json structure check plus metadata"
+    } else if node_manifest_summary.is_some() || python_requirements_summary.is_some() {
+        "bounded ecosystem manifest checks plus metadata"
     } else {
         "metadata only; file contents not read"
     };
@@ -1505,10 +1699,14 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
         output.push_str("\n");
         output.push_str(summary);
     }
+    if let Some(summary) = &python_requirements_summary {
+        output.push_str("\n");
+        output.push_str(summary);
+    }
     output.push_str(if creative_file {
         "\nChecks: owner-approved document path; only a bounded file header signature was read; no document content was parsed, edited, uploaded or executed.\n"
-    } else if node_manifest_summary.is_some() {
-        "\nChecks: owner-approved project path; metadata scan plus up to three package.json reads capped at 16 KiB each; only JSON structure, dependency names/counts and fixed framework labels were inspected. Package values and script bodies were not returned or executed; no package installation, build or project command was run.\n"
+    } else if node_manifest_summary.is_some() || python_requirements_summary.is_some() {
+        "\nChecks: owner-approved project path; metadata scan plus at most three package.json and three requirements*.txt reads, each capped at 16 KiB. Only JSON structure, package identifiers, declaration counts and fixed framework labels were inspected; values, script bodies, requirement versions, URLs and option values were not returned. No package installation, build or project command was run.\n"
     } else {
         "\nChecks: owner-approved project path; bounded metadata scan; symlinks and generated/dependency paths skipped; no source contents read and no build or project commands executed.\n"
     });
@@ -4121,6 +4319,66 @@ mod tests {
         assert!(summary.contains("path failed safe resolution"));
         let _ = fs::remove_dir_all(root);
         let _ = fs::remove_dir_all(outside);
+    }
+
+    #[test]
+    fn python_requirements_inspector_recognizes_fixed_framework_names_without_returning_versions_or_private_names() {
+        let root = temp_root("python-requirements");
+        let project = root.join("workspace");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(
+            project.join("requirements.txt"),
+            b"# pinned environment\nDjango==5.0.1\nfastapi[standard]>=0.100\nscikit_learn~=1.4\nprivate-internal-package==99.8\npytest>=8\n"
+        ).unwrap();
+        let files = collect_vscode_workspace_metadata(&project).unwrap().0;
+        let summary = inspect_python_requirements_files(&project, &files).unwrap();
+        assert!(summary.contains("Django"));
+        assert!(summary.contains("FastAPI"));
+        assert!(summary.contains("scikit-learn"));
+        assert!(summary.contains("pytest"));
+        assert!(summary.contains("5 package declaration(s) recognized"));
+        assert!(!summary.contains("private-internal-package"));
+        assert!(!summary.contains("5.0.1"));
+        assert!(!summary.contains("99.8"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn python_requirements_parser_ignores_options_urls_and_local_paths() {
+        assert_eq!(parse_python_requirement_name("Django==5.0"), Some("django".to_string()));
+        assert_eq!(parse_python_requirement_name("fastapi[standard]>=0.100"), Some("fastapi".to_string()));
+        assert_eq!(parse_python_requirement_name("scikit_learn~=1.4"), Some("scikit-learn".to_string()));
+        assert_eq!(parse_python_requirement_name("--index-url=https://packages.invalid/simple"), None);
+        assert_eq!(parse_python_requirement_name("git+https://example.invalid/repo.git"), None);
+        assert_eq!(parse_python_requirement_name("https://example.invalid/package.whl"), None);
+        assert_eq!(parse_python_requirement_name("../local-package"), None);
+        assert_eq!(parse_python_requirement_name("-r other.txt"), None);
+    }
+
+    #[test]
+    fn python_requirements_inspector_rejects_oversized_and_symlink_files() {
+        let root = temp_root("python-requirements-bounds");
+        let project = root.join("workspace");
+        fs::create_dir_all(&project).unwrap();
+        let path = project.join("requirements.txt");
+        fs::write(&path, vec![b'a'; MAX_VSCODE_FILE_READ_BYTES as usize + 1]).unwrap();
+        let files = vec![("requirements.txt".to_string(), fs::metadata(&path).unwrap().len())];
+        let oversized = inspect_python_requirements_files(&project, &files).unwrap();
+        assert!(oversized.contains("over the 16 KiB file limit"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let outside = temp_root("python-requirements-outside");
+            fs::write(outside.join("requirements.txt"), b"Django==5.0\n").unwrap();
+            fs::remove_file(&path).unwrap();
+            symlink(outside.join("requirements.txt"), &path).unwrap();
+            let files = vec![("requirements.txt".to_string(), fs::metadata(outside.join("requirements.txt")).unwrap().len())];
+            let symlink_summary = inspect_python_requirements_files(&project, &files).unwrap();
+            assert!(symlink_summary.contains("path failed safe resolution"));
+            let _ = fs::remove_dir_all(outside);
+        }
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
