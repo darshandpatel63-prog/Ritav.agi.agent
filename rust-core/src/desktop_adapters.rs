@@ -48,7 +48,7 @@ pub struct DesktopAdapterInfo {
     pub version: &'static str,
 }
 
-const ADAPTER_VERSION: &str = "1.14.0";
+const ADAPTER_VERSION: &str = "1.15.0";
 const BLENDER_EXTENSIONS: &[&str] = &["blend"];
 const KRITA_EXTENSIONS: &[&str] = &["kra", "ora"];
 const GIMP_EXTENSIONS: &[&str] = &["xcf"];
@@ -831,7 +831,7 @@ fn include_vscode_inspection_file(name: &str) -> bool {
         extension.as_deref(),
         Some(
             "rs" | "kt" | "kts" | "java" | "py" | "js" | "jsx" | "ts" | "tsx" |
-            "mjs" | "cjs" | "go" | "rb" | "php" | "swift" | "c" | "h" | "cc" |
+            "mjs" | "cjs" | "go" | "mod" | "rb" | "php" | "swift" | "c" | "h" | "cc" |
             "cpp" | "hpp" | "cs" | "html" | "css" | "scss" | "sass" | "vue" |
             "svelte" | "json" | "jsonc" | "md" | "txt" | "yaml" | "yml" |
             "toml" | "xml" | "gradle" | "properties" | "sql" | "graphql" |
@@ -1796,6 +1796,192 @@ fn inspect_pyproject_files(project: &Path, files: &[(String, u64)]) -> Option<St
 }
 
 
+const MAX_GO_MOD_FILES: usize = 3;
+
+fn parse_go_module_requirements(content: &str) -> Result<(bool, usize, std::collections::BTreeSet<String>), ()> {
+    let lines: Vec<&str> = content.lines().take(513).collect();
+    if lines.len() > 512 {
+        return Err(());
+    }
+    let mut saw_module = false;
+    let mut require_block = false;
+    let mut declaration_count = 0usize;
+    let mut recognized_modules = std::collections::BTreeSet::new();
+
+    for raw_line in lines {
+        let line = raw_line.split("//").next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if require_block {
+            if line == ")" {
+                require_block = false;
+                continue;
+            }
+            if line.starts_with("require ") {
+                return Err(());
+            }
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            if fields.len() != 2 || !fields[1].starts_with('v') {
+                return Err(());
+            }
+            if !is_safe_go_module_path(fields[0]) {
+                return Err(());
+            }
+            declaration_count = declaration_count.saturating_add(1);
+            if let Some(label) = go_module_label(fields[0]) {
+                recognized_modules.insert(label);
+            }
+            continue;
+        }
+
+        if let Some(rest) = line.strip_prefix("module ") {
+            let fields: Vec<&str> = rest.split_whitespace().collect();
+            if fields.len() != 1 || !is_safe_go_module_path(fields[0]) || saw_module {
+                return Err(());
+            }
+            saw_module = true;
+            continue;
+        }
+        if line == "require (" {
+            if require_block {
+                return Err(());
+            }
+            require_block = true;
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("require ") {
+            let fields: Vec<&str> = rest.split_whitespace().collect();
+            if fields.len() != 2 || !fields[1].starts_with('v') || !is_safe_go_module_path(fields[0]) {
+                return Err(());
+            }
+            declaration_count = declaration_count.saturating_add(1);
+            if let Some(label) = go_module_label(fields[0]) {
+                recognized_modules.insert(label);
+            }
+        }
+    }
+    if require_block {
+        return Err(());
+    }
+    Ok((saw_module, declaration_count, recognized_modules))
+}
+
+fn is_safe_go_module_path(path: &str) -> bool {
+    if path.is_empty()
+        || path.len() > 512
+        || path.starts_with('/')
+        || path.ends_with('/')
+        || path.contains('\\')
+        || path.contains("..")
+        || path.chars().any(|character| character.is_control() || character.is_whitespace())
+    {
+        return false;
+    }
+    let Some((host, _)) = path.split_once('/') else {
+        return false;
+    };
+    host.contains('.') && !host.starts_with('.') && !host.ends_with('.')
+}
+
+fn go_module_label(module_path: &str) -> Option<&'static str> {
+    const KNOWN: &[(&str, &str)] = &[
+        ("github.com/gin-gonic/gin", "Gin"),
+        ("github.com/labstack/echo", "Echo"),
+        ("github.com/gofiber/fiber", "Fiber"),
+        ("github.com/go-chi/chi", "Chi"),
+        ("github.com/gorilla/mux", "Gorilla Mux"),
+        ("google.golang.org/grpc", "gRPC"),
+        ("google.golang.org/protobuf", "Protocol Buffers"),
+        ("gorm.io/gorm", "GORM"),
+        ("entgo.io/ent", "Ent"),
+        ("github.com/jackc/pgx", "pgx"),
+        ("github.com/lib/pq", "PostgreSQL driver"),
+        ("github.com/stretchr/testify", "Testify"),
+        ("github.com/spf13/cobra", "Cobra"),
+        ("github.com/redis/go-redis", "Redis client"),
+        ("github.com/prometheus/client_golang", "Prometheus client"),
+        ("github.com/aws/aws-sdk-go-v2", "AWS SDK for Go"),
+        ("go.uber.org/zap", "Zap"),
+        ("go.uber.org/fx", "Fx"),
+        ("github.com/valyala/fasthttp", "fasthttp"),
+    ];
+    KNOWN.iter().find_map(|(known, label)| {
+        (module_path == *known || module_path.strip_prefix(known)
+            .map(|suffix| suffix.starts_with("/"))
+            .unwrap_or(false))
+            .then_some(*label)
+    })
+}
+
+fn inspect_go_mod_files(project: &Path, files: &[(String, u64)]) -> Option<String> {
+    let paths: Vec<&(String, u64)> = files.iter().filter(|(relative_path, _)| {
+        Path::new(relative_path).file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| name.eq_ignore_ascii_case("go.mod"))
+            .unwrap_or(false)
+    }).collect();
+    if paths.is_empty() {
+        return None;
+    }
+
+    let mut output = String::from("Go module checks (read-only):\n");
+    for (relative_path, listed_size) in paths.iter().take(MAX_GO_MOD_FILES) {
+        if *listed_size > MAX_VSCODE_FILE_READ_BYTES {
+            output.push_str(&format!("{relative_path}: skipped (over the 16 KiB file limit).\n"));
+            continue;
+        }
+        let resolved = match resolve_vscode_file_path(project, relative_path) {
+            Ok(path) => path,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: skipped (path failed safe resolution).\n"));
+                continue;
+            }
+        };
+        let bytes = match read_vscode_file_bounded(&resolved, MAX_VSCODE_FILE_READ_BYTES, "Go module manifest") {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: skipped (bounded read failed).\n"));
+                continue;
+            }
+        };
+        let content = match String::from_utf8(bytes) {
+            Ok(content) if !content.chars().any(|character| {
+                character == '\0' || (character.is_control() && character != '\n' && character != '\r' && character != '\t')
+            }) => content,
+            _ => {
+                output.push_str(&format!("{relative_path}: skipped (not safe UTF-8 text).\n"));
+                continue;
+            }
+        };
+        if contains_vscode_secret_marker(&content) {
+            output.push_str(&format!("{relative_path}: skipped (sensitive token pattern detected).\n"));
+            continue;
+        }
+        let (has_module, declaration_count, recognized) = match parse_go_module_requirements(&content) {
+            Ok(parsed) => parsed,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: unsupported or malformed go.mod syntax; contents withheld.\n"));
+                continue;
+            }
+        };
+        let summary = if recognized.is_empty() {
+            "none recognized".to_string()
+        } else {
+            recognized.into_iter().collect::<Vec<_>>().join(", ")
+        };
+        output.push_str(&format!(
+            "{relative_path}: module directive {}; {declaration_count} require declaration(s) • Go libraries: {summary}. Module paths and versions were not returned.\n",
+            if has_module { "present" } else { "not found" }
+        ));
+    }
+    if paths.len() > MAX_GO_MOD_FILES {
+        output.push_str(&format!("{} additional go.mod file(s) omitted by the {}-file cap.\n", paths.len() - MAX_GO_MOD_FILES, MAX_GO_MOD_FILES));
+    }
+    Some(output)
+}
+
+
 /// Verifies supported IDE workspaces, game-engine projects and creative documents.
 /// Project scans use bounded metadata only; creative documents expose only a fixed header signature.
 pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
@@ -1854,6 +2040,11 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     };
     let pyproject_summary = if is_ide_workspace {
         inspect_pyproject_files(&project, &files)
+    } else {
+        None
+    };
+    let go_mod_summary = if is_ide_workspace {
+        inspect_go_mod_files(&project, &files)
     } else {
         None
     };
@@ -1927,7 +2118,7 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     let creative_file = matches!(adapter_id.as_str(), "blender" | "krita" | "gimp" | "inkscape" | "audacity");
     let inspection_mode = if creative_file {
         "bounded 4 KiB file-header check"
-    } else if node_manifest_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() {
+    } else if node_manifest_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() {
         "bounded ecosystem manifest checks plus metadata"
     } else {
         "metadata only; file contents not read"
@@ -1961,10 +2152,14 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
         output.push_str("\n");
         output.push_str(summary);
     }
+    if let Some(summary) = &go_mod_summary {
+        output.push_str("\n");
+        output.push_str(summary);
+    }
     output.push_str(if creative_file {
         "\nChecks: owner-approved document path; only a bounded file header signature was read; no document content was parsed, edited, uploaded or executed.\n"
-    } else if node_manifest_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() {
-        "\nChecks: owner-approved project path; metadata scan plus at most three package.json, three requirements*.txt and three pyproject.toml reads, each capped at 16 KiB. Only bounded JSON/TOML dependency structures, package identifiers, declaration counts and fixed framework labels were inspected; values, script bodies, versions, URLs and option values were not returned. No package installation, build or project command was run.\n"
+    } else if node_manifest_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() {
+        "\nChecks: owner-approved project path; metadata scan plus at most three package.json, three requirements*.txt, three pyproject.toml and three go.mod reads, each capped at 16 KiB. Only bounded JSON/TOML/Go module declarations, package identifiers, declaration counts and fixed framework labels were inspected; values, script bodies, versions, module paths and URLs were not returned. No package installation, build or project command was run.\n"
     } else {
         "\nChecks: owner-approved project path; bounded metadata scan; symlinks and generated/dependency paths skipped; no source contents read and no build or project commands executed.\n"
     });
@@ -4691,6 +4886,69 @@ mod tests {
             symlink(outside.join("pyproject.toml"), &manifest).unwrap();
             let files = vec![("pyproject.toml".to_string(), fs::metadata(outside.join("pyproject.toml")).unwrap().len())];
             assert!(inspect_pyproject_files(&project, &files).unwrap().contains("path failed safe resolution"));
+        }
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(outside);
+    }
+
+    #[test]
+    fn go_mod_parser_recognizes_module_and_require_blocks_without_returning_paths_or_versions() {
+        let content = "module example.invalid/private/app\n\ngo 1.23.0\nrequire (\n\tgithub.com/gin-gonic/gin v1.10.0\n\tgoogle.golang.org/grpc v1.68.0 // indirect\n\tgorm.io/gorm v1.25.0\n)\nrequire github.com/stretchr/testify v1.9.0\n";
+        let (has_module, count, recognized) = parse_go_module_requirements(content).unwrap();
+        assert!(has_module);
+        assert_eq!(count, 4);
+        assert!(recognized.contains("Gin"));
+        assert!(recognized.contains("gRPC"));
+        assert!(recognized.contains("GORM"));
+        assert!(recognized.contains("Testify"));
+    }
+
+    #[test]
+    fn go_mod_parser_rejects_malformed_require_declarations_and_unclosed_blocks() {
+        assert!(parse_go_module_requirements("module example.invalid/app\nrequire (\ngithub.com/gin-gonic/gin\n").is_err());
+        assert!(parse_go_module_requirements("module example.invalid/app\nrequire github.com/gin-gonic/gin latest\n").is_err());
+        assert!(parse_go_module_requirements("module example.invalid/app\nrequire (\ngithub.com/gin-gonic/gin v1.2.3\n").is_err());
+        assert!(parse_go_module_requirements("module example.invalid/app\nrequire github.com/gin-gonic/gin v1.2.3 github.com/labstack/echo v4.0.0\n").is_err());
+    }
+
+    #[test]
+    fn go_mod_inspector_withholds_private_module_paths_and_versions() {
+        let root = temp_root("go-mod-private");
+        let project = root.join("workspace");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(
+            project.join("go.mod"),
+            "module corp.internal/private/service\nrequire github.com/gofiber/fiber/v2 v2.52.0\n"
+        ).unwrap();
+        let files = collect_vscode_workspace_metadata(&project).unwrap().0;
+        assert!(files.iter().any(|(path, _)| path == "go.mod"));
+        let summary = inspect_go_mod_files(&project, &files).unwrap();
+        assert!(summary.contains("Fiber"));
+        assert!(summary.contains("module directive present"));
+        assert!(!summary.contains("corp.internal"));
+        assert!(!summary.contains("private/service"));
+        assert!(!summary.contains("v2.52.0"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn go_mod_inspector_rejects_oversized_and_symlinked_manifests() {
+        let root = temp_root("go-mod-bounds");
+        let project = root.join("workspace");
+        let outside = temp_root("go-mod-outside");
+        fs::create_dir_all(&project).unwrap();
+        let manifest = project.join("go.mod");
+        fs::write(&manifest, vec![b'a'; MAX_VSCODE_FILE_READ_BYTES as usize + 1]).unwrap();
+        let files = vec![("go.mod".to_string(), fs::metadata(&manifest).unwrap().len())];
+        assert!(inspect_go_mod_files(&project, &files).unwrap().contains("over the 16 KiB file limit"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            fs::write(outside.join("go.mod"), "module example.invalid/app\n").unwrap();
+            fs::remove_file(&manifest).unwrap();
+            symlink(outside.join("go.mod"), &manifest).unwrap();
+            let files = vec![("go.mod".to_string(), fs::metadata(outside.join("go.mod")).unwrap().len())];
+            assert!(inspect_go_mod_files(&project, &files).unwrap().contains("path failed safe resolution"));
         }
         let _ = fs::remove_dir_all(root);
         let _ = fs::remove_dir_all(outside);
