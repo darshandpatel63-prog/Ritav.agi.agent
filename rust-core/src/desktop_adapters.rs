@@ -48,7 +48,7 @@ pub struct DesktopAdapterInfo {
     pub version: &'static str,
 }
 
-const ADAPTER_VERSION: &str = "1.18.0";
+const ADAPTER_VERSION: &str = "1.19.0";
 const BLENDER_EXTENSIONS: &[&str] = &["blend"];
 const KRITA_EXTENSIONS: &[&str] = &["kra", "ora"];
 const GIMP_EXTENSIONS: &[&str] = &["xcf"];
@@ -1358,6 +1358,175 @@ fn inspect_node_package_manifests(
 }
 
 
+
+const MAX_COMPOSER_MANIFESTS: usize = 3;
+
+fn normalize_composer_requirement_name(raw: &str) -> Option<String> {
+    let name = raw.trim().to_ascii_lowercase();
+    if name.is_empty() || name.len() > 192 ||
+        !name.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() ||
+            matches!(byte, b'.' | b'_' | b'-' | b'/')) ||
+        name.starts_with('.') || name.ends_with('.') ||
+        name.contains("..") || name.contains("//") {
+        return None;
+    }
+
+    if !name.contains('/') {
+        let platform_name = name == "php" || name == "hhvm" ||
+            name.starts_with("php-") || name.starts_with("ext-") ||
+            name.starts_with("lib-") || name == "composer-plugin-api" ||
+            name == "composer-runtime-api";
+        return platform_name.then_some(name);
+    }
+
+    let mut parts = name.split('/');
+    let vendor = parts.next()?;
+    let package = parts.next()?;
+    if parts.next().is_some() || vendor.is_empty() || package.is_empty() ||
+        vendor.starts_with('-') || vendor.ends_with('-') ||
+        package.starts_with('-') || package.ends_with('-') {
+        return None;
+    }
+    Some(name)
+}
+
+/// Reads Composer's require and require-dev maps only. Version constraints remain private;
+/// scripts, autoload rules, repositories and plugin configuration are never executed.
+fn parse_composer_dependency_sections(content: &str) -> Result<(usize, std::collections::BTreeSet<String>), ()> {
+    if content.len() > MAX_VSCODE_FILE_READ_BYTES as usize ||
+        content.lines().take(513).count() > 512 {
+        return Err(());
+    }
+    let manifest: serde_json::Value = serde_json::from_str(content).map_err(|_| ())?;
+    let object = manifest.as_object().ok_or(())?;
+    let mut declaration_count = 0usize;
+    let mut package_names = std::collections::BTreeSet::new();
+
+    for section in ["require", "require-dev"] {
+        match object.get(section) {
+            Some(serde_json::Value::Object(requirements)) => {
+                for (raw_name, version_value) in requirements {
+                    let version = version_value.as_str().ok_or(())?;
+                    if version.is_empty() || version.len() > 256 ||
+                        version.chars().any(|character| character.is_control()) {
+                        return Err(());
+                    }
+                    let name = normalize_composer_requirement_name(raw_name).ok_or(())?;
+                    declaration_count = declaration_count.saturating_add(1);
+                    package_names.insert(name);
+                }
+            }
+            Some(_) => return Err(()),
+            None => {}
+        }
+    }
+    Ok((declaration_count, package_names))
+}
+
+fn composer_dependency_label(package_name: &str) -> Option<&'static str> {
+    const KNOWN: &[(&str, &str)] = &[
+        ("laravel/framework", "Laravel"),
+        ("symfony/framework-bundle", "Symfony"),
+        ("symfony/console", "Symfony Console"),
+        ("symfony/http-foundation", "Symfony HTTP"),
+        ("symfony/serializer", "Symfony Serializer"),
+        ("slim/slim", "Slim"),
+        ("codeigniter4/framework", "CodeIgniter"),
+        ("cakephp/cakephp", "CakePHP"),
+        ("laminas/laminas-mvc", "Laminas"),
+        ("doctrine/orm", "Doctrine ORM"),
+        ("doctrine/dbal", "Doctrine DBAL"),
+        ("phpunit/phpunit", "PHPUnit"),
+        ("pestphp/pest", "Pest"),
+        ("phpstan/phpstan", "PHPStan"),
+        ("vimeo/psalm", "Psalm"),
+        ("guzzlehttp/guzzle", "Guzzle"),
+        ("monolog/monolog", "Monolog"),
+        ("nesbot/carbon", "Carbon"),
+        ("twig/twig", "Twig"),
+        ("aws/aws-sdk-php", "AWS SDK for PHP"),
+        ("predis/predis", "Predis"),
+        ("league/flysystem", "Flysystem"),
+        ("phpoffice/phpspreadsheet", "PhpSpreadsheet"),
+        ("ramsey/uuid", "Ramsey UUID"),
+        ("firebase/php-jwt", "Firebase JWT"),
+        ("stripe/stripe-php", "Stripe PHP SDK")
+    ];
+    KNOWN.iter().find_map(|(name, label)| (*name == package_name).then_some(*label))
+}
+
+fn inspect_composer_manifests(project: &Path, files: &[(String, u64)]) -> Option<String> {
+    let paths: Vec<&(String, u64)> = files.iter().filter(|(relative_path, _)| {
+        Path::new(relative_path).file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| name.eq_ignore_ascii_case("composer.json"))
+            .unwrap_or(false)
+    }).collect();
+    if paths.is_empty() {
+        return None;
+    }
+
+    let mut output = String::from("PHP Composer manifest checks (read-only):\n");
+    for (relative_path, listed_size) in paths.iter().take(MAX_COMPOSER_MANIFESTS) {
+        if *listed_size > MAX_VSCODE_FILE_READ_BYTES {
+            output.push_str(&format!("{relative_path}: skipped (over the 16 KiB manifest limit).\n"));
+            continue;
+        }
+        let resolved = match resolve_vscode_file_path(project, relative_path) {
+            Ok(path) => path,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: skipped (path failed safe resolution).\n"));
+                continue;
+            }
+        };
+        let bytes = match read_vscode_file_bounded(&resolved, MAX_VSCODE_FILE_READ_BYTES, "Composer manifest") {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: skipped (bounded read failed).\n"));
+                continue;
+            }
+        };
+        let content = match String::from_utf8(bytes) {
+            Ok(content) if !content.chars().any(|character| character == '\0' ||
+                (character.is_control() && character != '\n' && character != '\r' && character != '\t')) => content,
+            _ => {
+                output.push_str(&format!("{relative_path}: skipped (not safe UTF-8 text).\n"));
+                continue;
+            }
+        };
+        if contains_vscode_secret_marker(&content) {
+            output.push_str(&format!("{relative_path}: skipped (sensitive token pattern detected).\n"));
+            continue;
+        }
+        let (count, package_names) = match parse_composer_dependency_sections(&content) {
+            Ok(parsed) => parsed,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: unsupported or malformed Composer JSON; contents withheld.\n"));
+                continue;
+            }
+        };
+        let labels: std::collections::BTreeSet<&str> = package_names.iter()
+            .filter_map(|name| composer_dependency_label(name)).collect();
+        let summary = if labels.is_empty() {
+            "none recognized".to_string()
+        } else {
+            labels.into_iter().collect::<Vec<_>>().join(", ")
+        };
+        output.push_str(&format!(
+            "{relative_path}: valid JSON • {count} requirement declaration(s) • PHP ecosystem: {summary}. Package names and version constraints were not returned; scripts were not executed.\n"
+        ));
+    }
+    if paths.len() > MAX_COMPOSER_MANIFESTS {
+        output.push_str(&format!(
+            "{} additional composer.json file(s) omitted by the {}-manifest cap.\n",
+            paths.len() - MAX_COMPOSER_MANIFESTS,
+            MAX_COMPOSER_MANIFESTS
+        ));
+    }
+    Some(output)
+}
+
+
 const MAX_PYTHON_REQUIREMENT_FILES: usize = 3;
 
 fn normalize_python_requirement_name(raw: &str) -> String {
@@ -2636,6 +2805,11 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     } else {
         None
     };
+    let composer_manifest_summary = if is_ide_workspace {
+        inspect_composer_manifests(&project, &files)
+    } else {
+        None
+    };
     let python_requirements_summary = if is_ide_workspace {
         inspect_python_requirements_files(&project, &files)
     } else {
@@ -2737,7 +2911,7 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     let creative_file = matches!(adapter_id.as_str(), "blender" | "krita" | "gimp" | "inkscape" | "audacity");
     let inspection_mode = if creative_file {
         "bounded 4 KiB file-header check"
-    } else if node_manifest_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() {
+    } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() {
         "bounded ecosystem manifest checks plus metadata"
     } else {
         "metadata only; file contents not read"
@@ -2760,6 +2934,10 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
             if has_idea_directory { "present" } else { "not found" }, iml_count));
     }
     if let Some(summary) = &node_manifest_summary {
+        output.push_str("\n");
+        output.push_str(summary);
+    }
+    if let Some(summary) = &composer_manifest_summary {
         output.push_str("\n");
         output.push_str(summary);
     }
@@ -2789,8 +2967,8 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     }
     output.push_str(if creative_file {
         "\nChecks: owner-approved document path; only a bounded file header signature was read; no document content was parsed, edited, uploaded or executed.\n"
-    } else if node_manifest_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() {
-        "\nChecks: owner-approved project path; metadata scan plus at most three package.json, three requirements*.txt, three pyproject.toml, three go.mod, three Cargo.toml, three pom.xml and three Gradle build script reads, each capped at 16 KiB. Only bounded JSON/TOML/Go/Cargo/Maven/Gradle dependency declarations, package identifiers, declaration counts and fixed framework labels were inspected; values, script bodies, versions, module paths, artifact IDs, dependency coordinates and URLs were not returned. No package installation, build or project command was run.\n"
+    } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() {
+        "\nChecks: owner-approved project path; metadata scan plus at most three package.json, three composer.json, three requirements*.txt, three pyproject.toml, three go.mod, three Cargo.toml, three pom.xml and three Gradle build script reads, each capped at 16 KiB. Only bounded JSON/Composer/TOML/Go/Cargo/Maven/Gradle dependency declarations, package identifiers, declaration counts and fixed framework labels were inspected; values, script bodies, versions, module paths, artifact IDs, dependency coordinates, Composer package names and URLs were not returned. No package installation, build or project command was run.\n"
     } else {
         "\nChecks: owner-approved project path; bounded metadata scan; symlinks and generated/dependency paths skipped; no source contents read and no build or project commands executed.\n"
     });
@@ -5406,6 +5584,82 @@ mod tests {
     }
 
     #[test]
+    fn composer_parser_recognizes_require_and_dev_dependencies_without_returning_names_or_versions() {
+        let content = r#"{
+            "name": "private-acme/application",
+            "require": {
+                "php": "^8.2",
+                "laravel/framework": "^11.0",
+                "acme/private-library": "2.3.4"
+            },
+            "require-dev": {
+                "phpunit/phpunit": "^11.0",
+                "acme/private-test-tools": "dev-main"
+            },
+            "scripts": { "post-install-cmd": ["echo PRIVATE_SCRIPT_BODY"] },
+            "autoload": { "psr-4": { "Acme\\\\App\\\\": "src/" } }
+        }"#;
+        let (count, names) = parse_composer_dependency_sections(content).unwrap();
+        assert_eq!(count, 5);
+        assert!(names.contains("laravel/framework"));
+        assert!(names.contains("phpunit/phpunit"));
+        assert!(names.contains("acme/private-library"));
+        assert!(!names.contains("private-acme/application"));
+    }
+
+    #[test]
+    fn composer_parser_rejects_invalid_requirement_shapes_and_unsafe_package_names() {
+        assert!(parse_composer_dependency_sections(r#"{"require":["laravel/framework"]}"#).is_err());
+        assert!(parse_composer_dependency_sections(r#"{"require":{"vendor/package":12}}"#).is_err());
+        assert!(parse_composer_dependency_sections(r#"{"require":{"../outside/package":"1.0"}}"#).is_err());
+        assert!(parse_composer_dependency_sections(r#"{"require":{"vendor//package":"1.0"}}"#).is_err());
+        assert!(parse_composer_dependency_sections(r#"["not-an-object"]"#).is_err());
+    }
+
+    #[test]
+    fn composer_inspector_withholds_private_package_names_and_version_constraints() {
+        let root = temp_root("composer-manifest-private");
+        let project = root.join("workspace");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("composer.json"),
+            r#"{"name":"private-acme/app","require":{"php":"^8.2","laravel/framework":"^11.0","acme/private-library":"7.8.9"},"require-dev":{"phpunit/phpunit":"^11.0"},"scripts":{"test":"echo PRIVATE_SCRIPT_BODY"}}"#
+        ).unwrap();
+        let files = collect_vscode_workspace_metadata(&project).unwrap().0;
+        assert!(files.iter().any(|(path, _)| path == "composer.json"));
+        let summary = inspect_composer_manifests(&project, &files).unwrap();
+        assert!(summary.contains("Laravel"));
+        assert!(summary.contains("PHPUnit"));
+        assert!(summary.contains("3 requirement declaration(s)"));
+        assert!(!summary.contains("private-acme/app"));
+        assert!(!summary.contains("acme/private-library"));
+        assert!(!summary.contains("7.8.9"));
+        assert!(!summary.contains("PRIVATE_SCRIPT_BODY"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn composer_inspector_rejects_oversized_and_symlinked_manifests() {
+        let root = temp_root("composer-manifest-bounds");
+        let project = root.join("workspace");
+        let outside = temp_root("composer-manifest-outside");
+        fs::create_dir_all(&project).unwrap();
+        let manifest = project.join("composer.json");
+        fs::write(&manifest, vec![b'a'; MAX_VSCODE_FILE_READ_BYTES as usize + 1]).unwrap();
+        let files = vec![("composer.json".to_string(), fs::metadata(&manifest).unwrap().len())];
+        assert!(inspect_composer_manifests(&project, &files).unwrap().contains("over the 16 KiB manifest limit"));
+        #[cfg(unix)] {
+            use std::os::unix::fs::symlink;
+            fs::write(outside.join("composer.json"), r#"{"require":{"laravel/framework":"^11.0"}}"#).unwrap();
+            fs::remove_file(&manifest).unwrap();
+            symlink(outside.join("composer.json"), &manifest).unwrap();
+            let files = vec![("composer.json".to_string(), fs::metadata(outside.join("composer.json")).unwrap().len())];
+            assert!(inspect_composer_manifests(&project, &files).unwrap().contains("path failed safe resolution"));
+        }
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(outside);
+    }
+
+    #[test]
     fn python_requirements_inspector_recognizes_fixed_framework_names_without_returning_versions_or_private_names() {
         let root = temp_root("python-requirements");
         let project = root.join("workspace");
@@ -6033,6 +6287,7 @@ mod tests {
         assert!(!include_vscode_inspection_file("firebase-adminsdk.json"));
         assert!(include_vscode_inspection_file("Cargo.toml"));
         assert!(include_vscode_inspection_file("package.json"));
+        assert!(include_vscode_inspection_file("composer.json"));
         assert!(include_vscode_inspection_file("pyproject.toml"));
         assert!(include_vscode_inspection_file("go.mod"));
         assert!(include_vscode_inspection_file("pubspec.yaml"));
