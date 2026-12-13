@@ -269,6 +269,23 @@ def verify_personal_host_security() -> list[str]:
             "nuget_lock_inspector_withholds_private_package_ids_versions_hashes_and_frameworks",
             "nuget_lock_inspector_rejects_oversized_and_symlinked_manifests"
         ]),
+        "SwiftPM Package.resolved schema 1–3 inspection is bounded, read-only and withholds package identities and source metadata": all(marker in desktop_adapters for marker in [
+            "MAX_SWIFT_RESOLVED_MANIFESTS: usize = 3",
+            "MAX_SWIFT_RESOLVED_PINS: usize = 256",
+            "normalize_swift_package_identity",
+            "validate_swift_resolved_state",
+            "parse_swift_package_resolved",
+            "swift_package_label",
+            "inspect_swift_package_resolved_manifests",
+            'if !(1..=3).contains(&schema)',
+            '"Package.resolved"',
+            'include_vscode_inspection_file("Package.resolved")',
+            "Package identities, repository locations, revisions, branches and versions were not returned.",
+            "swift_package_resolved_parser_recognizes_schema_versions_one_two_and_three",
+            "swift_package_resolved_parser_rejects_unknown_schemas_and_unsafe_pin_shapes",
+            "swift_package_resolved_inspector_withholds_private_names_locations_revisions_and_versions",
+            "swift_package_resolved_inspector_rejects_oversized_and_symlinked_lockfiles"
+        ]),
         "Python requirements manifests are bounded and report only fixed package labels without exposing raw lines": all(marker in desktop_adapters for marker in [
             "MAX_PYTHON_REQUIREMENT_FILES: usize = 3",
             "parse_python_requirement_name",
@@ -346,7 +363,7 @@ def verify_personal_host_security() -> list[str]:
             "gradle_inspector_withholds_private_coordinates_and_versions",
             "gradle_inspector_rejects_oversized_and_symlinked_manifests"
         ]),
-        "desktop adapter catalog version reflects NuGet lockfile verification v1.22": 'const ADAPTER_VERSION: &str = "1.22.0";' in desktop_adapters,
+        "desktop adapter catalog version reflects SwiftPM lockfile verification v1.23": 'const ADAPTER_VERSION: &str = "1.23.0";' in desktop_adapters,
         "VS Code and JetBrains workspace verification route is guarded by the existing file-workspace host capability": '"/api/control/inspect-project" => Some("file-workspace")' in source and '"/api/control/inspect-project" => desktop_adapters::inspect_project_workspace(target)' in source,
         "desktop app launch uses the curated identifier catalog": "desktop_adapters::launch(app_name)" in source and "find_by_target" in desktop_adapters,
         "Steam discovery and launch routes use separate owner capabilities and fixed host actions": all(marker in source for marker in [
@@ -391,8 +408,8 @@ def verify_personal_host_security() -> list[str]:
         ]) and all(unsafe_call not in desktop_adapters.partition("pub fn launch_steam_game")[2].partition("/// Validates a project")[0] for unsafe_call in [
             'Command::new(\"sh\")', 'Command::new(\"cmd\")', 'Command::new(\"powershell\")'
         ]),
-        "All existing IDE creative and game project adapters retain their prior UI capabilities on v1.22.0 hosts": all(marker in remote_control_ui for marker in [
-            '"1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0")',
+        "All existing IDE creative and game project adapters retain their prior UI capabilities on v1.23.0 hosts": all(marker in remote_control_ui for marker in [
+            '"1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0", "1.23.0")',
             '"1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0")',
             '"1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0")'
         ]),
