@@ -2056,19 +2056,19 @@ fn cargo_dependency_label(name:&str)->Option<&'static str>{
 }
 fn inspect_cargo_manifests(project:&Path,files:&[(String,u64)])->Option<String>{
  let paths:Vec<&(String,u64)>=files.iter().filter(|(path,_)|Path::new(path).file_name().and_then(|n|n.to_str()).map(|n|n.eq_ignore_ascii_case("Cargo.toml")).unwrap_or(false)).collect();
- if paths.is_empty(){return None;}let mut output=String::from("Rust Cargo.toml checks (read-only, dependency-table subset):\\n");
+ if paths.is_empty(){return None;}let mut output=String::from("Rust Cargo.toml checks (read-only, dependency-table subset):\n");
  for (relative,size) in paths.iter().take(MAX_CARGO_MANIFEST_FILES){
-  if *size>MAX_VSCODE_FILE_READ_BYTES{output.push_str(&format!("{relative}: skipped (over the 16 KiB file limit).\\n"));continue;}
-  let resolved=match resolve_vscode_file_path(project,relative){Ok(p)=>p,Err(_)=>{output.push_str(&format!("{relative}: skipped (path failed safe resolution).\\n"));continue;}};
-  let bytes=match read_vscode_file_bounded(&resolved,MAX_VSCODE_FILE_READ_BYTES,"Cargo manifest"){Ok(b)=>b,Err(_)=>{output.push_str(&format!("{relative}: skipped (bounded read failed).\\n"));continue;}};
-  let content=match String::from_utf8(bytes){Ok(c)if !c.chars().any(|x|x=='\\0'||(x.is_control()&&x!='\\n'&&x!='\\r'&&x!='\\t'))=>c,_=>{output.push_str(&format!("{relative}: skipped (not safe UTF-8 text).\\n"));continue;}};
-  if contains_vscode_secret_marker(&content){output.push_str(&format!("{relative}: skipped (sensitive token pattern detected).\\n"));continue;}
-  let (count,names)=match parse_cargo_manifest_dependencies(&content){Ok(v)=>v,Err(_)=>{output.push_str(&format!("{relative}: unsupported or malformed Cargo dependency-table syntax; contents withheld.\\n"));continue;}};
+  if *size>MAX_VSCODE_FILE_READ_BYTES{output.push_str(&format!("{relative}: skipped (over the 16 KiB file limit).\n"));continue;}
+  let resolved=match resolve_vscode_file_path(project,relative){Ok(p)=>p,Err(_)=>{output.push_str(&format!("{relative}: skipped (path failed safe resolution).\n"));continue;}};
+  let bytes=match read_vscode_file_bounded(&resolved,MAX_VSCODE_FILE_READ_BYTES,"Cargo manifest"){Ok(b)=>b,Err(_)=>{output.push_str(&format!("{relative}: skipped (bounded read failed).\n"));continue;}};
+  let content=match String::from_utf8(bytes){Ok(c)if !c.chars().any(|x|x=='\0'||(x.is_control()&&x!='\n'&&x!='\r'&&x!='\t'))=>c,_=>{output.push_str(&format!("{relative}: skipped (not safe UTF-8 text).\n"));continue;}};
+  if contains_vscode_secret_marker(&content){output.push_str(&format!("{relative}: skipped (sensitive token pattern detected).\n"));continue;}
+  let (count,names)=match parse_cargo_manifest_dependencies(&content){Ok(v)=>v,Err(_)=>{output.push_str(&format!("{relative}: unsupported or malformed Cargo dependency-table syntax; contents withheld.\n"));continue;}};
   let labels:std::collections::BTreeSet<&str>=names.iter().filter_map(|n|cargo_dependency_label(n)).collect();
   let summary=if labels.is_empty(){"none recognized".to_string()}else{labels.into_iter().collect::<Vec<_>>().join(", ")};
-  output.push_str(&format!("{relative}: {count} versioned dependency declaration(s) • Rust crates: {summary}. Crate names and version requirements were not returned.\\n"));
+  output.push_str(&format!("{relative}: {count} versioned dependency declaration(s) • Rust crates: {summary}. Crate names and version requirements were not returned.\n"));
  }
- if paths.len()>MAX_CARGO_MANIFEST_FILES{output.push_str(&format!("{} additional Cargo.toml file(s) omitted by the {}-file cap.\\n",paths.len()-MAX_CARGO_MANIFEST_FILES,MAX_CARGO_MANIFEST_FILES));}
+ if paths.len()>MAX_CARGO_MANIFEST_FILES{output.push_str(&format!("{} additional Cargo.toml file(s) omitted by the {}-file cap.\n",paths.len()-MAX_CARGO_MANIFEST_FILES,MAX_CARGO_MANIFEST_FILES));}
  Some(output)
 }
 
