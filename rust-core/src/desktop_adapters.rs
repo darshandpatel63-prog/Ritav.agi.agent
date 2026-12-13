@@ -48,7 +48,7 @@ pub struct DesktopAdapterInfo {
     pub version: &'static str,
 }
 
-const ADAPTER_VERSION: &str = "1.22.0";
+const ADAPTER_VERSION: &str = "1.23.0";
 const BLENDER_EXTENSIONS: &[&str] = &["blend"];
 const KRITA_EXTENSIONS: &[&str] = &["kra", "ora"];
 const GIMP_EXTENSIONS: &[&str] = &["xcf"];
@@ -812,7 +812,7 @@ fn include_vscode_inspection_file(name: &str) -> bool {
        lower.contains("service-account")||lower.contains("firebase-adminsdk")||
        matches!(lower.as_str(),".netrc"|".npmrc"|".pypirc"|"id_rsa"|"id_ed25519"|"gradle.properties"|"local.properties"|"application.properties"|"settings.xml")||
        [".pem",".key",".p12",".pfx",".jks",".keystore"].iter().any(|suffix|lower.ends_with(*suffix)){return false;}
-    if lower=="gemfile.lock"{return true;}
+    if lower=="gemfile.lock"||lower=="package.resolved"{return true;}
     let extension=Path::new(name).extension().and_then(|v|v.to_str()).map(|v|v.to_ascii_lowercase());
     matches!(extension.as_deref(),Some("rs"|"kt"|"kts"|"java"|"py"|"js"|"jsx"|"ts"|"tsx"|"mjs"|"cjs"|"go"|"mod"|"rb"|"php"|"swift"|"c"|"h"|"cc"|"cpp"|"hpp"|"cs"|"html"|"css"|"scss"|"sass"|"vue"|"svelte"|"json"|"jsonc"|"md"|"txt"|"yaml"|"yml"|"toml"|"xml"|"gradle"|"properties"|"sql"|"graphql"|"gql"|"sh"|"ps1"|"bat"|"cmd"|"dart"|"iml"|"sln"|"slnx"|"csproj"|"gd"|"gdshader"|"tscn"|"tres"|"shader"|"compute"|"hlsl"|"cginc"|"asmdef"|"asset"|"ex"|"exs"|"erl"|"hs"|"lua"|"tf"|"proto"|"ipynb"))||
         matches!(lower.as_str(),"dockerfile"|"makefile"|"justfile"|"license"|"readme")
@@ -1970,6 +1970,250 @@ fn inspect_nuget_lock_manifests(project:&Path,files:&[(String,u64)])->Option<Str
         output.push_str(&format!("{relative}: {total} package specification(s) • {direct} direct • {transitive} transitive • .NET libraries: {summary}. Package IDs, versions, hashes and framework values were not returned.\n"));
     }
     if paths.len()>MAX_NUGET_LOCK_MANIFESTS{output.push_str(&format!("{} additional packages.lock.json file(s) omitted by the {}-manifest cap.\n",paths.len()-MAX_NUGET_LOCK_MANIFESTS,MAX_NUGET_LOCK_MANIFESTS));}
+    Some(output)
+}
+
+
+
+const MAX_SWIFT_RESOLVED_MANIFESTS: usize = 3;
+const MAX_SWIFT_RESOLVED_PINS: usize = 256;
+
+fn normalize_swift_package_identity(raw: &str) -> Option<String> {
+    let value = raw.trim().to_ascii_lowercase();
+    let bytes = value.as_bytes();
+    if bytes.is_empty()
+        || bytes.len() > 128
+        || !bytes[0].is_ascii_alphanumeric()
+        || !bytes[bytes.len() - 1].is_ascii_alphanumeric()
+        || !bytes.iter().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+        || value.contains("..")
+    {
+        return None;
+    }
+    Some(value)
+}
+
+fn swift_resolved_optional_string(
+    object: &serde_json::Value,
+    key: &str,
+    max_bytes: usize,
+) -> Result<Option<String>, ()> {
+    match object.get(key) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(value))
+            if !value.is_empty()
+                && value.len() <= max_bytes
+                && !value.chars().any(|character| character.is_control()) =>
+        {
+            Ok(Some(value.clone()))
+        }
+        _ => Err(()),
+    }
+}
+
+fn validate_swift_resolved_state(state: &serde_json::Value, legacy: bool) -> Result<(), ()> {
+    if !state.is_object() {
+        return Err(());
+    }
+    let version = swift_resolved_optional_string(state, "version", 128)?;
+    let branch = swift_resolved_optional_string(state, "branch", 256)?;
+    let revision = swift_resolved_optional_string(state, "revision", 64)?;
+
+    if let Some(value) = &revision {
+        if value.len() < 7 || value.len() > 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(());
+        }
+    }
+    if legacy && revision.is_none() {
+        return Err(());
+    }
+    if version.is_none() && branch.is_none() && revision.is_none() {
+        return Err(());
+    }
+    Ok(())
+}
+
+/// Recognizes only the documented SwiftPM Package.resolved schema generations 1–3.
+/// Package identities, repository locations, revisions, branches and versions stay private.
+fn parse_swift_package_resolved(
+    content: &str,
+) -> Result<(usize, std::collections::BTreeSet<String>), ()> {
+    if content.len() > MAX_VSCODE_FILE_READ_BYTES as usize || content.lines().take(513).count() > 512 {
+        return Err(());
+    }
+    let manifest: serde_json::Value = serde_json::from_str(content).map_err(|_| ())?;
+    let root = manifest.as_object().ok_or(())?;
+    let schema = root.get("version").and_then(serde_json::Value::as_u64).ok_or(())?;
+    if !(1..=3).contains(&schema) {
+        return Err(());
+    }
+
+    if schema == 3 {
+        if let Some(origin_hash) = swift_resolved_optional_string(&manifest, "originHash", 64)? {
+            if origin_hash.len() != 64 || !origin_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err(());
+            }
+        }
+    }
+
+    let pins_value = if schema == 1 {
+        manifest.get("object")
+            .and_then(serde_json::Value::as_object)
+            .and_then(|object| object.get("pins"))
+    } else {
+        manifest.get("pins")
+    }.ok_or(())?;
+    let pins = pins_value.as_array().ok_or(())?;
+    if pins.len() > MAX_SWIFT_RESOLVED_PINS {
+        return Err(());
+    }
+
+    let mut identities = std::collections::BTreeSet::new();
+    for pin in pins {
+        if !pin.is_object() {
+            return Err(());
+        }
+        let state = pin.get("state").ok_or(())?;
+        validate_swift_resolved_state(state, schema == 1)?;
+
+        if schema == 1 {
+            let repository = pin.get("repositoryURL").and_then(serde_json::Value::as_str).ok_or(())?;
+            if repository.is_empty() || repository.len() > 2_048
+                || repository.chars().any(|character| character.is_control())
+            {
+                return Err(());
+            }
+            match pin.get("package") {
+                None | Some(serde_json::Value::Null) => {}
+                Some(serde_json::Value::String(package)) => {
+                    identities.insert(normalize_swift_package_identity(package).ok_or(())?);
+                }
+                _ => return Err(()),
+            }
+        } else {
+            let identity = pin.get("identity").and_then(serde_json::Value::as_str).ok_or(())?;
+            identities.insert(normalize_swift_package_identity(identity).ok_or(())?);
+            let kind = pin.get("kind").and_then(serde_json::Value::as_str).ok_or(())?;
+            if !matches!(kind, "remoteSourceControl" | "localSourceControl" | "registry") {
+                return Err(());
+            }
+            let location = pin.get("location").and_then(serde_json::Value::as_str).ok_or(())?;
+            if location.len() > 2_048
+                || location.chars().any(|character| character.is_control())
+                || (kind != "registry" && location.is_empty())
+            {
+                return Err(());
+            }
+            let _ = swift_resolved_optional_string(pin, "originalLocation", 2_048)?;
+        }
+    }
+
+    Ok((pins.len(), identities))
+}
+
+fn swift_package_label(identity: &str) -> Option<&'static str> {
+    const KNOWN: &[(&str, &str)] = &[
+        ("alamofire", "Alamofire"),
+        ("swift-argument-parser", "Swift Argument Parser"),
+        ("swift-async-algorithms", "Swift Async Algorithms"),
+        ("swift-atomics", "Swift Atomics"),
+        ("swift-certificates", "Swift Certificates"),
+        ("swift-collections", "Swift Collections"),
+        ("swift-crypto", "Swift Crypto"),
+        ("swift-docc-plugin", "Swift-DocC Plugin"),
+        ("swift-format", "Swift Format"),
+        ("swift-http-types", "Swift HTTP Types"),
+        ("swift-log", "Swift Log"),
+        ("swift-markdown", "Swift Markdown"),
+        ("swift-metrics", "Swift Metrics"),
+        ("swift-nio", "SwiftNIO"),
+        ("swift-numerics", "Swift Numerics"),
+        ("swift-protobuf", "Swift Protobuf"),
+        ("swift-service-lifecycle", "Swift Service Lifecycle"),
+        ("swift-syntax", "SwiftSyntax"),
+        ("swift-system", "Swift System"),
+        ("swift-testing", "Swift Testing"),
+        ("swiftnio", "SwiftNIO"),
+        ("vapor", "Vapor"),
+    ];
+    KNOWN.iter().find_map(|(name, label)| (*name == identity).then_some(*label))
+}
+
+fn inspect_swift_package_resolved_manifests(
+    project: &Path,
+    files: &[(String, u64)],
+) -> Option<String> {
+    let paths: Vec<&(String, u64)> = files.iter().filter(|(relative_path, _)| {
+        Path::new(relative_path).file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| name.eq_ignore_ascii_case("Package.resolved"))
+            .unwrap_or(false)
+    }).collect();
+    if paths.is_empty() {
+        return None;
+    }
+
+    let mut output = String::from("Swift / SwiftPM Package.resolved checks (read-only, schema versions 1–3):\n");
+    for (relative_path, listed_size) in paths.iter().take(MAX_SWIFT_RESOLVED_MANIFESTS) {
+        if *listed_size > MAX_VSCODE_FILE_READ_BYTES {
+            output.push_str(&format!("{relative_path}: skipped (over the 16 KiB lockfile limit).\n"));
+            continue;
+        }
+        let resolved = match resolve_vscode_file_path(project, relative_path) {
+            Ok(path) => path,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: skipped (path failed safe resolution).\n"));
+                continue;
+            }
+        };
+        let bytes = match read_vscode_file_bounded(
+            &resolved, MAX_VSCODE_FILE_READ_BYTES, "Swift Package.resolved lockfile"
+        ) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: skipped (bounded read failed).\n"));
+                continue;
+            }
+        };
+        let content = match String::from_utf8(bytes) {
+            Ok(content) if !content.chars().any(|character|
+                character == '\0' || (character.is_control() && character != '\n' && character != '\r' && character != '\t')
+            ) => content,
+            _ => {
+                output.push_str(&format!("{relative_path}: skipped (not safe UTF-8 text).\n"));
+                continue;
+            }
+        };
+        if contains_vscode_secret_marker(&content) {
+            output.push_str(&format!("{relative_path}: skipped (sensitive token pattern detected).\n"));
+            continue;
+        }
+        let (count, identities) = match parse_swift_package_resolved(&content) {
+            Ok(value) => value,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: unsupported or malformed SwiftPM lockfile JSON; contents withheld.\n"));
+                continue;
+            }
+        };
+        let labels: std::collections::BTreeSet<&str> = identities.iter()
+            .filter_map(|identity| swift_package_label(identity))
+            .collect();
+        let summary = if labels.is_empty() {
+            "none recognized".to_string()
+        } else {
+            labels.into_iter().collect::<Vec<_>>().join(", ")
+        };
+        output.push_str(&format!(
+            "{relative_path}: {count} resolved package pin(s) • Swift ecosystem: {summary}. Package identities, repository locations, revisions, branches and versions were not returned.\n"
+        ));
+    }
+    if paths.len() > MAX_SWIFT_RESOLVED_MANIFESTS {
+        output.push_str(&format!(
+            "{} additional Package.resolved file(s) omitted by the {}-manifest cap.\n",
+            paths.len() - MAX_SWIFT_RESOLVED_MANIFESTS,
+            MAX_SWIFT_RESOLVED_MANIFESTS
+        ));
+    }
     Some(output)
 }
 
@@ -3272,6 +3516,11 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     } else {
         None
     };
+    let swift_package_resolved_summary = if is_ide_workspace {
+        inspect_swift_package_resolved_manifests(&project, &files)
+    } else {
+        None
+    };
     let python_requirements_summary = if is_ide_workspace {
         inspect_python_requirements_files(&project, &files)
     } else {
@@ -3320,6 +3569,7 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
             "gemfile.lock" => Some("Ruby / Bundler"),
             "composer.json" => Some("PHP / Composer"),
             "packages.lock.json" => Some(".NET / NuGet"),
+            "package.resolved" => Some("Swift / SwiftPM"),
             "pubspec.yaml" => Some("Dart / Flutter"),
             _ => None,
         };
@@ -3375,7 +3625,7 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     let creative_file = matches!(adapter_id.as_str(), "blender" | "krita" | "gimp" | "inkscape" | "audacity");
     let inspection_mode = if creative_file {
         "bounded 4 KiB file-header check"
-    } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || gemfile_lock_summary.is_some() || nuget_lock_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() {
+    } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || gemfile_lock_summary.is_some() || nuget_lock_summary.is_some() || swift_package_resolved_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() {
         "bounded ecosystem manifest checks plus metadata"
     } else {
         "metadata only; file contents not read"
@@ -3417,6 +3667,10 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
         output.push_str("\n");
         output.push_str(summary);
     }
+    if let Some(summary) = &swift_package_resolved_summary {
+        output.push_str("\n");
+        output.push_str(summary);
+    }
     if let Some(summary) = &python_requirements_summary {
         output.push_str("\n");
         output.push_str(summary);
@@ -3443,8 +3697,8 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     }
     output.push_str(if creative_file {
         "\nChecks: owner-approved document path; only a bounded file header signature was read; no document content was parsed, edited, uploaded or executed.\n"
-    } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || gemfile_lock_summary.is_some() || nuget_lock_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() {
-        "\nChecks: owner-approved project path; metadata scan plus at most three package.json, three composer.json, three pubspec.yaml, three Gemfile.lock, three packages.lock.json, three requirements*.txt, three pyproject.toml, three go.mod, three Cargo.toml, three pom.xml and three Gradle build script reads, each capped at 16 KiB. Only bounded JSON/Composer/pubspec YAML/Bundler/NuGet lockfiles/TOML/Go/Cargo/Maven/Gradle dependency declarations, package identifiers, declaration counts and fixed framework labels were inspected; values, script bodies, versions, module paths, artifact IDs, dependency coordinates, Composer package names, Ruby gem names, NuGet package IDs and dependency constraints were not returned. No package installation, build or project command was run.\n"
+    } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || gemfile_lock_summary.is_some() || nuget_lock_summary.is_some() || swift_package_resolved_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() {
+        "\nChecks: owner-approved project path; metadata scan plus at most three package.json, three composer.json, three pubspec.yaml, three Gemfile.lock, three packages.lock.json, three Package.resolved, three requirements*.txt, three pyproject.toml, three go.mod, three Cargo.toml, three pom.xml and three Gradle build script reads, each capped at 16 KiB. Only bounded JSON/Composer/pubspec YAML/Bundler/NuGet and SwiftPM lockfiles/TOML/Go/Cargo/Maven/Gradle dependency declarations, package identifiers, declaration counts and fixed framework labels were inspected; values, script bodies, versions, module paths, artifact IDs, dependency coordinates, Composer package names, Ruby gem names, NuGet package IDs, Swift package identities/locations/revisions and dependency constraints were not returned. No package installation, build or project command was run.\n"
     } else {
         "\nChecks: owner-approved project path; bounded metadata scan; symlinks and generated/dependency paths skipped; no source contents read and no build or project commands executed.\n"
     });
@@ -6325,6 +6579,86 @@ dependency_overrides:
         let _=fs::remove_dir_all(root);let _=fs::remove_dir_all(outside);
     }
 
+
+    #[test]
+    fn swift_package_resolved_parser_recognizes_schema_versions_one_two_and_three() {
+        let legacy = r#"{"version":1,"object":{"pins":[{"package":"swift-log","repositoryURL":"https://example.invalid/swift-log","state":{"revision":"0123456789abcdef0123456789abcdef01234567","version":"1.5.0","branch":null}}]}}"#;
+        let current = r#"{"version":2,"pins":[{"identity":"swift-collections","kind":"remoteSourceControl","location":"https://example.invalid/swift-collections","state":{"revision":"0123456789abcdef0123456789abcdef01234567","version":"1.1.0","branch":null}}]}"#;
+        let latest = r#"{"version":3,"originHash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","pins":[{"identity":"swift-nio","kind":"remoteSourceControl","location":"https://example.invalid/swift-nio","state":{"revision":"0123456789abcdef0123456789abcdef01234567","version":"2.65.0","branch":null}}]}"#;
+        let (legacy_count, legacy_names) = parse_swift_package_resolved(legacy).unwrap();
+        let (current_count, current_names) = parse_swift_package_resolved(current).unwrap();
+        let (latest_count, latest_names) = parse_swift_package_resolved(latest).unwrap();
+        assert_eq!(legacy_count, 1);
+        assert_eq!(current_count, 1);
+        assert_eq!(latest_count, 1);
+        assert!(legacy_names.contains("swift-log"));
+        assert!(current_names.contains("swift-collections"));
+        assert!(latest_names.contains("swift-nio"));
+    }
+
+    #[test]
+    fn swift_package_resolved_parser_rejects_unknown_schemas_and_unsafe_pin_shapes() {
+        assert!(parse_swift_package_resolved(r#"{"version":4,"pins":[]}"#).is_err());
+        assert!(parse_swift_package_resolved(r#"{"version":2,"pins":{}}"#).is_err());
+        assert!(parse_swift_package_resolved(r#"{"version":2,"pins":[{"identity":"../private","kind":"remoteSourceControl","location":"https://example.invalid/x","state":{"version":"1.0.0"}}]}"#).is_err());
+        assert!(parse_swift_package_resolved(r#"{"version":2,"pins":[{"identity":"safe-name","kind":"unknown","location":"https://example.invalid/x","state":{"version":"1.0.0"}}]}"#).is_err());
+        assert!(parse_swift_package_resolved(r#"{"version":2,"pins":[{"identity":"safe-name","kind":"remoteSourceControl","location":"https://example.invalid/x","state":{"revision":"not-a-revision"}}]}"#).is_err());
+        assert!(parse_swift_package_resolved(r#"{"version":3,"originHash":"bad","pins":[]}"#).is_err());
+    }
+
+    #[test]
+    fn swift_package_resolved_inspector_withholds_private_names_locations_revisions_and_versions() {
+        let root = temp_root("swift-package-resolved-private");
+        let project = root.join("workspace");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(
+            project.join("Package.resolved"),
+            r#"{"version":3,"originHash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","pins":[{"identity":"swift-log","kind":"remoteSourceControl","location":"https://private.example/SwiftLog.git","state":{"revision":"0123456789abcdef0123456789abcdef01234567","version":"1.5.0"}},{"identity":"acme-private-package","kind":"remoteSourceControl","location":"https://private.example/acme.git","state":{"revision":"abcdef0123456789abcdef0123456789abcdef01","branch":"feature/private"}}]}"#,
+        ).unwrap();
+        let files = collect_vscode_workspace_metadata(&project).unwrap().0;
+        assert!(files.iter().any(|(path, _)| path == "Package.resolved"));
+        let summary = inspect_swift_package_resolved_manifests(&project, &files).unwrap();
+        assert!(summary.contains("Swift Log"));
+        assert!(summary.contains("2 resolved package pin(s)"));
+        for private_value in [
+            "acme-private-package", "private.example", "0123456789abcdef0123456789abcdef01234567",
+            "1.5.0", "feature/private", "originHash",
+        ] {
+            assert!(!summary.contains(private_value));
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn swift_package_resolved_inspector_rejects_oversized_and_symlinked_lockfiles() {
+        let root = temp_root("swift-package-resolved-bounds");
+        let project = root.join("workspace");
+        let outside = temp_root("swift-package-resolved-outside");
+        fs::create_dir_all(&project).unwrap();
+        let manifest = project.join("Package.resolved");
+        fs::write(&manifest, vec![b'a'; MAX_VSCODE_FILE_READ_BYTES as usize + 1]).unwrap();
+        let files = vec![("Package.resolved".to_string(), fs::metadata(&manifest).unwrap().len())];
+        assert!(inspect_swift_package_resolved_manifests(&project, &files).unwrap()
+            .contains("over the 16 KiB lockfile limit"));
+        #[cfg(unix)] {
+            use std::os::unix::fs::symlink;
+            fs::write(
+                outside.join("Package.resolved"),
+                r#"{"version":2,"pins":[{"identity":"swift-log","kind":"remoteSourceControl","location":"https://example.invalid/swift-log","state":{"revision":"0123456789abcdef0123456789abcdef01234567"}}]}"#,
+            ).unwrap();
+            fs::remove_file(&manifest).unwrap();
+            symlink(outside.join("Package.resolved"), &manifest).unwrap();
+            let files = vec![(
+                "Package.resolved".to_string(),
+                fs::metadata(outside.join("Package.resolved")).unwrap().len(),
+            )];
+            assert!(inspect_swift_package_resolved_manifests(&project, &files).unwrap()
+                .contains("path failed safe resolution"));
+        }
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(outside);
+    }
+
     #[test]
     fn python_requirements_inspector_recognizes_fixed_framework_names_without_returning_versions_or_private_names() {
         let root = temp_root("python-requirements");
@@ -6959,6 +7293,7 @@ dependency_overrides:
         assert!(include_vscode_inspection_file("pubspec.yaml"));
         assert!(include_vscode_inspection_file("Gemfile.lock"));
         assert!(include_vscode_inspection_file("packages.lock.json"));
+        assert!(include_vscode_inspection_file("Package.resolved"));
         assert!(include_vscode_inspection_file("build.gradle"));
         assert!(include_vscode_inspection_file("build.gradle.kts"));
         assert!(include_vscode_inspection_file("app.iml"));
