@@ -1576,6 +1576,8 @@ fn parse_toml_dependency_array(
     first_line_remainder: &str
 ) -> Result<(Vec<String>, usize), ()> {
     let mut values = Vec::new();
+    let mut have_value = false;
+    let mut after_comma = false;
     for line_index in start_line..lines.len().min(512) {
         let line = if line_index == start_line {
             first_line_remainder
@@ -1584,19 +1586,31 @@ fn parse_toml_dependency_array(
         };
         let mut characters = line.char_indices().peekable();
         while let Some((_, character)) = characters.next() {
-            if character.is_whitespace() || character == ',' {
+            if character.is_whitespace() {
                 continue;
             }
             if character == '#' {
                 break;
             }
             if character == ']' {
-                if characters.any(|(_, trailing)| !trailing.is_whitespace() && trailing != '#') {
+                let trailing: String = characters.map(|(_, item)| item).collect();
+                let trailing = trailing.trim_start();
+                if !trailing.is_empty() && !trailing.starts_with('#') {
                     return Err(());
                 }
                 return Ok((values, line_index));
             }
+            if character == ',' {
+                if !have_value || after_comma {
+                    return Err(());
+                }
+                after_comma = true;
+                continue;
+            }
             if character != '"' && character != '\'' {
+                return Err(());
+            }
+            if have_value && !after_comma {
                 return Err(());
             }
             let delimiter = character;
@@ -1621,6 +1635,8 @@ fn parse_toml_dependency_array(
                 }
             }
             values.push(value);
+            have_value = true;
+            after_comma = false;
         }
     }
     Err(())
@@ -4649,6 +4665,8 @@ mod tests {
     fn pyproject_dependency_parser_rejects_non_string_arrays_and_duplicate_project_dependencies() {
         assert!(parse_pep621_dependency_arrays("[project]\ndependencies = [{ include = \"secret\" }]\n").is_err());
         assert!(parse_pep621_dependency_arrays("[project]\ndependencies = [\"Django\"]\ndependencies = [\"Flask\"]\n").is_err());
+        assert!(parse_pep621_dependency_arrays("[project]\ndependencies = [\"Django\" \"Flask\"]\n").is_err());
+        assert_eq!(parse_pep621_dependency_arrays("[project]\ndependencies = [\"Django\"] # allowed comment\n").unwrap().1, 1);
         assert_eq!(
             parse_pep621_dependency_arrays("[project]\ndependencies = [\"Django>=5\"]\n").unwrap().1,
             1
