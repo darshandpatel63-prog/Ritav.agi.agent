@@ -2621,10 +2621,17 @@ fn validate_pipfile_lock_string(
 }
 
 fn validate_pipfile_lock_metadata(meta: &serde_json::Map<String, serde_json::Value>) -> Result<(), ()> {
+    const META_KEYS: &[&str] = &["hash", "pipfile-spec", "requires", "sources"];
+    if meta.keys().any(|key| !META_KEYS.contains(&key.as_str())) {
+        return Err(());
+    }
     if meta.get("pipfile-spec").and_then(serde_json::Value::as_u64) != Some(6) {
         return Err(());
     }
     let hash = meta.get("hash").and_then(serde_json::Value::as_object).ok_or(())?;
+    if hash.keys().any(|key| key != "sha256") {
+        return Err(());
+    }
     let digest = hash.get("sha256").and_then(serde_json::Value::as_str).ok_or(())?;
     if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(());
@@ -2657,6 +2664,9 @@ fn validate_pipfile_lock_metadata(meta: &serde_json::Map<String, serde_json::Val
         }
         for source in sources {
             let source = source.as_object().ok_or(())?;
+            if source.keys().any(|key| !["name", "url", "verify_ssl"].contains(&key.as_str())) {
+                return Err(());
+            }
             let _ = validate_pipfile_lock_string(source, "name", 128, true)?;
             let _ = validate_pipfile_lock_string(source, "url", 2_048, true)?;
             if let Some(verify_ssl) = source.get("verify_ssl") {
