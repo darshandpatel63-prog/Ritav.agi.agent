@@ -2422,7 +2422,7 @@ fn npm_lock_package_label(name: &str) -> Option<&'static str> {
         ("vue", "Vue"),
         ("zod", "Zod"),
     ];
-    KNOWN.iter().find_map(|(name, label)| (*name == name).then_some(*label))
+    KNOWN.iter().find_map(|(known, label)| (*known == name).then_some(*label))
 }
 
 fn inspect_npm_package_lock_manifests(
