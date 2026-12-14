@@ -48,7 +48,7 @@ pub struct DesktopAdapterInfo {
     pub version: &'static str,
 }
 
-const ADAPTER_VERSION: &str = "1.24.0";
+const ADAPTER_VERSION: &str = "1.25.0";
 const BLENDER_EXTENSIONS: &[&str] = &["blend"];
 const KRITA_EXTENSIONS: &[&str] = &["kra", "ora"];
 const GIMP_EXTENSIONS: &[&str] = &["xcf"];
@@ -2319,7 +2319,73 @@ fn validate_npm_lock_optional_bool(
     }
 }
 
-/// Reads only package-lock v2/v3's installed-package map. Package names and
+
+const MAX_NPM_LOCK_V1_DEPTH: usize = 32;
+
+/// Walks npm lockfile v1's nested dependency tree without executing npm.
+/// A global record cap and strict recursion limit bound memory and stack use.
+fn collect_npm_lock_v1_dependency_tree(
+    dependencies: &serde_json::Map<String, serde_json::Value>,
+    depth: usize,
+    package_count: &mut usize,
+    names: &mut std::collections::BTreeSet<String>,
+) -> Result<(), ()> {
+    if depth == 0 || depth > MAX_NPM_LOCK_V1_DEPTH
+        || dependencies.len() > MAX_NPM_LOCK_PACKAGES
+    {
+        return Err(());
+    }
+    for (raw_name, package) in dependencies {
+        let identity = normalize_npm_lock_package_identity(raw_name).ok_or(())?;
+        let package_object = package.as_object().ok_or(())?;
+        let version = package_object.get("version")
+            .and_then(serde_json::Value::as_str).ok_or(())?;
+        if version.is_empty() || version.len() > 128
+            || version.chars().any(|character| character.is_control())
+        {
+            return Err(());
+        }
+        for (key, maximum) in [("resolved", 2_048usize), ("integrity", 512usize)] {
+            if let Some(value) = package_object.get(key) {
+                let text = value.as_str().ok_or(())?;
+                if text.is_empty() || text.len() > maximum
+                    || text.chars().any(|character| character.is_control())
+                {
+                    return Err(());
+                }
+            }
+        }
+        for flag in ["dev", "optional", "bundled"] {
+            let _ = validate_npm_lock_optional_bool(package, flag)?;
+        }
+        validate_npm_lock_dependency_map(package, "requires")?;
+
+        *package_count = (*package_count).saturating_add(1);
+        if *package_count > MAX_NPM_LOCK_PACKAGES {
+            return Err(());
+        }
+        names.insert(identity);
+
+        if let Some(nested) = package_object.get("dependencies") {
+            let nested = nested.as_object().ok_or(())?;
+            collect_npm_lock_v1_dependency_tree(nested, depth + 1, package_count, names)?;
+        }
+    }
+    Ok(())
+}
+
+fn parse_npm_package_lock_v1(
+    root: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(usize, std::collections::BTreeSet<String>), ()> {
+    let dependencies = root.get("dependencies")
+        .and_then(serde_json::Value::as_object).ok_or(())?;
+    let mut package_count = 0usize;
+    let mut names = std::collections::BTreeSet::new();
+    collect_npm_lock_v1_dependency_tree(dependencies, 1, &mut package_count, &mut names)?;
+    Ok((package_count, names))
+}
+
+/// Reads only package-lock v1's nested tree or v2/v3's installed-package map. Package names and
 /// resolved sources are used for validation/allowlist matching but never returned.
 fn parse_npm_package_lock(
     content: &str,
@@ -2333,6 +2399,9 @@ fn parse_npm_package_lock(
     let root = manifest.as_object().ok_or(())?;
     let lockfile_version = root.get("lockfileVersion")
         .and_then(serde_json::Value::as_u64).ok_or(())?;
+    if lockfile_version == 1 {
+        return parse_npm_package_lock_v1(root);
+    }
     if !matches!(lockfile_version, 2 | 3) {
         return Err(());
     }
@@ -2439,7 +2508,7 @@ fn inspect_npm_package_lock_manifests(
         return None;
     }
 
-    let mut output = String::from("npm package-lock.json checks (read-only, lockfile v2/v3):\n");
+    let mut output = String::from("npm package-lock.json checks (read-only, lockfile v1/v2/v3):\n");
     for (relative_path, listed_size) in paths.iter().take(MAX_NPM_LOCK_MANIFESTS) {
         if *listed_size > MAX_VSCODE_FILE_READ_BYTES {
             output.push_str(&format!("{relative_path}: skipped (over the 16 KiB lockfile limit).\n"));
@@ -2477,7 +2546,7 @@ fn inspect_npm_package_lock_manifests(
         let (count, names) = match parse_npm_package_lock(&content) {
             Ok(value) => value,
             Err(_) => {
-                output.push_str(&format!("{relative_path}: unsupported or malformed npm lockfile JSON; contents withheld.\n"));
+                output.push_str(&format!("{relative_path}: unsupported or malformed npm lockfile v1/v2/v3 JSON; contents withheld.\n"));
                 continue;
             }
         };
@@ -7030,6 +7099,78 @@ dependency_overrides:
         }
         let _ = fs::remove_dir_all(root);
         let _ = fs::remove_dir_all(outside);
+    }
+
+
+    #[test]
+    fn npm_package_lock_v1_parser_recognizes_nested_and_scoped_dependencies() {
+        let content = r#"{"name":"private-root","version":"1.0.0","lockfileVersion":1,"requires":true,"dependencies":{"react":{"version":"18.2.0","resolved":"https://registry.example/react.tgz","integrity":"sha512-secret","requires":{"loose-envify":"^1.1.0"},"dependencies":{"loose-envify":{"version":"1.4.0"}}},"@types/node":{"version":"20.1.0","dev":true},"alpha":{"version":"3.0.0","dependencies":{"@scope/beta":{"version":"2.2.0","optional":true}}}}}"#;
+        let manifest: serde_json::Value = serde_json::from_str(content).unwrap();
+        let root = manifest.as_object().unwrap();
+        let (count, names) = parse_npm_package_lock_v1(root).unwrap();
+        assert_eq!(count, 5);
+        assert!(names.contains("react"));
+        assert!(names.contains("loose-envify"));
+        assert!(names.contains("@types/node"));
+        assert!(names.contains("alpha"));
+        assert!(names.contains("@scope/beta"));
+    }
+
+    #[test]
+    fn npm_package_lock_v1_dispatch_and_parser_rejects_bad_nested_shapes() {
+        let valid = r#"{"lockfileVersion":1,"dependencies":{"react":{"version":"18.2.0"}}}"#;
+        assert_eq!(parse_npm_package_lock(valid).unwrap().0, 1);
+        assert!(parse_npm_package_lock(r#"{"lockfileVersion":1,"dependencies":[]}"#).is_err());
+        assert!(parse_npm_package_lock(r#"{"lockfileVersion":1,"dependencies":{"bad/name":{"version":"1.0.0"}}}"#).is_err());
+        assert!(parse_npm_package_lock(r#"{"lockfileVersion":1,"dependencies":{"react":{"version":12}}}"#).is_err());
+        assert!(parse_npm_package_lock(r#"{"lockfileVersion":1,"dependencies":{"react":{"version":"1.0.0","requires":{"bad/name":"^1"}}}}"#).is_err());
+        assert!(parse_npm_package_lock(r#"{"lockfileVersion":1,"dependencies":{"react":{"version":"1.0.0","dependencies":[]}}}"#).is_err());
+    }
+
+    #[test]
+    fn npm_package_lock_v1_parser_rejects_excessive_depth_and_package_count() {
+        let mut deep = serde_json::json!({"version":"1.0.0"});
+        for index in 0..=MAX_NPM_LOCK_V1_DEPTH {
+            let mut nested = serde_json::Map::new();
+            nested.insert(format!("level-{index}"), deep);
+            let mut package = serde_json::Map::new();
+            package.insert("version".to_string(), serde_json::Value::String("1.0.0".to_string()));
+            package.insert("dependencies".to_string(), serde_json::Value::Object(nested));
+            deep = serde_json::Value::Object(package);
+        }
+        let mut root_dependencies = serde_json::Map::new();
+        root_dependencies.insert("root-package".to_string(), deep);
+        let mut deep_count = 0usize;
+        let mut deep_names = std::collections::BTreeSet::new();
+        assert!(collect_npm_lock_v1_dependency_tree(
+            &root_dependencies, 1, &mut deep_count, &mut deep_names
+        ).is_err());
+
+        let many: serde_json::Map<String, serde_json::Value> = (0..=MAX_NPM_LOCK_PACKAGES)
+            .map(|index| (format!("package-{index}"), serde_json::json!({"version":"1.0.0"})))
+            .collect();
+        let mut count = 0usize;
+        let mut names = std::collections::BTreeSet::new();
+        assert!(collect_npm_lock_v1_dependency_tree(&many, 1, &mut count, &mut names).is_err());
+    }
+
+    #[test]
+    fn npm_package_lock_v1_inspector_withholds_private_tree_names_versions_and_sources() {
+        let root = temp_root("npm-package-lock-v1-private");
+        let project = root.join("workspace");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(
+            project.join("package-lock.json"),
+            r#"{"name":"secret-root-project","lockfileVersion":1,"dependencies":{"react":{"version":"18.2.0","resolved":"https://private.example/react.tgz","integrity":"sha512-private","dependencies":{"acme-internal":{"version":"9.9.9"}}}}}"#,
+        ).unwrap();
+        let files = collect_vscode_workspace_metadata(&project).unwrap().0;
+        let summary = inspect_npm_package_lock_manifests(&project, &files).unwrap();
+        assert!(summary.contains("React"));
+        assert!(summary.contains("2 installed package record(s)"));
+        for value in ["secret-root-project", "acme-internal", "18.2.0", "9.9.9", "private.example", "sha512-private"] {
+            assert!(!summary.contains(value));
+        }
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
