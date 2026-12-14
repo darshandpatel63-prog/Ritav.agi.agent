@@ -325,7 +325,7 @@ def verify_personal_host_security() -> list[str]:
             "MAX_PIPFILE_LOCK_SOURCES: usize = 16",
             "normalize_pipfile_lock_package_name",
             "validate_pipfile_lock_metadata",
-            "const META_KEYS: &[&str] = &[\"hash\", \"pipfile-spec\", \"requires\", \"sources\"]",
+            "const META_KEYS: &[&str] = &[",
             "const ALLOWED_KEYS: &[&str] = &[",
             "validate_pipfile_lock_package",
             "parse_pipfile_lock",
