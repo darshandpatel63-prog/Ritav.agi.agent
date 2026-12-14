@@ -48,7 +48,7 @@ pub struct DesktopAdapterInfo {
     pub version: &'static str,
 }
 
-const ADAPTER_VERSION: &str = "1.25.0";
+const ADAPTER_VERSION: &str = "1.26.0";
 const BLENDER_EXTENSIONS: &[&str] = &["blend"];
 const KRITA_EXTENSIONS: &[&str] = &["kra", "ora"];
 const GIMP_EXTENSIONS: &[&str] = &["xcf"];
@@ -812,7 +812,7 @@ fn include_vscode_inspection_file(name: &str) -> bool {
        lower.contains("service-account")||lower.contains("firebase-adminsdk")||
        matches!(lower.as_str(),".netrc"|".npmrc"|".pypirc"|"id_rsa"|"id_ed25519"|"gradle.properties"|"local.properties"|"application.properties"|"settings.xml")||
        [".pem",".key",".p12",".pfx",".jks",".keystore"].iter().any(|suffix|lower.ends_with(*suffix)){return false;}
-    if lower=="gemfile.lock"||lower=="package.resolved"||lower=="package-lock.json"{return true;}
+    if lower=="gemfile.lock"||lower=="package.resolved"||lower=="package-lock.json"||lower=="pipfile.lock"{return true;}
     let extension=Path::new(name).extension().and_then(|v|v.to_str()).map(|v|v.to_ascii_lowercase());
     matches!(extension.as_deref(),Some("rs"|"kt"|"kts"|"java"|"py"|"js"|"jsx"|"ts"|"tsx"|"mjs"|"cjs"|"go"|"mod"|"rb"|"php"|"swift"|"c"|"h"|"cc"|"cpp"|"hpp"|"cs"|"html"|"css"|"scss"|"sass"|"vue"|"svelte"|"json"|"jsonc"|"md"|"txt"|"yaml"|"yml"|"toml"|"xml"|"gradle"|"properties"|"sql"|"graphql"|"gql"|"sh"|"ps1"|"bat"|"cmd"|"dart"|"iml"|"sln"|"slnx"|"csproj"|"gd"|"gdshader"|"tscn"|"tres"|"shader"|"compute"|"hlsl"|"cginc"|"asmdef"|"asset"|"ex"|"exs"|"erl"|"hs"|"lua"|"tf"|"proto"|"ipynb"))||
         matches!(lower.as_str(),"dockerfile"|"makefile"|"justfile"|"license"|"readme")
@@ -2573,6 +2573,331 @@ fn inspect_npm_package_lock_manifests(
 }
 
 
+
+const MAX_PIPFILE_LOCK_FILES: usize = 3;
+const MAX_PIPFILE_LOCK_CATEGORIES: usize = 16;
+const MAX_PIPFILE_LOCK_PACKAGES: usize = 512;
+const MAX_PIPFILE_LOCK_HASHES: usize = 32;
+const MAX_PIPFILE_LOCK_SOURCES: usize = 16;
+
+fn normalize_pipfile_lock_package_name(raw: &str) -> Option<String> {
+    let name = raw.trim();
+    if name.is_empty() || name.len() > 128
+        || !name.bytes().all(|byte|
+            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
+        )
+    {
+        return None;
+    }
+    let normalized = normalize_python_requirement_name(name);
+    if normalized.is_empty()
+        || normalized.len() > 128
+        || !normalized.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        || normalized.starts_with('-')
+        || normalized.ends_with('-')
+    {
+        return None;
+    }
+    Some(normalized)
+}
+
+fn validate_pipfile_lock_string(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    maximum: usize,
+    required: bool,
+) -> Result<Option<String>, ()> {
+    match object.get(key) {
+        Some(serde_json::Value::String(value))
+            if !value.is_empty()
+                && value.len() <= maximum
+                && !value.chars().any(|character| character.is_control()) =>
+        {
+            Ok(Some(value.clone()))
+        }
+        None if !required => Ok(None),
+        _ => Err(()),
+    }
+}
+
+fn validate_pipfile_lock_metadata(meta: &serde_json::Map<String, serde_json::Value>) -> Result<(), ()> {
+    if meta.get("pipfile-spec").and_then(serde_json::Value::as_u64) != Some(6) {
+        return Err(());
+    }
+    let hash = meta.get("hash").and_then(serde_json::Value::as_object).ok_or(())?;
+    let digest = hash.get("sha256").and_then(serde_json::Value::as_str).ok_or(())?;
+    if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(());
+    }
+
+    if let Some(requires) = meta.get("requires") {
+        let requires = requires.as_object().ok_or(())?;
+        if requires.len() > 16 {
+            return Err(());
+        }
+        for (key, value) in requires {
+            if key.is_empty() || key.len() > 64
+                || !key.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+            {
+                return Err(());
+            }
+            let value = value.as_str().ok_or(())?;
+            if value.is_empty() || value.len() > 128
+                || value.chars().any(|character| character.is_control())
+            {
+                return Err(());
+            }
+        }
+    }
+
+    if let Some(sources) = meta.get("sources") {
+        let sources = sources.as_array().ok_or(())?;
+        if sources.len() > MAX_PIPFILE_LOCK_SOURCES {
+            return Err(());
+        }
+        for source in sources {
+            let source = source.as_object().ok_or(())?;
+            let _ = validate_pipfile_lock_string(source, "name", 128, true)?;
+            let _ = validate_pipfile_lock_string(source, "url", 2_048, true)?;
+            if let Some(verify_ssl) = source.get("verify_ssl") {
+                if !verify_ssl.is_boolean() {
+                    return Err(());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_pipfile_lock_package(
+    package: &serde_json::Value,
+) -> Result<(), ()> {
+    let object = package.as_object().ok_or(())?;
+    const ALLOWED_KEYS: &[&str] = &[
+        "version", "hashes", "index", "markers", "extras",
+        "git", "hg", "svn", "bzr", "ref", "subdirectory",
+        "path", "file", "editable",
+    ];
+    if object.keys().any(|key| !ALLOWED_KEYS.contains(&key.as_str())) {
+        return Err(());
+    }
+    let version = validate_pipfile_lock_string(object, "version", 128, false)?;
+    let mut source_count = 0usize;
+    for key in ["git", "hg", "svn", "bzr", "path", "file"] {
+        if validate_pipfile_lock_string(object, key, 2_048, false)?.is_some() {
+            source_count += 1;
+        }
+    }
+    if source_count > 1 || (version.is_none() && source_count == 0) {
+        return Err(());
+    }
+    for key in ["index", "markers", "ref", "subdirectory"] {
+        let maximum = if key == "markers" { 512 } else { 256 };
+        let _ = validate_pipfile_lock_string(object, key, maximum, false)?;
+    }
+    if let Some(editable) = object.get("editable") {
+        if !editable.is_boolean() {
+            return Err(());
+        }
+    }
+    if let Some(hashes) = object.get("hashes") {
+        let hashes = hashes.as_array().ok_or(())?;
+        if hashes.is_empty() || hashes.len() > MAX_PIPFILE_LOCK_HASHES {
+            return Err(());
+        }
+        for hash in hashes {
+            let hash = hash.as_str().ok_or(())?;
+            let Some(digest) = hash.strip_prefix("sha256:") else { return Err(()); };
+            if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err(());
+            }
+        }
+    }
+    if let Some(extras) = object.get("extras") {
+        let extras = extras.as_array().ok_or(())?;
+        if extras.len() > 32 {
+            return Err(());
+        }
+        for extra in extras {
+            let extra = extra.as_str().ok_or(())?;
+            if extra.is_empty() || extra.len() > 64
+                || !extra.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+            {
+                return Err(());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Recognizes a constrained Pipfile.lock pipfile-spec 6 JSON subset. Custom
+/// categories are accepted as package maps, but category/package data is never returned.
+fn parse_pipfile_lock(
+    content: &str,
+) -> Result<(usize, std::collections::BTreeSet<String>), ()> {
+    if content.len() > MAX_VSCODE_FILE_READ_BYTES as usize
+        || content.lines().take(513).count() > 512
+    {
+        return Err(());
+    }
+    let manifest: serde_json::Value = serde_json::from_str(content).map_err(|_| ())?;
+    let root = manifest.as_object().ok_or(())?;
+    let meta = root.get("_meta").and_then(serde_json::Value::as_object).ok_or(())?;
+    validate_pipfile_lock_metadata(meta)?;
+
+    if root.len() < 2 || root.len() > MAX_PIPFILE_LOCK_CATEGORIES + 1 {
+        return Err(());
+    }
+    let mut package_count = 0usize;
+    let mut names = std::collections::BTreeSet::new();
+    for (category, packages_value) in root {
+        if category == "_meta" {
+            continue;
+        }
+        if category.is_empty() || category.len() > 64
+            || !category.bytes().all(|byte|
+                byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
+            )
+        {
+            return Err(());
+        }
+        let packages = packages_value.as_object().ok_or(())?;
+        if packages.len() > MAX_PIPFILE_LOCK_PACKAGES {
+            return Err(());
+        }
+        let mut category_names = std::collections::BTreeSet::new();
+        for (raw_name, package) in packages {
+            let name = normalize_pipfile_lock_package_name(raw_name).ok_or(())?;
+            if !category_names.insert(name.clone()) {
+                return Err(());
+            }
+            validate_pipfile_lock_package(package)?;
+            package_count = package_count.saturating_add(1);
+            if package_count > MAX_PIPFILE_LOCK_PACKAGES {
+                return Err(());
+            }
+            names.insert(name);
+        }
+    }
+    Ok((package_count, names))
+}
+
+fn pipfile_lock_package_label(name: &str) -> Option<&'static str> {
+    const KNOWN: &[(&str, &str)] = &[
+        ("django", "Django"),
+        ("flask", "Flask"),
+        ("fastapi", "FastAPI"),
+        ("starlette", "Starlette"),
+        ("streamlit", "Streamlit"),
+        ("gradio", "Gradio"),
+        ("dash", "Plotly Dash"),
+        ("sanic", "Sanic"),
+        ("tornado", "Tornado"),
+        ("celery", "Celery"),
+        ("sqlalchemy", "SQLAlchemy"),
+        ("pydantic", "Pydantic"),
+        ("pytest", "pytest"),
+        ("numpy", "NumPy"),
+        ("pandas", "pandas"),
+        ("scipy", "SciPy"),
+        ("torch", "PyTorch"),
+        ("tensorflow", "TensorFlow"),
+        ("scikit-learn", "scikit-learn"),
+        ("jupyter", "Jupyter"),
+        ("jupyterlab", "JupyterLab"),
+        ("transformers", "Hugging Face Transformers"),
+        ("langchain", "LangChain"),
+        ("opencv-python", "OpenCV"),
+        ("pillow", "Pillow"),
+        ("requests", "Requests"),
+        ("httpx", "HTTPX"),
+        ("black", "Black"),
+        ("ruff", "Ruff"),
+        ("mypy", "mypy"),
+        ("uvicorn", "Uvicorn"),
+        ("gunicorn", "Gunicorn"),
+    ];
+    KNOWN.iter().find_map(|(known, label)| (*known == name).then_some(*label))
+}
+
+fn inspect_pipfile_lock_manifests(
+    project: &Path,
+    files: &[(String, u64)],
+) -> Option<String> {
+    let paths: Vec<&(String, u64)> = files.iter().filter(|(relative_path, _)| {
+        Path::new(relative_path).file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| name.eq_ignore_ascii_case("Pipfile.lock"))
+            .unwrap_or(false)
+    }).collect();
+    if paths.is_empty() {
+        return None;
+    }
+
+    let mut output = String::from("Python Pipenv Pipfile.lock checks (read-only, pipfile-spec 6):\n");
+    for (relative_path, listed_size) in paths.iter().take(MAX_PIPFILE_LOCK_FILES) {
+        if *listed_size > MAX_VSCODE_FILE_READ_BYTES {
+            output.push_str(&format!("{relative_path}: skipped (over the 16 KiB lockfile limit).\n"));
+            continue;
+        }
+        let resolved = match resolve_vscode_file_path(project, relative_path) {
+            Ok(path) => path,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: skipped (path failed safe resolution).\n"));
+                continue;
+            }
+        };
+        let bytes = match read_vscode_file_bounded(
+            &resolved, MAX_VSCODE_FILE_READ_BYTES, "Pipenv lockfile"
+        ) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: skipped (bounded read failed).\n"));
+                continue;
+            }
+        };
+        let content = match String::from_utf8(bytes) {
+            Ok(content) if !content.chars().any(|character|
+                character == '\0' || (character.is_control() && character != '\n' && character != '\r' && character != '\t')
+            ) => content,
+            _ => {
+                output.push_str(&format!("{relative_path}: skipped (not safe UTF-8 text).\n"));
+                continue;
+            }
+        };
+        if contains_vscode_secret_marker(&content) {
+            output.push_str(&format!("{relative_path}: skipped (sensitive token pattern detected).\n"));
+            continue;
+        }
+        let (count, names) = match parse_pipfile_lock(&content) {
+            Ok(value) => value,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: unsupported or malformed Pipfile.lock JSON subset; contents withheld.\n"));
+                continue;
+            }
+        };
+        let labels: std::collections::BTreeSet<&str> = names.iter()
+            .filter_map(|name| pipfile_lock_package_label(name))
+            .collect();
+        let summary = if labels.is_empty() {
+            "none recognized".to_string()
+        } else {
+            labels.into_iter().collect::<Vec<_>>().join(", ")
+        };
+        output.push_str(&format!(
+            "{relative_path}: {count} locked package declaration(s) • Python tools/frameworks: {summary}. Package names, versions, hashes, indexes, markers and source locations were not returned.\n"
+        ));
+    }
+    if paths.len() > MAX_PIPFILE_LOCK_FILES {
+        output.push_str(&format!(
+            "{} additional Pipfile.lock file(s) omitted by the {}-file cap.\n",
+            paths.len() - MAX_PIPFILE_LOCK_FILES,
+            MAX_PIPFILE_LOCK_FILES
+        ));
+    }
+    Some(output)
+}
+
 const MAX_PYTHON_REQUIREMENT_FILES: usize = 3;
 
 fn normalize_python_requirement_name(raw: &str) -> String {
@@ -3881,6 +4206,11 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     } else {
         None
     };
+    let pipfile_lock_summary = if is_ide_workspace {
+        inspect_pipfile_lock_manifests(&project, &files)
+    } else {
+        None
+    };
     let python_requirements_summary = if is_ide_workspace {
         inspect_python_requirements_files(&project, &files)
     } else {
@@ -3931,6 +4261,7 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
             "packages.lock.json" => Some(".NET / NuGet"),
             "package.resolved" => Some("Swift / SwiftPM"),
             "package-lock.json" => Some("JavaScript / npm"),
+            "pipfile.lock" => Some("Python / Pipenv"),
             "pubspec.yaml" => Some("Dart / Flutter"),
             _ => None,
         };
@@ -3986,7 +4317,7 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     let creative_file = matches!(adapter_id.as_str(), "blender" | "krita" | "gimp" | "inkscape" | "audacity");
     let inspection_mode = if creative_file {
         "bounded 4 KiB file-header check"
-    } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || gemfile_lock_summary.is_some() || nuget_lock_summary.is_some() || swift_package_resolved_summary.is_some() || npm_package_lock_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() {
+    } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || gemfile_lock_summary.is_some() || nuget_lock_summary.is_some() || swift_package_resolved_summary.is_some() || npm_package_lock_summary.is_some() || pipfile_lock_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() {
         "bounded ecosystem manifest checks plus metadata"
     } else {
         "metadata only; file contents not read"
@@ -4036,6 +4367,10 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
         output.push_str("\n");
         output.push_str(summary);
     }
+    if let Some(summary) = &pipfile_lock_summary {
+        output.push_str("\n");
+        output.push_str(summary);
+    }
     if let Some(summary) = &python_requirements_summary {
         output.push_str("\n");
         output.push_str(summary);
@@ -4063,7 +4398,7 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     output.push_str(if creative_file {
         "\nChecks: owner-approved document path; only a bounded file header signature was read; no document content was parsed, edited, uploaded or executed.\n"
     } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || gemfile_lock_summary.is_some() || nuget_lock_summary.is_some() || swift_package_resolved_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() {
-        "\nChecks: owner-approved project path; metadata scan plus at most three package.json, three composer.json, three pubspec.yaml, three Gemfile.lock, three packages.lock.json, three Package.resolved, three package-lock.json, three requirements*.txt, three pyproject.toml, three go.mod, three Cargo.toml, three pom.xml and three Gradle build script reads, each capped at 16 KiB. Only bounded JSON/Composer/pubspec YAML/Bundler/NuGet, SwiftPM and npm lockfiles/TOML/Go/Cargo/Maven/Gradle dependency declarations, package identifiers, declaration counts and fixed framework labels were inspected; values, script bodies, versions, module paths, artifact IDs, dependency coordinates, Composer package names, Ruby gem names, NuGet package IDs, Swift package identities/locations/revisions, npm package names/sources/integrity values and dependency constraints were not returned. No package installation, build or project command was run.\n"
+        "\nChecks: owner-approved project path; metadata scan plus at most three package.json, three composer.json, three pubspec.yaml, three Gemfile.lock, three packages.lock.json, three Package.resolved, three package-lock.json, three Pipfile.lock, three requirements*.txt, three pyproject.toml, three go.mod, three Cargo.toml, three pom.xml and three Gradle build script reads, each capped at 16 KiB. Only bounded JSON/Composer/pubspec YAML/Bundler/NuGet, SwiftPM, npm and Pipenv lockfiles/TOML/Go/Cargo/Maven/Gradle dependency declarations, package identifiers, declaration counts and fixed framework labels were inspected; values, script bodies, versions, module paths, artifact IDs, dependency coordinates, Composer package names, Ruby gem names, NuGet package IDs, Swift package identities/locations/revisions, npm package names/sources/integrity values, Pipenv package names/versions/hashes/indexes/source locations and dependency constraints were not returned. No package installation, build or project command was run.\n"
     } else {
         "\nChecks: owner-approved project path; bounded metadata scan; symlinks and generated/dependency paths skipped; no source contents read and no build or project commands executed.\n"
     });
@@ -7173,6 +7508,88 @@ dependency_overrides:
         let _ = fs::remove_dir_all(root);
     }
 
+
+    #[test]
+    fn pipfile_lock_parser_recognizes_default_develop_and_custom_categories() {
+        let content = r#"{
+            "_meta":{"hash":{"sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},"pipfile-spec":6,"requires":{"python_version":"3.11"},"sources":[{"name":"pypi","url":"https://pypi.org/simple","verify_ssl":true}]},
+            "default":{"Django":{"version":"==5.0.1","hashes":["sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"],"index":"pypi"},"sqlalchemy":{"version":"==2.0.0","markers":"python_version >= '3.9'"}},
+            "develop":{"pytest":{"version":"==8.0.0","hashes":["sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"]}},
+            "docs":{"sphinx":{"version":"==7.0.0"}}
+        }"#;
+        let (count, names) = parse_pipfile_lock(content).unwrap();
+        assert_eq!(count, 4);
+        assert!(names.contains("django"));
+        assert!(names.contains("sqlalchemy"));
+        assert!(names.contains("pytest"));
+        assert!(names.contains("sphinx"));
+    }
+
+    #[test]
+    fn pipfile_lock_parser_rejects_bad_spec_hash_categories_and_package_metadata() {
+        let valid_meta = r#""_meta":{"hash":{"sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},"pipfile-spec":6}"#;
+        let cases = [
+            format!("{{{valid_meta},\"default\":{{\"django\":{{\"version\":\"==5.0\"}}}},\"bad/category\":{{}}}}"),
+            format!("{{{valid_meta},\"default\":[]}}"),
+            format!("{{{valid_meta},\"default\":{{\"bad/name\":{{\"version\":\"==1\"}}}}}}"),
+            format!("{{{valid_meta},\"default\":{{\"django\":{{\"version\":5}}}}}}"),
+            format!("{{{valid_meta},\"default\":{{\"django\":{{\"version\":\"==5\",\"hashes\":[\"sha1:bad\"]}}}}}}"),
+            format!("{{{valid_meta},\"default\":{{\"django\":{{\"version\":\"==5\",\"unknown\":true}}}}}}"),
+        ];
+        for value in cases {
+            assert!(parse_pipfile_lock(&value).is_err());
+        }
+        let bad_spec = r#"{"_meta":{"hash":{"sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},"pipfile-spec":5},"default":{}}"#;
+        assert!(parse_pipfile_lock(bad_spec).is_err());
+    }
+
+    #[test]
+    fn pipfile_lock_inspector_withholds_private_names_versions_hashes_and_sources() {
+        let root = temp_root("pipfile-lock-private");
+        let project = root.join("workspace");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(
+            project.join("Pipfile.lock"),
+            r#"{"_meta":{"hash":{"sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},"pipfile-spec":6,"sources":[{"name":"private-index","url":"https://user:password@private.example/simple","verify_ssl":true}]},"default":{"Django":{"version":"==5.0.1","hashes":["sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"]},"acme-internal-package":{"version":"==9.9.9"}}}"#,
+        ).unwrap();
+        let files = collect_vscode_workspace_metadata(&project).unwrap().0;
+        assert!(files.iter().any(|(path, _)| path == "Pipfile.lock"));
+        let summary = inspect_pipfile_lock_manifests(&project, &files).unwrap();
+        assert!(summary.contains("Django"));
+        assert!(summary.contains("2 locked package declaration(s)"));
+        for value in ["acme-internal-package", "5.0.1", "9.9.9", "abcdef0123456789", "private.example", "user:password", "private-index"] {
+            assert!(!summary.contains(value));
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pipfile_lock_inspector_rejects_oversized_and_symlinked_lockfiles() {
+        let root = temp_root("pipfile-lock-bounds");
+        let project = root.join("workspace");
+        let outside = temp_root("pipfile-lock-outside");
+        fs::create_dir_all(&project).unwrap();
+        let manifest = project.join("Pipfile.lock");
+        fs::write(&manifest, vec![b'a'; MAX_VSCODE_FILE_READ_BYTES as usize + 1]).unwrap();
+        let files = vec![("Pipfile.lock".to_string(), fs::metadata(&manifest).unwrap().len())];
+        assert!(inspect_pipfile_lock_manifests(&project, &files).unwrap()
+            .contains("over the 16 KiB lockfile limit"));
+        #[cfg(unix)] {
+            use std::os::unix::fs::symlink;
+            fs::write(
+                outside.join("Pipfile.lock"),
+                r#"{"_meta":{"hash":{"sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},"pipfile-spec":6},"default":{"django":{"version":"==5.0.0"}}}"#,
+            ).unwrap();
+            fs::remove_file(&manifest).unwrap();
+            symlink(outside.join("Pipfile.lock"), &manifest).unwrap();
+            let files = vec![("Pipfile.lock".to_string(), fs::metadata(outside.join("Pipfile.lock")).unwrap().len())];
+            assert!(inspect_pipfile_lock_manifests(&project, &files).unwrap()
+                .contains("path failed safe resolution"));
+        }
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(outside);
+    }
+
     #[test]
     fn python_requirements_inspector_recognizes_fixed_framework_names_without_returning_versions_or_private_names() {
         let root = temp_root("python-requirements");
@@ -7809,6 +8226,7 @@ dependency_overrides:
         assert!(include_vscode_inspection_file("packages.lock.json"));
         assert!(include_vscode_inspection_file("Package.resolved"));
         assert!(include_vscode_inspection_file("package-lock.json"));
+        assert!(include_vscode_inspection_file("Pipfile.lock"));
         assert!(include_vscode_inspection_file("build.gradle"));
         assert!(include_vscode_inspection_file("build.gradle.kts"));
         assert!(include_vscode_inspection_file("app.iml"));
