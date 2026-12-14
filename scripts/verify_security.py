@@ -286,6 +286,24 @@ def verify_personal_host_security() -> list[str]:
             "swift_package_resolved_inspector_withholds_private_names_locations_revisions_and_versions",
             "swift_package_resolved_inspector_rejects_oversized_and_symlinked_lockfiles"
         ]),
+        "npm package-lock.json v2/v3 inspection is bounded, read-only and withholds package names and resolved sources": all(marker in desktop_adapters for marker in [
+            "MAX_NPM_LOCK_MANIFESTS: usize = 3",
+            "MAX_NPM_LOCK_PACKAGES: usize = 512",
+            "normalize_npm_lock_package_identity",
+            "parse_npm_lock_package_path",
+            "validate_npm_lock_dependency_map",
+            "parse_npm_package_lock",
+            "npm_lock_package_label",
+            "inspect_npm_package_lock_manifests",
+            "matches!(lockfile_version, 2 | 3)",
+            '"package-lock.json"',
+            'include_vscode_inspection_file("package-lock.json")',
+            "Package names, versions, resolved sources and integrity values were not returned.",
+            "npm_package_lock_parser_recognizes_v2_v3_and_scoped_nested_packages",
+            "npm_package_lock_parser_rejects_unsupported_schemas_paths_and_shapes",
+            "npm_package_lock_inspector_withholds_private_names_versions_sources_and_integrity",
+            "npm_package_lock_inspector_rejects_oversized_and_symlinked_lockfiles"
+        ]),
         "Python requirements manifests are bounded and report only fixed package labels without exposing raw lines": all(marker in desktop_adapters for marker in [
             "MAX_PYTHON_REQUIREMENT_FILES: usize = 3",
             "parse_python_requirement_name",
@@ -363,7 +381,7 @@ def verify_personal_host_security() -> list[str]:
             "gradle_inspector_withholds_private_coordinates_and_versions",
             "gradle_inspector_rejects_oversized_and_symlinked_manifests"
         ]),
-        "desktop adapter catalog version reflects SwiftPM lockfile verification v1.23": 'const ADAPTER_VERSION: &str = "1.23.0";' in desktop_adapters,
+        "desktop adapter catalog version reflects npm package-lock verification v1.24": 'const ADAPTER_VERSION: &str = "1.24.0";' in desktop_adapters,
         "VS Code and JetBrains workspace verification route is guarded by the existing file-workspace host capability": '"/api/control/inspect-project" => Some("file-workspace")' in source and '"/api/control/inspect-project" => desktop_adapters::inspect_project_workspace(target)' in source,
         "desktop app launch uses the curated identifier catalog": "desktop_adapters::launch(app_name)" in source and "find_by_target" in desktop_adapters,
         "Steam discovery and launch routes use separate owner capabilities and fixed host actions": all(marker in source for marker in [
@@ -408,13 +426,13 @@ def verify_personal_host_security() -> list[str]:
         ]) and all(unsafe_call not in desktop_adapters.partition("pub fn launch_steam_game")[2].partition("/// Validates a project")[0] for unsafe_call in [
             'Command::new(\"sh\")', 'Command::new(\"cmd\")', 'Command::new(\"powershell\")'
         ]),
-        "All existing IDE creative and game project adapters retain their prior UI capabilities on v1.23.0 hosts": all(marker in remote_control_ui for marker in [
-            '"1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0", "1.23.0")',
-            '"1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0", "1.23.0")',
-            '"1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0", "1.23.0")'
+        "All existing IDE creative and game project adapters retain their prior UI capabilities on v1.24.0 hosts": all(marker in remote_control_ui for marker in [
+            '"1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0", "1.23.0", "1.24.0")',
+            '"1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0", "1.23.0", "1.24.0")',
+            '"1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0", "1.23.0", "1.24.0")'
         ]),
         "Steam Android UI requires a reported supported adapter version, numeric App ID review and separate explicit launch confirmation": all(marker in remote_control_ui for marker in [
-            'it.id == \"steam\" && it.version in setOf(\"1.11.0\", \"1.12.0\", \"1.13.0\", \"1.14.0\", \"1.15.0\", \"1.16.0\", \"1.17.0\", \"1.18.0\", \"1.19.0\", \"1.20.0\", \"1.21.0\", \"1.22.0\", \"1.23.0\")',
+            'it.id == \"steam\" && it.version in setOf(\"1.11.0\", \"1.12.0\", \"1.13.0\", \"1.14.0\", \"1.15.0\", \"1.16.0\", \"1.17.0\", \"1.18.0\", \"1.19.0\", \"1.20.0\", \"1.21.0\", \"1.22.0\", \"1.23.0\", \"1.24.0\")',
             'onExecute(\"steam-discover\", \"\")',
             "steam_discover_library",
             "HostCapabilityScope.STEAM_LIBRARY_READ",
