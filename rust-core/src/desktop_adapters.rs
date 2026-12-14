@@ -48,7 +48,7 @@ pub struct DesktopAdapterInfo {
     pub version: &'static str,
 }
 
-const ADAPTER_VERSION: &str = "1.23.0";
+const ADAPTER_VERSION: &str = "1.24.0";
 const BLENDER_EXTENSIONS: &[&str] = &["blend"];
 const KRITA_EXTENSIONS: &[&str] = &["kra", "ora"];
 const GIMP_EXTENSIONS: &[&str] = &["xcf"];
@@ -812,7 +812,7 @@ fn include_vscode_inspection_file(name: &str) -> bool {
        lower.contains("service-account")||lower.contains("firebase-adminsdk")||
        matches!(lower.as_str(),".netrc"|".npmrc"|".pypirc"|"id_rsa"|"id_ed25519"|"gradle.properties"|"local.properties"|"application.properties"|"settings.xml")||
        [".pem",".key",".p12",".pfx",".jks",".keystore"].iter().any(|suffix|lower.ends_with(*suffix)){return false;}
-    if lower=="gemfile.lock"||lower=="package.resolved"{return true;}
+    if lower=="gemfile.lock"||lower=="package.resolved"||lower=="package-lock.json"{return true;}
     let extension=Path::new(name).extension().and_then(|v|v.to_str()).map(|v|v.to_ascii_lowercase());
     matches!(extension.as_deref(),Some("rs"|"kt"|"kts"|"java"|"py"|"js"|"jsx"|"ts"|"tsx"|"mjs"|"cjs"|"go"|"mod"|"rb"|"php"|"swift"|"c"|"h"|"cc"|"cpp"|"hpp"|"cs"|"html"|"css"|"scss"|"sass"|"vue"|"svelte"|"json"|"jsonc"|"md"|"txt"|"yaml"|"yml"|"toml"|"xml"|"gradle"|"properties"|"sql"|"graphql"|"gql"|"sh"|"ps1"|"bat"|"cmd"|"dart"|"iml"|"sln"|"slnx"|"csproj"|"gd"|"gdshader"|"tscn"|"tres"|"shader"|"compute"|"hlsl"|"cginc"|"asmdef"|"asset"|"ex"|"exs"|"erl"|"hs"|"lua"|"tf"|"proto"|"ipynb"))||
         matches!(lower.as_str(),"dockerfile"|"makefile"|"justfile"|"license"|"readme")
@@ -2218,6 +2218,292 @@ fn inspect_swift_package_resolved_manifests(
 }
 
 
+
+const MAX_NPM_LOCK_MANIFESTS: usize = 3;
+const MAX_NPM_LOCK_PACKAGES: usize = 512;
+
+fn normalize_npm_lock_package_identity(raw: &str) -> Option<String> {
+    let value = raw.trim().to_ascii_lowercase();
+    if value.is_empty() || value.len() > 214 || value.contains("..") {
+        return None;
+    }
+    let valid_component = |part: &str| {
+        let bytes = part.as_bytes();
+        !bytes.is_empty()
+            && bytes[0].is_ascii_alphanumeric()
+            && bytes[bytes.len() - 1].is_ascii_alphanumeric()
+            && bytes.iter().all(|byte|
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() ||
+                matches!(byte, b'.' | b'_' | b'-')
+            )
+    };
+    if let Some(scoped) = value.strip_prefix('@') {
+        let (scope, package) = scoped.split_once('/')?;
+        if scope.contains('/') || package.contains('/') ||
+            !valid_component(scope) || !valid_component(package)
+        {
+            return None;
+        }
+        Some(value)
+    } else if !value.contains('/') && valid_component(&value) {
+        Some(value)
+    } else {
+        None
+    }
+}
+
+fn parse_npm_lock_package_path(raw: &str) -> Result<String, ()> {
+    if raw.is_empty() || raw.len() > 2_048
+        || raw.contains('\\')
+        || raw.chars().any(|character| character.is_control())
+    {
+        return Err(());
+    }
+    let parts: Vec<&str> = raw.split('/').collect();
+    let mut cursor = 0usize;
+    let mut identities = Vec::new();
+    while cursor < parts.len() {
+        if parts[cursor] != "node_modules" {
+            return Err(());
+        }
+        cursor += 1;
+        let package = *parts.get(cursor).ok_or(())?;
+        if package.starts_with('@') {
+            let name = *parts.get(cursor + 1).ok_or(())?;
+            let combined = format!("{package}/{name}");
+            identities.push(normalize_npm_lock_package_identity(&combined).ok_or(())?);
+            cursor += 2;
+        } else {
+            identities.push(normalize_npm_lock_package_identity(package).ok_or(())?);
+            cursor += 1;
+        }
+        if cursor < parts.len() && parts[cursor] != "node_modules" {
+            return Err(());
+        }
+    }
+    if identities.is_empty() {
+        return Err(());
+    }
+    Ok(identities.join("/"))
+}
+
+fn validate_npm_lock_dependency_map(
+    package: &serde_json::Value,
+    key: &str,
+) -> Result<(), ()> {
+    if let Some(value) = package.get(key) {
+        let dependencies = value.as_object().ok_or(())?;
+        if dependencies.len() > MAX_NPM_LOCK_PACKAGES {
+            return Err(());
+        }
+        for (raw_name, raw_range) in dependencies {
+            normalize_npm_lock_package_identity(raw_name).ok_or(())?;
+            let range = raw_range.as_str().ok_or(())?;
+            if range.is_empty() || range.len() > 256
+                || range.chars().any(|character| character.is_control())
+            {
+                return Err(());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_npm_lock_optional_bool(
+    package: &serde_json::Value,
+    key: &str,
+) -> Result<Option<bool>, ()> {
+    match package.get(key) {
+        None => Ok(None),
+        Some(value) => value.as_bool().map(Some).ok_or(()),
+    }
+}
+
+/// Reads only package-lock v2/v3's installed-package map. Package names and
+/// resolved sources are used for validation/allowlist matching but never returned.
+fn parse_npm_package_lock(
+    content: &str,
+) -> Result<(usize, std::collections::BTreeSet<String>), ()> {
+    if content.len() > MAX_VSCODE_FILE_READ_BYTES as usize
+        || content.lines().take(513).count() > 512
+    {
+        return Err(());
+    }
+    let manifest: serde_json::Value = serde_json::from_str(content).map_err(|_| ())?;
+    let root = manifest.as_object().ok_or(())?;
+    let lockfile_version = root.get("lockfileVersion")
+        .and_then(serde_json::Value::as_u64).ok_or(())?;
+    if !matches!(lockfile_version, 2 | 3) {
+        return Err(());
+    }
+    let packages = root.get("packages")
+        .and_then(serde_json::Value::as_object).ok_or(())?;
+    if packages.len() > MAX_NPM_LOCK_PACKAGES + 1 {
+        return Err(());
+    }
+
+    let mut package_count = 0usize;
+    let mut names = std::collections::BTreeSet::new();
+    for (path, package) in packages {
+        let package_object = package.as_object().ok_or(())?;
+        if path.is_empty() {
+            // The empty key is workspace-root metadata, not an installed package.
+            continue;
+        }
+        let identity = parse_npm_lock_package_path(path)?;
+        let link = validate_npm_lock_optional_bool(package, "link")?.unwrap_or(false);
+        for flag in ["dev", "optional", "devOptional", "inBundle", "hasInstallScript"] {
+            let _ = validate_npm_lock_optional_bool(package, flag)?;
+        }
+
+        if let Some(version) = package_object.get("version") {
+            let value = version.as_str().ok_or(())?;
+            if value.is_empty() || value.len() > 128
+                || value.chars().any(|character| character.is_control())
+            {
+                return Err(());
+            }
+        } else if !link {
+            return Err(());
+        }
+
+        for (key, maximum) in [("resolved", 2_048usize), ("integrity", 512usize)] {
+            if let Some(value) = package_object.get(key) {
+                let text = value.as_str().ok_or(())?;
+                if text.is_empty() || text.len() > maximum
+                    || text.chars().any(|character| character.is_control())
+                {
+                    return Err(());
+                }
+            }
+        }
+        for key in ["dependencies", "optionalDependencies", "peerDependencies"] {
+            validate_npm_lock_dependency_map(package, key)?;
+        }
+
+        if !link {
+            package_count = package_count.saturating_add(1);
+            if package_count > MAX_NPM_LOCK_PACKAGES {
+                return Err(());
+            }
+            names.insert(identity);
+        }
+    }
+    Ok((package_count, names))
+}
+
+fn npm_lock_package_label(name: &str) -> Option<&'static str> {
+    const KNOWN: &[(&str, &str)] = &[
+        ("@angular/core", "Angular"),
+        ("@nestjs/core", "NestJS"),
+        ("@remix-run/react", "Remix"),
+        ("@sveltejs/kit", "SvelteKit"),
+        ("@vitejs/plugin-react", "Vite React Plugin"),
+        ("astro", "Astro"),
+        ("axios", "Axios"),
+        ("electron", "Electron"),
+        ("expo", "Expo"),
+        ("express", "Express"),
+        ("fastify", "Fastify"),
+        ("hono", "Hono"),
+        ("jest", "Jest"),
+        ("next", "Next.js"),
+        ("playwright", "Playwright"),
+        ("prettier", "Prettier"),
+        ("react", "React"),
+        ("react-dom", "React DOM"),
+        ("react-native", "React Native"),
+        ("solid-js", "SolidJS"),
+        ("svelte", "Svelte"),
+        ("tailwindcss", "Tailwind CSS"),
+        ("typescript", "TypeScript"),
+        ("vite", "Vite"),
+        ("vitest", "Vitest"),
+        ("vue", "Vue"),
+        ("zod", "Zod"),
+    ];
+    KNOWN.iter().find_map(|(name, label)| (*name == name).then_some(*label))
+}
+
+fn inspect_npm_package_lock_manifests(
+    project: &Path,
+    files: &[(String, u64)],
+) -> Option<String> {
+    let paths: Vec<&(String, u64)> = files.iter().filter(|(relative_path, _)| {
+        Path::new(relative_path).file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| name.eq_ignore_ascii_case("package-lock.json"))
+            .unwrap_or(false)
+    }).collect();
+    if paths.is_empty() {
+        return None;
+    }
+
+    let mut output = String::from("npm package-lock.json checks (read-only, lockfile v2/v3):\n");
+    for (relative_path, listed_size) in paths.iter().take(MAX_NPM_LOCK_MANIFESTS) {
+        if *listed_size > MAX_VSCODE_FILE_READ_BYTES {
+            output.push_str(&format!("{relative_path}: skipped (over the 16 KiB lockfile limit).\n"));
+            continue;
+        }
+        let resolved = match resolve_vscode_file_path(project, relative_path) {
+            Ok(path) => path,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: skipped (path failed safe resolution).\n"));
+                continue;
+            }
+        };
+        let bytes = match read_vscode_file_bounded(
+            &resolved, MAX_VSCODE_FILE_READ_BYTES, "npm package lockfile"
+        ) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: skipped (bounded read failed).\n"));
+                continue;
+            }
+        };
+        let content = match String::from_utf8(bytes) {
+            Ok(content) if !content.chars().any(|character|
+                character == '\0' || (character.is_control() && character != '\n' && character != '\r' && character != '\t')
+            ) => content,
+            _ => {
+                output.push_str(&format!("{relative_path}: skipped (not safe UTF-8 text).\n"));
+                continue;
+            }
+        };
+        if contains_vscode_secret_marker(&content) {
+            output.push_str(&format!("{relative_path}: skipped (sensitive token pattern detected).\n"));
+            continue;
+        }
+        let (count, names) = match parse_npm_package_lock(&content) {
+            Ok(value) => value,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: unsupported or malformed npm lockfile JSON; contents withheld.\n"));
+                continue;
+            }
+        };
+        let labels: std::collections::BTreeSet<&str> = names.iter()
+            .filter_map(|name| npm_lock_package_label(name))
+            .collect();
+        let summary = if labels.is_empty() {
+            "none recognized".to_string()
+        } else {
+            labels.into_iter().collect::<Vec<_>>().join(", ")
+        };
+        output.push_str(&format!(
+            "{relative_path}: {count} installed package record(s) • Node.js ecosystem: {summary}. Package names, versions, resolved sources and integrity values were not returned.\n"
+        ));
+    }
+    if paths.len() > MAX_NPM_LOCK_MANIFESTS {
+        output.push_str(&format!(
+            "{} additional package-lock.json file(s) omitted by the {}-manifest cap.\n",
+            paths.len() - MAX_NPM_LOCK_MANIFESTS,
+            MAX_NPM_LOCK_MANIFESTS
+        ));
+    }
+    Some(output)
+}
+
+
 const MAX_PYTHON_REQUIREMENT_FILES: usize = 3;
 
 fn normalize_python_requirement_name(raw: &str) -> String {
@@ -3521,6 +3807,11 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     } else {
         None
     };
+    let npm_package_lock_summary = if is_ide_workspace {
+        inspect_npm_package_lock_manifests(&project, &files)
+    } else {
+        None
+    };
     let python_requirements_summary = if is_ide_workspace {
         inspect_python_requirements_files(&project, &files)
     } else {
@@ -3570,6 +3861,7 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
             "composer.json" => Some("PHP / Composer"),
             "packages.lock.json" => Some(".NET / NuGet"),
             "package.resolved" => Some("Swift / SwiftPM"),
+            "package-lock.json" => Some("JavaScript / npm"),
             "pubspec.yaml" => Some("Dart / Flutter"),
             _ => None,
         };
@@ -3625,7 +3917,7 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     let creative_file = matches!(adapter_id.as_str(), "blender" | "krita" | "gimp" | "inkscape" | "audacity");
     let inspection_mode = if creative_file {
         "bounded 4 KiB file-header check"
-    } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || gemfile_lock_summary.is_some() || nuget_lock_summary.is_some() || swift_package_resolved_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() {
+    } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || gemfile_lock_summary.is_some() || nuget_lock_summary.is_some() || swift_package_resolved_summary.is_some() || npm_package_lock_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() {
         "bounded ecosystem manifest checks plus metadata"
     } else {
         "metadata only; file contents not read"
@@ -3671,6 +3963,10 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
         output.push_str("\n");
         output.push_str(summary);
     }
+    if let Some(summary) = &npm_package_lock_summary {
+        output.push_str("\n");
+        output.push_str(summary);
+    }
     if let Some(summary) = &python_requirements_summary {
         output.push_str("\n");
         output.push_str(summary);
@@ -3698,7 +3994,7 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     output.push_str(if creative_file {
         "\nChecks: owner-approved document path; only a bounded file header signature was read; no document content was parsed, edited, uploaded or executed.\n"
     } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || gemfile_lock_summary.is_some() || nuget_lock_summary.is_some() || swift_package_resolved_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() {
-        "\nChecks: owner-approved project path; metadata scan plus at most three package.json, three composer.json, three pubspec.yaml, three Gemfile.lock, three packages.lock.json, three Package.resolved, three requirements*.txt, three pyproject.toml, three go.mod, three Cargo.toml, three pom.xml and three Gradle build script reads, each capped at 16 KiB. Only bounded JSON/Composer/pubspec YAML/Bundler/NuGet and SwiftPM lockfiles/TOML/Go/Cargo/Maven/Gradle dependency declarations, package identifiers, declaration counts and fixed framework labels were inspected; values, script bodies, versions, module paths, artifact IDs, dependency coordinates, Composer package names, Ruby gem names, NuGet package IDs, Swift package identities/locations/revisions and dependency constraints were not returned. No package installation, build or project command was run.\n"
+        "\nChecks: owner-approved project path; metadata scan plus at most three package.json, three composer.json, three pubspec.yaml, three Gemfile.lock, three packages.lock.json, three Package.resolved, three package-lock.json, three requirements*.txt, three pyproject.toml, three go.mod, three Cargo.toml, three pom.xml and three Gradle build script reads, each capped at 16 KiB. Only bounded JSON/Composer/pubspec YAML/Bundler/NuGet, SwiftPM and npm lockfiles/TOML/Go/Cargo/Maven/Gradle dependency declarations, package identifiers, declaration counts and fixed framework labels were inspected; values, script bodies, versions, module paths, artifact IDs, dependency coordinates, Composer package names, Ruby gem names, NuGet package IDs, Swift package identities/locations/revisions, npm package names/sources/integrity values and dependency constraints were not returned. No package installation, build or project command was run.\n"
     } else {
         "\nChecks: owner-approved project path; bounded metadata scan; symlinks and generated/dependency paths skipped; no source contents read and no build or project commands executed.\n"
     });
@@ -6659,6 +6955,83 @@ dependency_overrides:
         let _ = fs::remove_dir_all(outside);
     }
 
+
+    #[test]
+    fn npm_package_lock_parser_recognizes_v2_v3_and_scoped_nested_packages() {
+        let v2 = r#"{"lockfileVersion":2,"packages":{"":{"name":"private-root","version":"1.0.0"},"node_modules/react":{"version":"18.2.0","resolved":"https://registry.example/react.tgz","integrity":"sha512-private"},"node_modules/@types/node":{"version":"20.1.0","dev":true},"node_modules/alpha/node_modules/@scope/beta":{"version":"2.0.0","optional":true}},"dependencies":{}}"#;
+        let v3 = r#"{"lockfileVersion":3,"packages":{"":{"name":"another-private-root"},"node_modules/next":{"version":"14.1.0"},"node_modules/@remix-run/react":{"version":"2.5.0"}}}"#;
+        let (v2_count, v2_names) = parse_npm_package_lock(v2).unwrap();
+        let (v3_count, v3_names) = parse_npm_package_lock(v3).unwrap();
+        assert_eq!(v2_count, 3);
+        assert_eq!(v3_count, 2);
+        assert!(v2_names.contains("react"));
+        assert!(v2_names.contains("@types/node"));
+        assert!(v2_names.contains("@scope/beta"));
+        assert!(v3_names.contains("next"));
+        assert!(v3_names.contains("@remix-run/react"));
+    }
+
+    #[test]
+    fn npm_package_lock_parser_rejects_unsupported_schemas_paths_and_shapes() {
+        assert!(parse_npm_package_lock(r#"{"lockfileVersion":1,"packages":{}}"#).is_err());
+        assert!(parse_npm_package_lock(r#"{"lockfileVersion":4,"packages":{}}"#).is_err());
+        assert!(parse_npm_package_lock(r#"{"lockfileVersion":3,"packages":[]}"#).is_err());
+        assert!(parse_npm_package_lock(r#"{"lockfileVersion":3,"packages":{"node_modules/../escape":{"version":"1.0.0"}}}"#).is_err());
+        assert!(parse_npm_package_lock(r#"{"lockfileVersion":3,"packages":{"node_modules/@scope":{"version":"1.0.0"}}}"#).is_err());
+        assert!(parse_npm_package_lock(r#"{"lockfileVersion":3,"packages":{"node_modules/good":{"version":12}}}"#).is_err());
+        assert!(parse_npm_package_lock(r#"{"lockfileVersion":3,"packages":{"node_modules/good":{"version":"1.0.0","dev":"yes"}}}"#).is_err());
+    }
+
+    #[test]
+    fn npm_package_lock_inspector_withholds_private_names_versions_sources_and_integrity() {
+        let root = temp_root("npm-package-lock-private");
+        let project = root.join("workspace");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(
+            project.join("package-lock.json"),
+            r#"{"lockfileVersion":3,"packages":{"":{"name":"secret-root-app"},"node_modules/react":{"version":"18.2.0","resolved":"https://private.example/react.tgz","integrity":"sha512-private"},"node_modules/acme-private":{"version":"9.9.9"}}}"#,
+        ).unwrap();
+        let files = collect_vscode_workspace_metadata(&project).unwrap().0;
+        assert!(files.iter().any(|(path, _)| path == "package-lock.json"));
+        let summary = inspect_npm_package_lock_manifests(&project, &files).unwrap();
+        assert!(summary.contains("React"));
+        assert!(summary.contains("2 installed package record(s)"));
+        for value in ["secret-root-app", "acme-private", "18.2.0", "9.9.9", "private.example", "sha512-private"] {
+            assert!(!summary.contains(value));
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn npm_package_lock_inspector_rejects_oversized_and_symlinked_lockfiles() {
+        let root = temp_root("npm-package-lock-bounds");
+        let project = root.join("workspace");
+        let outside = temp_root("npm-package-lock-outside");
+        fs::create_dir_all(&project).unwrap();
+        let manifest = project.join("package-lock.json");
+        fs::write(&manifest, vec![b'a'; MAX_VSCODE_FILE_READ_BYTES as usize + 1]).unwrap();
+        let files = vec![("package-lock.json".to_string(), fs::metadata(&manifest).unwrap().len())];
+        assert!(inspect_npm_package_lock_manifests(&project, &files).unwrap()
+            .contains("over the 16 KiB lockfile limit"));
+        #[cfg(unix)] {
+            use std::os::unix::fs::symlink;
+            fs::write(
+                outside.join("package-lock.json"),
+                r#"{"lockfileVersion":3,"packages":{"node_modules/react":{"version":"18.2.0"}}}"#,
+            ).unwrap();
+            fs::remove_file(&manifest).unwrap();
+            symlink(outside.join("package-lock.json"), &manifest).unwrap();
+            let files = vec![(
+                "package-lock.json".to_string(),
+                fs::metadata(outside.join("package-lock.json")).unwrap().len(),
+            )];
+            assert!(inspect_npm_package_lock_manifests(&project, &files).unwrap()
+                .contains("path failed safe resolution"));
+        }
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(outside);
+    }
+
     #[test]
     fn python_requirements_inspector_recognizes_fixed_framework_names_without_returning_versions_or_private_names() {
         let root = temp_root("python-requirements");
@@ -7294,6 +7667,7 @@ dependency_overrides:
         assert!(include_vscode_inspection_file("Gemfile.lock"));
         assert!(include_vscode_inspection_file("packages.lock.json"));
         assert!(include_vscode_inspection_file("Package.resolved"));
+        assert!(include_vscode_inspection_file("package-lock.json"));
         assert!(include_vscode_inspection_file("build.gradle"));
         assert!(include_vscode_inspection_file("build.gradle.kts"));
         assert!(include_vscode_inspection_file("app.iml"));
