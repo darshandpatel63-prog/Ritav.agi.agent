@@ -48,7 +48,12 @@ pub struct DesktopAdapterInfo {
     pub version: &'static str,
 }
 
-const ADAPTER_VERSION: &str = "1.26.0";
+const ADAPTER_VERSION: &str = "1.27.0";
+const MAX_UNREAL_PROJECT_MODULES: usize = 64;
+const MAX_UNREAL_PROJECT_PLUGINS: usize = 128;
+const MAX_UNREAL_PROJECT_TARGET_PLATFORMS: usize = 32;
+const MAX_UNREAL_PROJECT_ADDITIONAL_PATHS: usize = 16;
+const MAX_UNREAL_PROJECT_LINES: usize = 512;
 const BLENDER_EXTENSIONS: &[&str] = &["blend"];
 const KRITA_EXTENSIONS: &[&str] = &["kra", "ora"];
 const GIMP_EXTENSIONS: &[&str] = &["xcf"];
@@ -4135,6 +4140,157 @@ fn inspect_gradle_build_files(project: &Path, files: &[(String, u64)]) -> Option
     Some(output)
 }
 
+
+fn validate_unreal_project_string_field(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    maximum: usize,
+    required: bool,
+    allow_empty: bool,
+) -> Result<(), ()> {
+    match object.get(key) {
+        Some(serde_json::Value::String(value))
+            if value.len() <= maximum
+                && (allow_empty || !value.is_empty())
+                && !value.chars().any(|character| character.is_control()) => Ok(()),
+        None if !required => Ok(()),
+        _ => Err(()),
+    }
+}
+
+fn validate_unreal_project_string_array(
+    value: Option<&serde_json::Value>,
+    maximum_items: usize,
+) -> Result<usize, ()> {
+    let Some(value) = value else { return Ok(0); };
+    let values = value.as_array().ok_or(())?;
+    if values.len() > maximum_items { return Err(()); }
+    let mut unique = std::collections::BTreeSet::new();
+    for entry in values {
+        let text = entry.as_str().ok_or(())?;
+        if text.is_empty() || text.len() > 128
+            || text.chars().any(|character| character.is_control())
+            || !unique.insert(text.to_ascii_lowercase())
+        {
+            return Err(());
+        }
+    }
+    Ok(values.len())
+}
+
+/// Validates only a deliberately small .uproject JSON subset. The manifest is not
+/// executed; all project-specific identifiers are discarded after validation.
+fn parse_unreal_project_manifest(
+    content: &str,
+) -> Result<(usize, usize, usize, usize), ()> {
+    if content.len() > MAX_VSCODE_FILE_READ_BYTES as usize
+        || content.lines().take(MAX_UNREAL_PROJECT_LINES + 1).count() > MAX_UNREAL_PROJECT_LINES
+    {
+        return Err(());
+    }
+    let manifest: serde_json::Value = serde_json::from_str(content).map_err(|_| ())?;
+    let root = manifest.as_object().ok_or(())?;
+    const ROOT_KEYS: &[&str] = &[
+        "FileVersion", "EngineAssociation", "Category", "Description",
+        "Modules", "Plugins", "TargetPlatforms", "AdditionalPluginDirectories",
+        "IsEnterpriseProject", "EpicSampleNameHash",
+    ];
+    if root.is_empty() || root.keys().any(|key| !ROOT_KEYS.contains(&key.as_str())) {
+        return Err(());
+    }
+    let file_version = root.get("FileVersion").and_then(serde_json::Value::as_u64).ok_or(())?;
+    if file_version == 0 || file_version > 16 { return Err(()); }
+    validate_unreal_project_string_field(root, "EngineAssociation", 128, false, true)?;
+    validate_unreal_project_string_field(root, "Category", 128, false, true)?;
+    validate_unreal_project_string_field(root, "Description", 512, false, true)?;
+    if let Some(value) = root.get("IsEnterpriseProject") {
+        if !value.is_boolean() { return Err(()); }
+    }
+    if let Some(value) = root.get("EpicSampleNameHash") {
+        if !value.is_u64() { return Err(()); }
+    }
+
+    let modules = match root.get("Modules") {
+        None => 0,
+        Some(value) => {
+            let entries = value.as_array().ok_or(())?;
+            if entries.len() > MAX_UNREAL_PROJECT_MODULES { return Err(()); }
+            let mut names = std::collections::BTreeSet::new();
+            for entry in entries {
+                let module = entry.as_object().ok_or(())?;
+                const MODULE_KEYS: &[&str] = &["Name", "Type", "LoadingPhase", "AdditionalDependencies"];
+                if module.keys().any(|key| !MODULE_KEYS.contains(&key.as_str())) { return Err(()); }
+                validate_unreal_project_string_field(module, "Name", 128, true, false)?;
+                validate_unreal_project_string_field(module, "Type", 64, true, false)?;
+                validate_unreal_project_string_field(module, "LoadingPhase", 64, false, false)?;
+                let name = module.get("Name").and_then(serde_json::Value::as_str).ok_or(())?;
+                if !names.insert(name.to_ascii_lowercase()) { return Err(()); }
+                validate_unreal_project_string_array(module.get("AdditionalDependencies"), 64)?;
+            }
+            entries.len()
+        }
+    };
+
+    let (plugins, enabled_plugins) = match root.get("Plugins") {
+        None => (0, 0),
+        Some(value) => {
+            let entries = value.as_array().ok_or(())?;
+            if entries.len() > MAX_UNREAL_PROJECT_PLUGINS { return Err(()); }
+            let mut names = std::collections::BTreeSet::new();
+            let mut enabled = 0usize;
+            for entry in entries {
+                let plugin = entry.as_object().ok_or(())?;
+                const PLUGIN_KEYS: &[&str] = &["Name", "Enabled", "SupportedTargetPlatforms"];
+                if plugin.keys().any(|key| !PLUGIN_KEYS.contains(&key.as_str())) { return Err(()); }
+                validate_unreal_project_string_field(plugin, "Name", 128, true, false)?;
+                let name = plugin.get("Name").and_then(serde_json::Value::as_str).ok_or(())?;
+                if !names.insert(name.to_ascii_lowercase()) { return Err(()); }
+                let is_enabled = plugin.get("Enabled").and_then(serde_json::Value::as_bool).ok_or(())?;
+                if is_enabled { enabled = enabled.saturating_add(1); }
+                validate_unreal_project_string_array(
+                    plugin.get("SupportedTargetPlatforms"),
+                    MAX_UNREAL_PROJECT_TARGET_PLATFORMS
+                )?;
+            }
+            (entries.len(), enabled)
+        }
+    };
+    let target_platforms = validate_unreal_project_string_array(
+        root.get("TargetPlatforms"), MAX_UNREAL_PROJECT_TARGET_PLATFORMS
+    )?;
+    validate_unreal_project_string_array(
+        root.get("AdditionalPluginDirectories"), MAX_UNREAL_PROJECT_ADDITIONAL_PATHS
+    )?;
+    Ok((modules, plugins, enabled_plugins, target_platforms))
+}
+
+fn inspect_unreal_project_manifest(project: &Path) -> String {
+    if !is_safe_project_file(project) {
+        return "Unreal .uproject manifest: skipped (not a regular non-symlink file); contents withheld.".to_string();
+    }
+    let bytes = match read_vscode_file_bounded(
+        project, MAX_VSCODE_FILE_READ_BYTES, "Unreal project manifest"
+    ) {
+        Ok(value) => value,
+        Err(_) => return "Unreal .uproject manifest: skipped (bounded file read failed); contents withheld.".to_string(),
+    };
+    let content = match String::from_utf8(bytes) {
+        Ok(value) if !value.chars().any(|character|
+            character == '\0' || (character.is_control() && character != '\n' && character != '\r' && character != '\t')
+        ) => value,
+        _ => return "Unreal .uproject manifest: skipped (not safe UTF-8 text); contents withheld.".to_string(),
+    };
+    if contains_vscode_secret_marker(&content) {
+        return "Unreal .uproject manifest: skipped (sensitive token pattern detected); contents withheld.".to_string();
+    }
+    match parse_unreal_project_manifest(&content) {
+        Ok((modules, plugins, enabled_plugins, target_platforms)) => format!(
+            "Unreal .uproject manifest: {modules} module(s), {plugins} plugin(s) ({enabled_plugins} enabled), {target_platforms} target platform(s). Module/plugin names, engine association, descriptions, dependency names and platform names were not returned."
+        ),
+        Err(_) => "Unreal .uproject manifest: unsupported or malformed bounded JSON subset; contents withheld.".to_string(),
+    }
+}
+
 /// Verifies supported IDE workspaces, game-engine projects and creative documents.
 /// Project scans use bounded metadata only; creative documents expose only a fixed header signature.
 pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
@@ -4252,6 +4408,11 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     } else {
         None
     };
+    let unreal_project_summary = if adapter_id == "unreal" {
+        Some(inspect_unreal_project_manifest(&project))
+    } else {
+        None
+    };
 
     // Marker filenames and source extensions are metadata only.
     let mut markers = std::collections::BTreeSet::new();
@@ -4321,13 +4482,16 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
                 markers.insert("Godot project.godot manifest");
             }
         }
+        "unreal" => {
+            if is_safe_project_file(&project) { markers.insert("Unreal .uproject manifest"); }
+        }
         _ => {}
     }
 
     let creative_file = matches!(adapter_id.as_str(), "blender" | "krita" | "gimp" | "inkscape" | "audacity");
     let inspection_mode = if creative_file {
         "bounded 4 KiB file-header check"
-    } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || gemfile_lock_summary.is_some() || nuget_lock_summary.is_some() || swift_package_resolved_summary.is_some() || npm_package_lock_summary.is_some() || pipfile_lock_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() {
+    } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || gemfile_lock_summary.is_some() || nuget_lock_summary.is_some() || swift_package_resolved_summary.is_some() || npm_package_lock_summary.is_some() || pipfile_lock_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() || unreal_project_summary.is_some() {
         "bounded ecosystem manifest checks plus metadata"
     } else {
         "metadata only; file contents not read"
@@ -4405,8 +4569,14 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
         output.push_str("\n");
         output.push_str(summary);
     }
+    if let Some(summary) = &unreal_project_summary {
+        output.push_str("\n");
+        output.push_str(summary);
+    }
     output.push_str(if creative_file {
         "\nChecks: owner-approved document path; only a bounded file header signature was read; no document content was parsed, edited, uploaded or executed.\n"
+    } else if unreal_project_summary.is_some() {
+        "\nChecks: owner-approved Unreal .uproject file; JSON is bounded to 16 KiB and 512 lines, with caps of 64 modules, 128 plugins and 32 target platforms; project identifiers and engine metadata are withheld; no Unreal Editor, build tools, scripts or project commands were run.\n"
     } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || gemfile_lock_summary.is_some() || nuget_lock_summary.is_some() || swift_package_resolved_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() {
         "\nChecks: owner-approved project path; metadata scan plus at most three package.json, three composer.json, three pubspec.yaml, three Gemfile.lock, three packages.lock.json, three Package.resolved, three package-lock.json, three Pipfile.lock, three requirements*.txt, three pyproject.toml, three go.mod, three Cargo.toml, three pom.xml and three Gradle build script reads, each capped at 16 KiB. Only bounded JSON/Composer/pubspec YAML/Bundler/NuGet, SwiftPM, npm and Pipenv lockfiles/TOML/Go/Cargo/Maven/Gradle dependency declarations, package identifiers, declaration counts and fixed framework labels were inspected; values, script bodies, versions, module paths, artifact IDs, dependency coordinates, Composer package names, Ruby gem names, NuGet package IDs, Swift package identities/locations/revisions, npm package names/sources/integrity values, Pipenv package names/versions/hashes/indexes/source locations and dependency constraints were not returned. No package installation, build or project command was run.\n"
     } else {
@@ -7518,6 +7688,60 @@ dependency_overrides:
         let _ = fs::remove_dir_all(root);
     }
 
+
+
+    #[test]
+    fn unreal_project_manifest_parser_accepts_safe_metadata_and_returns_counts_only() {
+        let content = r#"{"FileVersion":3,"EngineAssociation":"5.4-private","Category":"private-category","Description":"private project description","Modules":[{"Name":"AcmeGameModule","Type":"Runtime","LoadingPhase":"Default","AdditionalDependencies":["Core","Engine"]}],"Plugins":[{"Name":"PrivatePluginA","Enabled":true},{"Name":"PrivatePluginB","Enabled":false,"SupportedTargetPlatforms":["Win64"]}],"TargetPlatforms":["Win64","Linux"],"IsEnterpriseProject":false,"EpicSampleNameHash":123}"#;
+        assert_eq!(parse_unreal_project_manifest(content).unwrap(), (1, 2, 1, 2));
+    }
+
+    #[test]
+    fn unreal_project_manifest_parser_rejects_unknown_fields_invalid_arrays_and_oversized_input() {
+        assert!(parse_unreal_project_manifest(r#"{"FileVersion":3,"CustomExecutable":"run-me"}"#).is_err());
+        assert!(parse_unreal_project_manifest(r#"{"FileVersion":3,"Plugins":[{"Name":"PrivatePlugin","Enabled":"true"}]}"#).is_err());
+        assert!(parse_unreal_project_manifest(r#"{"FileVersion":3,"Modules":[{"Name":"PrivateModule","Type":"Runtime","Unexpected":true}]}"#).is_err());
+        assert!(parse_unreal_project_manifest(&" ".repeat(MAX_VSCODE_FILE_READ_BYTES as usize + 1)).is_err());
+        let too_many_lines = format!("{}\n{}", r#"{"FileVersion":3}"#, "\n".repeat(MAX_UNREAL_PROJECT_LINES));
+        assert!(parse_unreal_project_manifest(&too_many_lines).is_err());
+    }
+
+    #[test]
+    fn unreal_project_manifest_inspector_withholds_private_metadata() {
+        let root = temp_root("unreal-project-private");
+        let project = root.join("HiddenGame.uproject");
+        fs::write(
+            &project,
+            r#"{"FileVersion":3,"EngineAssociation":"5.4-private","Category":"private-category","Description":"private project description","Modules":[{"Name":"AcmeGameModule","Type":"Runtime","LoadingPhase":"Default","AdditionalDependencies":["Core","Engine"]}],"Plugins":[{"Name":"PrivatePlugin","Enabled":true}],"TargetPlatforms":["Win64"]}"#,
+        ).unwrap();
+        let summary = inspect_unreal_project_manifest(&project);
+        assert!(summary.contains("1 module(s)"));
+        assert!(summary.contains("1 plugin(s) (1 enabled)"));
+        assert!(summary.contains("1 target platform(s)"));
+        for value in ["AcmeGameModule", "PrivatePlugin", "private-category", "private project description", "5.4-private", "Win64", "Core", "Engine"] {
+            assert!(!summary.contains(value));
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn unreal_project_manifest_inspector_rejects_oversized_and_symlinked_files() {
+        let root = temp_root("unreal-project-bounds");
+        let outside = temp_root("unreal-project-outside");
+        let project = root.join("Game.uproject");
+        fs::write(&project, vec![b' '; MAX_VSCODE_FILE_READ_BYTES as usize + 1]).unwrap();
+        assert!(inspect_unreal_project_manifest(&project).contains("bounded file read failed"));
+        #[cfg(unix)] {
+            use std::os::unix::fs::symlink;
+            let outside_manifest = outside.join("Game.uproject");
+            fs::write(&outside_manifest, r#"{"FileVersion":3}"#).unwrap();
+            fs::remove_file(&project).unwrap();
+            symlink(&outside_manifest, &project).unwrap();
+            assert!(inspect_unreal_project_manifest(&project).contains("not a regular non-symlink file"));
+        }
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(outside);
+    }
 
     #[test]
     fn pipfile_lock_parser_recognizes_default_develop_and_custom_categories() {
