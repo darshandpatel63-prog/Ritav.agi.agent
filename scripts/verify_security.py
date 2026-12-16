@@ -416,7 +416,20 @@ def verify_personal_host_security() -> list[str]:
             "gradle_inspector_withholds_private_coordinates_and_versions",
             "gradle_inspector_rejects_oversized_and_symlinked_manifests"
         ]),
-        "desktop adapter catalog version reflects Pipenv lockfile verification v1.26": 'const ADAPTER_VERSION: &str = "1.26.0";' in desktop_adapters,
+        "Unreal .uproject inspection is bounded, read-only and withholds private manifest identifiers": all(marker in desktop_adapters for marker in [
+            "MAX_UNREAL_PROJECT_MODULES: usize = 64",
+            "MAX_UNREAL_PROJECT_PLUGINS: usize = 128",
+            "MAX_UNREAL_PROJECT_TARGET_PLATFORMS: usize = 32",
+            "MAX_UNREAL_PROJECT_LINES: usize = 512",
+            "parse_unreal_project_manifest",
+            "inspect_unreal_project_manifest",
+            "Module/plugin names, engine association, descriptions, dependency names and platform names were not returned.",
+            "unreal_project_manifest_parser_accepts_safe_metadata_and_returns_counts_only",
+            "unreal_project_manifest_parser_rejects_unknown_fields_invalid_arrays_and_oversized_input",
+            "unreal_project_manifest_inspector_withholds_private_metadata",
+            "unreal_project_manifest_inspector_rejects_oversized_and_symlinked_files"
+        ]) and 'supportedGameProjectVerifierIds = setOf("unity", "godot", "unreal")' in remote_control_ui,
+        "desktop adapter catalog version reflects Unreal .uproject inspection v1.27": 'const ADAPTER_VERSION: &str = "1.27.0";' in desktop_adapters,
         "VS Code and JetBrains workspace verification route is guarded by the existing file-workspace host capability": '"/api/control/inspect-project" => Some("file-workspace")' in source and '"/api/control/inspect-project" => desktop_adapters::inspect_project_workspace(target)' in source,
         "desktop app launch uses the curated identifier catalog": "desktop_adapters::launch(app_name)" in source and "find_by_target" in desktop_adapters,
         "Steam discovery and launch routes use separate owner capabilities and fixed host actions": all(marker in source for marker in [
