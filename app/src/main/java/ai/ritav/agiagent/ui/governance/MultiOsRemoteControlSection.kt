@@ -692,34 +692,34 @@ private fun RemoteOsDeviceCard(
     var steamLaunchConfirmAppId by remember(device.id) { mutableStateOf<String?>(null) }
     val detectedAdapterIds = device.hostAdapters?.map { it.id }?.toSet()
     val supportsSteamLibrary = device.hostAdapters?.any {
-        it.id == "steam" && it.version in setOf("1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0", "1.23.0", "1.24.0", "1.25.0", "1.26.0")
+        it.id == "steam" && it.version in setOf("1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0", "1.23.0", "1.24.0", "1.25.0", "1.26.0", "1.27.0")
     } == true
     val supportedWorkspaceVerifierIds = setOf(
         "vscode", "android-studio", "intellij-idea", "pycharm", "webstorm", "rider",
-        "blender", "unity", "godot", "krita", "gimp", "inkscape", "audacity"
+        "blender", "unity", "godot", "unreal", "krita", "gimp", "inkscape", "audacity"
     )
     val supportedCreativeDocumentVerifierIds = setOf("blender", "krita", "gimp", "inkscape", "audacity")
-    val supportedGameProjectVerifierIds = setOf("unity", "godot")
+    val supportedGameProjectVerifierIds = setOf("unity", "godot", "unreal")
     val supportsProjectWorkspaceVerification = device.hostAdapters?.any {
         it.id == projectAdapterId && when {
             projectAdapterId in setOf("vscode", "android-studio", "intellij-idea", "pycharm", "webstorm", "rider") ->
-                it.version in setOf("1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0", "1.23.0", "1.24.0", "1.25.0", "1.26.0")
+                it.version in setOf("1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0", "1.23.0", "1.24.0", "1.25.0", "1.26.0", "1.27.0")
             projectAdapterId in supportedCreativeDocumentVerifierIds || projectAdapterId in supportedGameProjectVerifierIds ->
-                it.version in setOf("1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0", "1.23.0", "1.24.0", "1.25.0", "1.26.0")
+                it.version in setOf("1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0", "1.23.0", "1.24.0", "1.25.0", "1.26.0", "1.27.0")
             else -> false
         }
     } == true && projectAdapterId in supportedWorkspaceVerifierIds
     val supportsVscodeFileRead = device.hostAdapters?.any {
-        it.id == "vscode" && it.version in setOf("1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0", "1.23.0", "1.24.0", "1.25.0", "1.26.0")
+        it.id == "vscode" && it.version in setOf("1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0", "1.23.0", "1.24.0", "1.25.0", "1.26.0", "1.27.0")
     } == true
     val supportsVscodeFileEditPreview = device.hostAdapters?.any {
-        it.id == "vscode" && it.version in setOf("1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0", "1.23.0", "1.24.0", "1.25.0", "1.26.0")
+        it.id == "vscode" && it.version in setOf("1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0", "1.23.0", "1.24.0", "1.25.0", "1.26.0", "1.27.0")
     } == true
     val supportsVscodeBackupRecovery = device.hostAdapters?.any {
-        it.id == "vscode" && it.version in setOf("1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0", "1.23.0", "1.24.0", "1.25.0", "1.26.0")
+        it.id == "vscode" && it.version in setOf("1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0", "1.23.0", "1.24.0", "1.25.0", "1.26.0", "1.27.0")
     } == true
     val supportsVscodeHostWideBackupInventory = device.hostAdapters?.any {
-        it.id == "vscode" && it.version in setOf("1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0", "1.23.0", "1.24.0", "1.25.0", "1.26.0")
+        it.id == "vscode" && it.version in setOf("1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0", "1.23.0", "1.24.0", "1.25.0", "1.26.0", "1.27.0")
     } == true
     val desktopPresets = remember(device.platform, detectedAdapterIds) {
         val catalog = DesktopIntegrationCatalog.forPlatform(device.platform)
@@ -1006,6 +1006,8 @@ private fun RemoteOsDeviceCard(
                                     "Unity verification checks the Assets and ProjectSettings directories plus a Unity project manifest, then lists bounded source/config metadata. Unity Hub project launching is not enabled here."
                                 projectAdapterId == "godot" ->
                                     "Godot verification requires a regular project.godot manifest, inspects the configured main scene and bounded .tscn sections, and checks res:// resource references stay inside the approved project without symlinks. It does not read scripts, run the game, execute editor scripts or build."
+                                projectAdapterId == "unreal" ->
+                                    "Unreal verification reads one approved .uproject JSON manifest only, capped at 16 KiB and 512 lines. It validates bounded module, plugin and target-platform metadata but returns counts only; names, engine association and descriptions stay hidden. It does not launch Unreal Editor, run builds or execute scripts."
                                 else ->
                                     "Bounded metadata-only verification identifies common project markers and source kinds. JetBrains checks also report .idea directory and .iml module metadata. It does not read source contents, run build commands or change project files; hidden, dependency, build and likely credential paths are skipped."
                             },
