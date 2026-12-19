@@ -145,4 +145,18 @@ class GitHubDeviceOAuthTest {
         assertFalse(OAuthAccessTokenResolverSupport.isAccessTokenStillUsable(null, 1_000L))
     }
 
+    @Test
+    fun oauthGrantSnapshotRedactsStoredCredentials() {
+        val snapshot = OAuthTokenVaultSnapshot(
+            accessToken = "access-secret-value",
+            refreshToken = "refresh-secret-value",
+            accessExpiryValue = "123456789",
+            refreshExpiryValue = "987654321"
+        )
+        assertFalse(snapshot.toString().contains("access-secret-value"))
+        assertFalse(snapshot.toString().contains("refresh-secret-value"))
+        assertFalse(snapshot.toString().contains("123456789"))
+        assertFalse(snapshot.toString().contains("987654321"))
+    }
+
 }
