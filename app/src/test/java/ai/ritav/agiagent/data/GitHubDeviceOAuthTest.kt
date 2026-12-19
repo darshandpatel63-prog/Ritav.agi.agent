@@ -109,4 +109,40 @@ class GitHubDeviceOAuthTest {
             GitHubDeviceOAuth.buildDeviceCodeForm("bad\nclient", GitHubDeviceOAuth.defaultScopes())
         }.isFailure)
     }
+    @Test
+    fun queuedResolverUsesElapsedLockWaitAndSaturatesEpochOverflow() {
+        assertEquals(
+            12_500L,
+            OAuthAccessTokenResolverSupport.epochMillisAfterLockWait(
+                requestEpochMs = 10_000L,
+                lockWaitStartedAtNanos = 1_000_000_000L,
+                nowNanos = 3_500_000_000L
+            )
+        )
+        assertEquals(
+            Long.MAX_VALUE,
+            OAuthAccessTokenResolverSupport.epochMillisAfterLockWait(
+                requestEpochMs = Long.MAX_VALUE - 500L,
+                lockWaitStartedAtNanos = 1_000L,
+                nowNanos = 1_000_000_001L
+            )
+        )
+        assertEquals(
+            10_000L,
+            OAuthAccessTokenResolverSupport.epochMillisAfterLockWait(
+                requestEpochMs = 10_000L,
+                lockWaitStartedAtNanos = 2_000L,
+                nowNanos = 1_000L
+            )
+        )
+    }
+
+    @Test
+    fun accessTokenFallbackRequiresKnownFutureExpiry() {
+        assertTrue(OAuthAccessTokenResolverSupport.isAccessTokenStillUsable(1_001L, 1_000L))
+        assertFalse(OAuthAccessTokenResolverSupport.isAccessTokenStillUsable(1_000L, 1_000L))
+        assertFalse(OAuthAccessTokenResolverSupport.isAccessTokenStillUsable(999L, 1_000L))
+        assertFalse(OAuthAccessTokenResolverSupport.isAccessTokenStillUsable(null, 1_000L))
+    }
+
 }
