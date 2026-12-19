@@ -335,6 +335,35 @@ object OAuthTokenClient {
  * Persists OAuth secrets only through the Android Keystore vault. The returned
  * metadata contains no bearer credentials and may be stored in connector state.
  */
+/**
+ * Shared timing and fallback rules for serialized OAuth refresh.
+ *
+ * The caller supplies the wall-clock time observed when its request began. Once
+ * it acquires the per-connector mutex, elapsed monotonic wait time is added so a
+ * queued request evaluates the newly stored token against the correct time.
+ */
+internal object OAuthAccessTokenResolverSupport {
+    fun epochMillisAfterLockWait(
+        requestEpochMs: Long,
+        lockWaitStartedAtNanos: Long,
+        nowNanos: Long = System.nanoTime()
+    ): Long {
+        val elapsedNanos = nowNanos - lockWaitStartedAtNanos
+        if (elapsedNanos <= 0L) return requestEpochMs
+        val elapsedMillis = elapsedNanos / 1_000_000L
+        if (elapsedMillis <= 0L) return requestEpochMs
+        return if (requestEpochMs > Long.MAX_VALUE - elapsedMillis) {
+            Long.MAX_VALUE
+        } else {
+            requestEpochMs + elapsedMillis
+        }
+    }
+
+    /** An access token may be used without refresh only when its expiry is known and still future. */
+    fun isAccessTokenStillUsable(expiresAtEpochMs: Long?, nowEpochMs: Long): Boolean =
+        expiresAtEpochMs != null && expiresAtEpochMs > nowEpochMs
+}
+
 object OAuthTokenVault {
     private const val MAX_CONNECTOR_ID_LENGTH = 96
 
