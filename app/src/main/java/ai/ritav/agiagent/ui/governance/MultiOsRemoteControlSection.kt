@@ -1009,7 +1009,7 @@ private fun RemoteOsDeviceCard(
                                 projectAdapterId == "unreal" ->
                                     "Unreal verification reads one approved .uproject JSON manifest only, capped at 16 KiB and 512 lines. It validates bounded module, plugin and target-platform metadata but returns counts only; names, engine association and descriptions stay hidden. It does not launch Unreal Editor, run builds or execute scripts."
                                 else ->
-                                    "Bounded metadata-only verification identifies common project markers and source kinds. JetBrains checks also report .idea directory and .iml module metadata. It does not read source contents, run build commands or change project files; hidden, dependency, build and likely credential paths are skipped."
+                                    "Bounded metadata-only verification identifies common project markers and source kinds. Gradle workspaces also inspect bounded libs.versions.toml library and plugin aliases, returning only counts and fixed recognized labels while hiding alias names, plugin IDs, coordinates and versions. JetBrains checks also report .idea directory and .iml module metadata. It does not read general source contents, run build commands or change project files; hidden, dependency, build and likely credential paths are skipped."
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
