@@ -69,6 +69,19 @@ class OAuthAccountIdentityTest {
     }
 
     @Test
+    fun slackEnterpriseInstallUsesEnterpriseIdWhenNoTeamIdIsReturned() {
+        val enterpriseScoped = OAuthAccountIdentityClient.parseIdentityResponse(
+            BuiltInConnectorPreset.SLACK_WEB_API,
+            """{"ok":true,"user_id":"W12345678","enterprise_id":"E12345678"}"""
+        )
+        val workspaceScoped = OAuthAccountIdentityClient.parseIdentityResponse(
+            BuiltInConnectorPreset.SLACK_WEB_API,
+            """{"ok":true,"user_id":"W12345678","team_id":"T12345678","enterprise_id":"E12345678"}"""
+        )
+        assertNotEquals(enterpriseScoped.fingerprint(), workspaceScoped.fingerprint())
+    }
+
+    @Test
     fun identityDiagnosticsDoNotExposeRawProviderOrWorkspaceIds() {
         val identity = OAuthAccountIdentityClient.parseIdentityResponse(
             BuiltInConnectorPreset.SLACK_WEB_API,
