@@ -170,7 +170,7 @@ internal object OAuthAccountIdentityClient {
         return when (preset) {
             BuiltInConnectorPreset.GITHUB -> builder
                 .url(GITHUB_IDENTITY_ENDPOINT)
-                .header("X-GitHub-Api-Version", "2022-11-28")
+                .header("X-GitHub-Api-Version", "2026-03-10")
                 .get()
                 .build()
             BuiltInConnectorPreset.SLACK_WEB_API -> builder
