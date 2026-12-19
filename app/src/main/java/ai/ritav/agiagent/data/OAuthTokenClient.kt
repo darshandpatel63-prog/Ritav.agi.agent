@@ -443,7 +443,7 @@ object OAuthTokenVault {
      * Captures the current grant before replacing it. Values remain only in
      * process memory and are used solely to roll back a rejected workspace update.
      */
-    fun snapshot(vault: KeystoreSecretVault, connectorId: String): Result<OAuthTokenVaultSnapshot> = runCatching {
+    internal fun snapshot(vault: KeystoreSecretVault, connectorId: String): Result<OAuthTokenVaultSnapshot> = runCatching {
         OAuthTokenVaultSnapshot(
             accessToken = vault.readSecret(accessKey(connectorId)),
             refreshToken = vault.readSecret(refreshKey(connectorId)),
@@ -456,7 +456,7 @@ object OAuthTokenVault {
      * Restores all four previous Keystore values and verifies every write/removal.
      * Every field is attempted even if another field cannot be restored.
      */
-    fun restoreSnapshot(
+    internal fun restoreSnapshot(
         vault: KeystoreSecretVault,
         connectorId: String,
         snapshot: OAuthTokenVaultSnapshot
