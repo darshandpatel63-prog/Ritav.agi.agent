@@ -1709,13 +1709,29 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                 BuiltInConnectorPreset.MICROSOFT_GRAPH -> "oauth_msgraph_${UUID.randomUUID().toString().take(8)}"
                 else -> return Result.failure(IllegalArgumentException("This provider does not support mobile OAuth reauthorization."))
             }
-            val metadata = OAuthTokenVault.store(
+            val metadataResult = OAuthTokenVault.store(
                 vault = vault,
                 connectorId = connectorId,
                 tokens = tokens,
                 replaceGrant = existing != null
-            ).getOrElse {
-                return Result.failure(IllegalStateException("OAuth credentials could not be verified in Android Keystore. Previous credentials were preserved where possible."))
+            )
+            val metadata = metadataResult.getOrElse { storeError ->
+                val restoreResult = if (existingVaultSnapshot != null) {
+                    OAuthTokenVault.restoreSnapshot(vault, connectorId, existingVaultSnapshot)
+                } else {
+                    OAuthTokenVault.revokeLocal(vault, connectorId)
+                    Result.success(Unit)
+                }
+                if (restoreResult.isFailure) {
+                    return Result.failure(IllegalStateException(
+                        "OAuth Keystore update failed and the previous grant could not be fully restored. Do not retry until the connector credentials are reviewed.",
+                        restoreResult.exceptionOrNull()
+                    ))
+                }
+                return Result.failure(IllegalStateException(
+                    "OAuth credentials could not be verified in Android Keystore. The previous connector grant was restored.",
+                    storeError
+                ))
             }
             val providerName = when (preset) {
                 BuiltInConnectorPreset.GITHUB -> "GitHub"
