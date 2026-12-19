@@ -8443,7 +8443,8 @@ dependency_overrides:
         let too_many_dependencies = (0..=MAX_UNITY_PACKAGE_DEPENDENCIES)
             .map(|index| format!(r#""com.vendor.package{index}":"1.0.0""#))
             .collect::<Vec<_>>().join(",");
-        assert!(parse_unity_packages_manifest(&format!(r#"{{"dependencies":{{{too_many_dependencies}}}}}"#)).is_err());
+        let too_many_manifest = "{\"dependencies\":{".to_string() + &too_many_dependencies + "}}";
+        assert!(parse_unity_packages_manifest(&too_many_manifest).is_err());
     }
 
     #[test]
