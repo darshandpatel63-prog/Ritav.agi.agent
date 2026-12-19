@@ -298,6 +298,14 @@ fun IntegrationsHubDialog(
         SlackOAuthCallbackBus.callbackUris.collect { callbackUri ->
             val pending = slackPendingAuthorization ?: return@collect
             val clientId = slackPendingClientId ?: return@collect
+            if (pending.isExpired()) {
+                slackPendingAuthorization = null
+                slackPendingClientId = null
+                slackPendingConnectorId = null
+                slackConnectError = "Slack sign-in expired. Start a new authorization request."
+                slackConnectStatus = ""
+                return@collect
+            }
             when (val callback = OAuthPkce.validateCallback(
                 callbackUri = callbackUri,
                 registeredRedirectUri = SlackOAuthClient.REDIRECT_URI,
@@ -353,6 +361,14 @@ fun IntegrationsHubDialog(
         GitLabOAuthCallbackBus.callbackUris.collect { callbackUri ->
             val pending = gitLabPendingAuthorization ?: return@collect
             val clientId = gitLabPendingClientId ?: return@collect
+            if (pending.isExpired()) {
+                gitLabPendingAuthorization = null
+                gitLabPendingClientId = null
+                gitLabPendingConnectorId = null
+                gitLabConnectError = "GitLab sign-in expired. Start a new authorization request."
+                gitLabConnectStatus = ""
+                return@collect
+            }
             when (val callback = OAuthPkce.validateCallback(
                 callbackUri = callbackUri,
                 registeredRedirectUri = GitLabOAuthClient.REDIRECT_URI,
