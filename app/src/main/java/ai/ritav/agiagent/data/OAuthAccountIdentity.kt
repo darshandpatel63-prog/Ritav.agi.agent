@@ -32,7 +32,7 @@ internal class OAuthAccountIdentity internal constructor(
             .joinToString("\n")
         val digest = MessageDigest.getInstance("SHA-256")
             .digest(canonical.toByteArray(StandardCharsets.UTF_8))
-        val hex = digest.joinToString("") { "%02x".format(it) }
+        val hex = digest.joinToString("") { "%02x".format(it.toInt() and 0xff) }
         return "v1:$hex"
     }
 
