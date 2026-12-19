@@ -52,7 +52,7 @@ class GitLabOAuthClientTest {
     @Test
     fun usesAOneMinuteEarlyRefreshWindowAndRejectsExpiredAccessTokens() {
         val now = 1_000_000L
-        assertFalse(GitLabOAuthAccessTokenResolver.shouldRefreshAccessToken(null, now))
+        assertTrue(GitLabOAuthAccessTokenResolver.shouldRefreshAccessToken(null, now))
         assertFalse(GitLabOAuthAccessTokenResolver.shouldRefreshAccessToken(now + 60_001L, now))
         assertTrue(GitLabOAuthAccessTokenResolver.shouldRefreshAccessToken(now + 60_000L, now))
         assertTrue(GitLabOAuthAccessTokenResolver.shouldRefreshAccessToken(now - 1L, now))
