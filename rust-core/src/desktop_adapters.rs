@@ -5482,7 +5482,7 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     let creative_file = matches!(adapter_id.as_str(), "blender" | "krita" | "gimp" | "inkscape" | "audacity");
     let inspection_mode = if creative_file {
         "bounded 4 KiB file-header check"
-    } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || gemfile_lock_summary.is_some() || nuget_lock_summary.is_some() || swift_package_resolved_summary.is_some() || npm_package_lock_summary.is_some() || pipfile_lock_summary.is_some() || poetry_lock_summary.is_some() || poetry_lock_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_version_catalog_summary.is_some() || gradle_version_catalog_summary.is_some() || gradle_build_summary.is_some() || unity_packages_summary.is_some() || unreal_project_summary.is_some() {
+    } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || gemfile_lock_summary.is_some() || nuget_lock_summary.is_some() || swift_package_resolved_summary.is_some() || npm_package_lock_summary.is_some() || pipfile_lock_summary.is_some() || poetry_lock_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_version_catalog_summary.is_some() || gradle_build_summary.is_some() || unity_packages_summary.is_some() || unreal_project_summary.is_some() {
         "bounded ecosystem manifest checks plus metadata"
     } else {
         "metadata only; file contents not read"
@@ -5589,7 +5589,7 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
         "\nChecks: owner-approved Unreal .uproject file; JSON is bounded to 16 KiB and 512 lines, with caps of 64 modules, 128 plugins and 32 target platforms; project identifiers and engine metadata are withheld; no Unreal Editor, build tools, scripts or project commands were run.\n"
     } else if unity_packages_summary.is_some() || unity_scene_summary.is_some() {
         "\nChecks: owner-approved Unity project only; Packages/manifest.json capped at 16 KiB/512 lines/256 dependencies; EditorBuildSettings.asset capped at 16 KiB/512 lines; at most 8 enabled Assets/*.unity scene files, each capped at 256 KiB/20,000 lines and 8,192 object records. Only fixed object-type counts are returned; scene paths, names, GUIDs, script IDs and serialized values are withheld. No package resolution, editor, script, build or project command was run.\n"
-    } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || gemfile_lock_summary.is_some() || nuget_lock_summary.is_some() || swift_package_resolved_summary.is_some() || poetry_lock_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() {
+    } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || gemfile_lock_summary.is_some() || nuget_lock_summary.is_some() || swift_package_resolved_summary.is_some() || poetry_lock_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_version_catalog_summary.is_some() || gradle_build_summary.is_some() {
         "\nChecks: owner-approved project path; metadata scan plus at most three package.json, three composer.json, three pubspec.yaml, three Gemfile.lock, three packages.lock.json, three Package.resolved, three package-lock.json, three Pipfile.lock, three poetry.lock, three libs.versions.toml, three requirements*.txt, three pyproject.toml, three go.mod, three Cargo.toml, three pom.xml and three Gradle build script reads, each capped at 16 KiB. Only bounded JSON/Composer/pubspec YAML/Bundler/NuGet, SwiftPM, npm, Pipenv and Poetry lockfiles plus TOML/Go/Cargo/Maven/Gradle dependency declarations, package identifiers, declaration counts and fixed framework labels were inspected; values, script bodies, versions, module paths, artifact IDs, dependency coordinates, Composer package names, Ruby gem names, NuGet package IDs, Swift package identities/locations/revisions, npm package names/sources/integrity values, Pipenv package names/versions/hashes/indexes/source locations, Poetry package names/versions/groups/hashes/source metadata, Gradle catalog aliases/coordinates/versions and dependency constraints were not returned. No package installation, build or project command was run.\n"
     } else {
         "\nChecks: owner-approved project path; bounded metadata scan; symlinks and generated/dependency paths skipped; no source contents read and no build or project commands executed.\n"
@@ -9255,11 +9255,11 @@ testing = ["junit"]
 
     #[test]
     fn gradle_version_catalog_parser_rejects_unsupported_tables_duplicates_and_bad_coordinates() {
-        assert!(parse_gradle_version_catalog("[libraries]\\nfoo = { module = \\"g:a:b\\" }\\n").is_err());
-        assert!(parse_gradle_version_catalog("[libraries]\\nfoo = { module = \\"g:a\\", version = \\"1.0\\", version.ref = \\"v\\" }\\n").is_err());
-        assert!(parse_gradle_version_catalog("[libraries]\\nfoo = { module = \\"g:a\\" }\\nfoo = { module = \\"g:b\\" }\\n").is_err());
-        assert!(parse_gradle_version_catalog("[libraries]\\nfoo = { module = \\"g:a\\" }\\n[libraries.extra]\\n").is_err());
-        assert!(parse_gradle_version_catalog("[libraries]\\nfoo = { module = \\"../g:a\\" }\\n").is_err());
+        assert!(parse_gradle_version_catalog("[libraries]\nfoo = { module = \"g:a:b\" }\n").is_err());
+        assert!(parse_gradle_version_catalog("[libraries]\nfoo = { module = \"g:a\", version = \"1.0\", version.ref = \"v\" }\n").is_err());
+        assert!(parse_gradle_version_catalog("[libraries]\nfoo = { module = \"g:a\" }\nfoo = { module = \"g:b\" }\n").is_err());
+        assert!(parse_gradle_version_catalog("[libraries]\nfoo = { module = \"g:a\" }\n[libraries.extra]\n").is_err());
+        assert!(parse_gradle_version_catalog("[libraries]\nfoo = { module = \"../g:a\" }\n").is_err());
     }
 
     #[test]
@@ -9269,7 +9269,7 @@ testing = ["junit"]
         fs::create_dir_all(project.join("gradle")).unwrap();
         fs::write(
             project.join("gradle").join("libs.versions.toml"),
-            "[versions]\\nspring = \\"3.3.0\\"\\n[libraries]\\nprivate-spring = { module = \\"org.springframework.boot:spring-boot-starter-web\\", version.ref = \\"spring\\" }\\nprivate-acme = { module = \\"corp.internal:secret-library\\", version = \\"9.9.9\\" }\\n",
+            "[versions]\nspring = \"3.3.0\"\n[libraries]\nprivate-spring = { module = \"org.springframework.boot:spring-boot-starter-web\", version.ref = \"spring\" }\nprivate-acme = { module = \"corp.internal:secret-library\", version = \"9.9.9\" }\n",
         ).unwrap();
         let files = collect_vscode_workspace_metadata(&project).unwrap().0;
         assert!(files.iter().any(|(path, _)| path == "gradle/libs.versions.toml"));
@@ -9297,7 +9297,7 @@ testing = ["junit"]
             use std::os::unix::fs::symlink;
             fs::write(
                 outside.join("libs.versions.toml"),
-                "[libraries]\\nandroidx-core = { module = \\"androidx.core:core-ktx\\" }\\n",
+                "[libraries]\nandroidx-core = { module = \"androidx.core:core-ktx\" }\n",
             ).unwrap();
             fs::remove_file(&manifest).unwrap();
             symlink(outside.join("libs.versions.toml"), &manifest).unwrap();
