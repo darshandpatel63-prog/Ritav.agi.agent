@@ -881,7 +881,9 @@ data class SavedIntegrationConnector(
     val oauthExpiresAtEpochMs: Long? = null,
     val oauthRefreshExpiresAtEpochMs: Long? = null,
     val oauthGrantedScopes: List<String> = emptyList(),
-    val oauthHasRefreshToken: Boolean = false
+    val oauthHasRefreshToken: Boolean = false,
+    /** Versioned SHA-256 fingerprint of the authenticated provider account; raw IDs are never stored. */
+    val oauthAccountFingerprint: String? = null
 )
 
 @Serializable
