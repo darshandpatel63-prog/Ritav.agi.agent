@@ -4724,14 +4724,13 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
         "\nChecks: owner-approved document path; only a bounded file header signature was read; no document content was parsed, edited, uploaded or executed.\n"
     } else if unreal_project_summary.is_some() {
         "\nChecks: owner-approved Unreal .uproject file; JSON is bounded to 16 KiB and 512 lines, with caps of 64 modules, 128 plugins and 32 target platforms; project identifiers and engine metadata are withheld; no Unreal Editor, build tools, scripts or project commands were run.\n"
+    } else if unity_packages_summary.is_some() {
+        "\nChecks: one owner-approved Unity Packages/manifest.json only; dependency JSON capped at 16 KiB, 512 lines and 256 entries; package identifiers and specifications are validated but withheld; scoped registry metadata is ignored; no package resolution, installation, Unity Editor, build tool or project command was run.\n"
     } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || gemfile_lock_summary.is_some() || nuget_lock_summary.is_some() || swift_package_resolved_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() {
         "\nChecks: owner-approved project path; metadata scan plus at most three package.json, three composer.json, three pubspec.yaml, three Gemfile.lock, three packages.lock.json, three Package.resolved, three package-lock.json, three Pipfile.lock, three requirements*.txt, three pyproject.toml, three go.mod, three Cargo.toml, three pom.xml and three Gradle build script reads, each capped at 16 KiB. Only bounded JSON/Composer/pubspec YAML/Bundler/NuGet, SwiftPM, npm and Pipenv lockfiles/TOML/Go/Cargo/Maven/Gradle dependency declarations, package identifiers, declaration counts and fixed framework labels were inspected; values, script bodies, versions, module paths, artifact IDs, dependency coordinates, Composer package names, Ruby gem names, NuGet package IDs, Swift package identities/locations/revisions, npm package names/sources/integrity values, Pipenv package names/versions/hashes/indexes/source locations and dependency constraints were not returned. No package installation, build or project command was run.\n"
     } else {
         "\nChecks: owner-approved project path; bounded metadata scan; symlinks and generated/dependency paths skipped; no source contents read and no build or project commands executed.\n"
     });
-    if unity_packages_summary.is_some() {
-        output.push_str("\nChecks: one owner-approved Unity Packages/manifest.json only; dependency JSON capped at 16 KiB, 512 lines and 256 entries; package identifiers and specifications are validated but withheld; scoped registry metadata is ignored; no package resolution, installation, Unity Editor, build tool or project command was run.\n");
-    }
     if adapter_id == "godot" {
         output.push_str(&inspect_godot_scene_summary(&project));
         output.push('\n');
