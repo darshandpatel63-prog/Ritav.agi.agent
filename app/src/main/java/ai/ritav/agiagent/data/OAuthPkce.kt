@@ -19,8 +19,12 @@ class OAuthPkceSession internal constructor(
     val authorizationUrl: String,
     val state: String,
     val codeVerifier: String,
-    val codeChallenge: String
+    val codeChallenge: String,
+    internal val createdAtEpochMs: Long = System.currentTimeMillis()
 ) {
+    internal fun isExpired(nowEpochMs: Long = System.currentTimeMillis()): Boolean =
+        nowEpochMs < createdAtEpochMs || nowEpochMs - createdAtEpochMs >= 10 * 60 * 1000L
+
     override fun toString(): String =
         "OAuthPkceSession(authorizationUrl=<redacted>, state=<redacted>, codeVerifier=<redacted>, codeChallenge=<redacted>)"
 }
