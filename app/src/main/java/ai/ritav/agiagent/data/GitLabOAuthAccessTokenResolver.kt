@@ -42,8 +42,13 @@ object GitLabOAuthAccessTokenResolver {
         }
         val lock = refreshLocks.computeIfAbsent(connector.id) { Mutex() }
         return try {
+            val lockWaitStartedAtNanos = System.nanoTime()
             lock.lock()
             try {
+                val resolutionNowEpochMs = OAuthAccessTokenResolverSupport.epochMillisAfterLockWait(
+                    nowEpochMs,
+                    lockWaitStartedAtNanos
+                )
                 val fallback = OAuthTokenMetadata(
                     tokenType = "Bearer",
                     expiresAtEpochMs = connector.oauthExpiresAtEpochMs,
@@ -54,27 +59,33 @@ object GitLabOAuthAccessTokenResolver {
                 val metadata = OAuthTokenVault.readMetadata(vault, connector.id, fallback)
                 val accessToken = OAuthTokenVault.readAccessToken(vault, connector.id)?.trim()
                 val needsRefresh = accessToken.isNullOrBlank() ||
-                    shouldRefreshAccessToken(metadata.expiresAtEpochMs, nowEpochMs)
+                    shouldRefreshAccessToken(metadata.expiresAtEpochMs, resolutionNowEpochMs)
 
                 if (!needsRefresh) {
-                    if (isAccessTokenExpired(metadata.expiresAtEpochMs, nowEpochMs)) {
+                    if (isAccessTokenExpired(metadata.expiresAtEpochMs, resolutionNowEpochMs)) {
                         return Result.failure(OAuthReauthorizationRequiredException("GitLab access token expired. Reconnect the account."))
                     }
                     return Result.success(accessToken!!)
                 }
 
+                val accessTokenStillUsable = OAuthAccessTokenResolverSupport.isAccessTokenStillUsable(
+                    metadata.expiresAtEpochMs,
+                    resolutionNowEpochMs
+                )
                 val refreshToken = OAuthTokenVault.readRefreshToken(vault, connector.id)?.trim()
                 if (refreshToken.isNullOrBlank()) {
-                    return if (!accessToken.isNullOrBlank() &&
-                        !isAccessTokenExpired(metadata.expiresAtEpochMs, nowEpochMs)
-                    ) {
+                    return if (!accessToken.isNullOrBlank() && accessTokenStillUsable) {
                         Result.success(accessToken)
                     } else {
                         Result.failure(OAuthReauthorizationRequiredException("GitLab access token expired and no refresh token is available. Reconnect the account."))
                     }
                 }
-                if (isRefreshTokenExpired(metadata.refreshExpiresAtEpochMs, nowEpochMs)) {
-                    return Result.failure(OAuthReauthorizationRequiredException("GitLab refresh token expired. Reconnect the account."))
+                if (isRefreshTokenExpired(metadata.refreshExpiresAtEpochMs, resolutionNowEpochMs)) {
+                    return if (!accessToken.isNullOrBlank() && accessTokenStillUsable) {
+                        Result.success(accessToken)
+                    } else {
+                        Result.failure(OAuthReauthorizationRequiredException("GitLab refresh token expired. Reconnect the account."))
+                    }
                 }
 
                 val refreshed = GitLabOAuthClient.refreshAccessToken(connector.oauthClientId, refreshToken)
