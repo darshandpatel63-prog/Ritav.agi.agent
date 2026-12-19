@@ -33,8 +33,13 @@ object MicrosoftGraphOAuthAccessTokenResolver {
         }
         val lock = refreshLocks.computeIfAbsent(connector.id) { Mutex() }
         return try {
+            val lockWaitStartedAtNanos = System.nanoTime()
             lock.lock()
             try {
+                val resolutionNowEpochMs = OAuthAccessTokenResolverSupport.epochMillisAfterLockWait(
+                    nowEpochMs,
+                    lockWaitStartedAtNanos
+                )
                 val fallback = OAuthTokenMetadata(
                     tokenType = "Bearer",
                     expiresAtEpochMs = connector.oauthExpiresAtEpochMs,
@@ -51,11 +56,29 @@ object MicrosoftGraphOAuthAccessTokenResolver {
                     return Result.failure(OAuthReauthorizationRequiredException("Microsoft Graph connector is missing the delegated User.Read grant. Reauthorize Microsoft Graph."))
                 }
                 val accessToken = OAuthTokenVault.readAccessToken(vault, connector.id)?.trim()
-                if (!shouldRefreshAccessToken(metadata.expiresAtEpochMs, nowEpochMs) && !accessToken.isNullOrBlank()) {
+                if (!shouldRefreshAccessToken(metadata.expiresAtEpochMs, resolutionNowEpochMs) && !accessToken.isNullOrBlank()) {
                     return Result.success(accessToken)
                 }
+                val accessTokenStillUsable = OAuthAccessTokenResolverSupport.isAccessTokenStillUsable(
+                    metadata.expiresAtEpochMs,
+                    resolutionNowEpochMs
+                )
+                val refreshTokenExpired = metadata.refreshExpiresAtEpochMs?.let { it <= resolutionNowEpochMs } == true
+                if (refreshTokenExpired) {
+                    return if (!accessToken.isNullOrBlank() && accessTokenStillUsable) {
+                        Result.success(accessToken)
+                    } else {
+                        Result.failure(OAuthReauthorizationRequiredException("Microsoft refresh token has expired. Reconnect Microsoft Graph."))
+                    }
+                }
                 val refreshToken = OAuthTokenVault.readRefreshToken(vault, connector.id)?.trim()
-                    ?: return Result.failure(OAuthReauthorizationRequiredException("Microsoft refresh token is unavailable. Reconnect Microsoft Graph."))
+                if (refreshToken.isNullOrBlank()) {
+                    return if (!accessToken.isNullOrBlank() && accessTokenStillUsable) {
+                        Result.success(accessToken)
+                    } else {
+                        Result.failure(OAuthReauthorizationRequiredException("Microsoft refresh token is unavailable. Reconnect Microsoft Graph."))
+                    }
+                }
                 val refreshed = MicrosoftGraphDeviceOAuth.refreshAccessToken(connector.oauthClientId, refreshToken)
                     .getOrElse { error ->
                         return Result.failure(
