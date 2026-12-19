@@ -46,8 +46,13 @@ object GitHubOAuthAccessTokenResolver {
 
         val lock = refreshLocks.computeIfAbsent(connector.id) { Mutex() }
         return try {
+            val lockWaitStartedAtNanos = System.nanoTime()
             lock.lock()
             try {
+                val resolutionNowEpochMs = OAuthAccessTokenResolverSupport.epochMillisAfterLockWait(
+                    nowEpochMs,
+                    lockWaitStartedAtNanos
+                )
                 val fallbackMetadata = OAuthTokenMetadata(
                     tokenType = "Bearer",
                     expiresAtEpochMs = connector.oauthExpiresAtEpochMs,
@@ -58,16 +63,28 @@ object GitHubOAuthAccessTokenResolver {
                 val metadata = OAuthTokenVault.readMetadata(vault, connector.id, fallbackMetadata)
                 val currentAccessToken = OAuthTokenVault.readAccessToken(vault, connector.id)?.trim()
                 val tokenNeedsRefresh = currentAccessToken.isNullOrBlank() ||
-                    shouldRefreshAccessToken(metadata.expiresAtEpochMs, nowEpochMs)
+                    shouldRefreshAccessToken(metadata.expiresAtEpochMs, resolutionNowEpochMs)
 
                 if (!tokenNeedsRefresh) return Result.success(currentAccessToken!!)
-                if (isRefreshTokenExpired(metadata.refreshExpiresAtEpochMs, nowEpochMs)) {
-                    return Result.failure(OAuthReauthorizationRequiredException("GitHub refresh authorization has expired. Reconnect the account."))
+                val accessTokenStillUsable = OAuthAccessTokenResolverSupport.isAccessTokenStillUsable(
+                    metadata.expiresAtEpochMs,
+                    resolutionNowEpochMs
+                )
+                if (isRefreshTokenExpired(metadata.refreshExpiresAtEpochMs, resolutionNowEpochMs)) {
+                    return if (!currentAccessToken.isNullOrBlank() && accessTokenStillUsable) {
+                        Result.success(currentAccessToken)
+                    } else {
+                        Result.failure(OAuthReauthorizationRequiredException("GitHub refresh authorization has expired. Reconnect the account."))
+                    }
                 }
 
                 val refreshToken = OAuthTokenVault.readRefreshToken(vault, connector.id)?.trim()
                 if (refreshToken.isNullOrBlank()) {
-                    return Result.failure(OAuthReauthorizationRequiredException("GitHub access token is expired and no refresh token is available. Reconnect the account."))
+                    return if (!currentAccessToken.isNullOrBlank() && accessTokenStillUsable) {
+                        Result.success(currentAccessToken)
+                    } else {
+                        Result.failure(OAuthReauthorizationRequiredException("GitHub access token is expired and no refresh token is available. Reconnect the account."))
+                    }
                 }
 
                 val refreshedTokens = GitHubDeviceOAuth.refreshAccessToken(
