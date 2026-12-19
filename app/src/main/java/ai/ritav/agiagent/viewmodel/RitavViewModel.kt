@@ -386,6 +386,24 @@ data class RitavUiState(
         get() = workspace.approvals.count { it.resolvedChoice == null }
 }
 
+private fun isAdapterVersionAtLeast(
+    version: String,
+    minimumMajor: Int,
+    minimumMinor: Int,
+    minimumPatch: Int = 0
+): Boolean {
+    val parts = version.split('.')
+    if (parts.size != 3) return false
+    val major = parts[0].toIntOrNull() ?: return false
+    val minor = parts[1].toIntOrNull() ?: return false
+    val patch = parts[2].toIntOrNull() ?: return false
+    return when {
+        major != minimumMajor -> major > minimumMajor
+        minor != minimumMinor -> minor > minimumMinor
+        else -> patch >= minimumPatch
+    }
+}
+
 class RitavViewModel(application: Application) : AndroidViewModel(application) {
 
     private val database = RitavLocalDatabase.getInstance(application)
@@ -4354,7 +4372,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                         replacementContent = replacement,
                         previewText = previewText,
                         operationId = operationId,
-                        applySupported = device.hostAdapters?.any { it.id == "vscode" && it.version in setOf("1.6.0", "1.7.0", "1.8.0", "1.9.0") } == true
+                        applySupported = device.hostAdapters?.any { it.id == "vscode" && isAdapterVersionAtLeast(it.version, 1, 6) } == true
                     )
                 )
             }
@@ -4429,7 +4447,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                         previewText = previewText,
                         operationId = operationId,
                         applySupported = device.hostAdapters?.any { adapter ->
-                            adapter.id == "vscode" && adapter.version in setOf("1.6.0", "1.7.0", "1.8.0", "1.9.0")
+                            adapter.id == "vscode" && isAdapterVersionAtLeast(adapter.version, 1, 6)
                         } == true
                     )
                 )
@@ -5313,7 +5331,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
                 val applySupported = device.hostAdapters?.any { adapter ->
-                    adapter.id == "inkscape" && adapter.version == "1.9.0"
+                    adapter.id == "inkscape" && isAdapterVersionAtLeast(adapter.version, 1, 9)
                 } == true
                 _uiState.update {
                     it.copy(
