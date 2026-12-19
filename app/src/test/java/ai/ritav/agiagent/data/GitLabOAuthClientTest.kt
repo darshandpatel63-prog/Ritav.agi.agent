@@ -24,6 +24,18 @@ class GitLabOAuthClientTest {
     }
 
     @Test
+    fun requiresReadUserScopeForAccountIdentityVerification() {
+        assertTrue(GitLabOAuthClient.createAuthorizationSession(
+            "gitlab-public-client",
+            listOf(GitLabOAuthScope.READ_API)
+        ).isFailure)
+        assertTrue(GitLabOAuthClient.createAuthorizationSession(
+            "gitlab-public-client",
+            listOf(GitLabOAuthScope.READ_USER)
+        ).isSuccess)
+    }
+
+    @Test
     fun refusesEmptyDuplicateScopesAndUnregisteredRedirect() {
         assertTrue(GitLabOAuthClient.createAuthorizationSession("client", emptyList()).isFailure)
         assertTrue(GitLabOAuthClient.createAuthorizationSession(
