@@ -57,6 +57,11 @@ const MAX_UNREAL_PROJECT_LINES: usize = 512;
 const MAX_UNITY_PACKAGE_MANIFEST_BYTES: usize = 16 * 1024;
 const MAX_UNITY_PACKAGE_MANIFEST_LINES: usize = 512;
 const MAX_UNITY_PACKAGE_DEPENDENCIES: usize = 256;
+const MAX_UNITY_BUILD_SETTINGS_BYTES: u64 = 16 * 1024;
+const MAX_UNITY_BUILD_SETTINGS_LINES: usize = 512;
+const MAX_UNITY_SCENE_FILES: usize = 8;
+const MAX_UNITY_SCENE_BYTES: u64 = 256 * 1024;
+const MAX_UNITY_SCENE_LINES: usize = 20_000;
 const BLENDER_EXTENSIONS: &[&str] = &["blend"];
 const KRITA_EXTENSIONS: &[&str] = &["kra", "ora"];
 const GIMP_EXTENSIONS: &[&str] = &["xcf"];
@@ -4145,6 +4150,230 @@ fn inspect_gradle_build_files(project: &Path, files: &[(String, u64)]) -> Option
 
 
 
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct UnitySceneCounts {
+    game_objects: usize,
+    transforms: usize,
+    mono_behaviours: usize,
+    renderers: usize,
+    mesh_filters: usize,
+    colliders: usize,
+    prefab_instances: usize,
+    scene_roots: usize,
+}
+
+fn resolve_unity_project_scene(project: &Path, raw_path: &str) -> Result<PathBuf, ()> {
+    if raw_path.len() > 512 || !raw_path.starts_with("Assets/")
+        || raw_path.contains('\\') || raw_path.contains(':')
+        || raw_path.chars().any(|character| character.is_control())
+    {
+        return Err(());
+    }
+    let components: Vec<&str> = raw_path.split('/').collect();
+    if components.len() < 2 || components.iter().any(|part|
+        part.is_empty() || *part == "." || *part == ".." || part.starts_with('.')
+    ) || components.last().and_then(|part| Path::new(part).extension())
+        .and_then(|extension| extension.to_str())
+        .map(|extension| !extension.eq_ignore_ascii_case("unity")) != Some(false)
+    {
+        return Err(());
+    }
+    let canonical_project = fs::canonicalize(project).map_err(|_| ())?;
+    let mut candidate = canonical_project.clone();
+    for (index, component) in components.iter().enumerate() {
+        candidate.push(component);
+        let metadata = fs::symlink_metadata(&candidate).map_err(|_| ())?;
+        if metadata.file_type().is_symlink() {
+            return Err(());
+        }
+        let is_last = index + 1 == components.len();
+        if (is_last && !metadata.is_file()) || (!is_last && !metadata.is_dir()) {
+            return Err(());
+        }
+    }
+    let canonical = fs::canonicalize(&candidate).map_err(|_| ())?;
+    if !canonical.starts_with(&canonical_project) { return Err(()); }
+    Ok(canonical)
+}
+
+fn parse_unity_enabled_scene_paths(content: &str) -> Result<Vec<String>, ()> {
+    if content.len() > MAX_UNITY_BUILD_SETTINGS_BYTES as usize
+        || content.lines().count() > MAX_UNITY_BUILD_SETTINGS_LINES
+    {
+        return Err(());
+    }
+    let mut paths = Vec::new();
+    let mut current_enabled: Option<bool> = None;
+    let mut current_path: Option<String> = None;
+    let mut in_scenes = false;
+    let flush = |enabled: Option<bool>, path: Option<String>, output: &mut Vec<String>| -> Result<(), ()> {
+        if let Some(true) = enabled {
+            let path = path.ok_or(())?;
+            if output.len() >= MAX_UNITY_SCENE_FILES || output.contains(&path) {
+                return Err(());
+            }
+            output.push(path);
+        }
+        Ok(())
+    };
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed == "m_Scenes:" {
+            if in_scenes { return Err(()); }
+            in_scenes = true;
+            continue;
+        }
+        if !in_scenes || trimmed.is_empty() || trimmed.starts_with('#') { continue; }
+        if let Some(value) = trimmed.strip_prefix("- enabled:") {
+            flush(current_enabled, current_path.take(), &mut paths)?;
+            current_enabled = match value.trim() {
+                "0" => Some(false),
+                "1" => Some(true),
+                _ => return Err(()),
+            };
+            continue;
+        }
+        if let Some(value) = trimmed.strip_prefix("enabled:") {
+            if current_enabled.is_some() { return Err(()); }
+            current_enabled = match value.trim() {
+                "0" => Some(false),
+                "1" => Some(true),
+                _ => return Err(()),
+            };
+            continue;
+        }
+        if let Some(value) = trimmed.strip_prefix("path:") {
+            if current_path.is_some() { return Err(()); }
+            let path = value.trim();
+            if path.is_empty() || path.len() > 512 || path.contains('"') || path.contains('\'') {
+                return Err(());
+            }
+            current_path = Some(path.to_string());
+        }
+    }
+    if !in_scenes { return Err(()); }
+    flush(current_enabled, current_path, &mut paths)?;
+    Ok(paths)
+}
+
+fn parse_unity_scene_yaml(content: &str) -> Result<UnitySceneCounts, ()> {
+    if content.len() > MAX_UNITY_SCENE_BYTES as usize
+        || content.lines().count() > MAX_UNITY_SCENE_LINES
+        || content.chars().any(|character|
+            character == '\0' || (character.is_control() && character != '\n' && character != '\r' && character != '\t')
+        )
+    {
+        return Err(());
+    }
+    let mut counts = UnitySceneCounts::default();
+    let mut saw_yaml_header = false;
+    let mut saw_unity_tag = false;
+    let mut anchors = std::collections::BTreeSet::new();
+    let mut records = 0usize;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed == "%YAML 1.1" { saw_yaml_header = true; continue; }
+        if trimmed.starts_with("%TAG !u!") && trimmed.contains("unity3d.com") {
+            saw_unity_tag = true;
+            continue;
+        }
+        if !trimmed.starts_with("--- !u!") { continue; }
+        let rest = trimmed.strip_prefix("--- !u!").ok_or(())?;
+        let (class_text, anchor_part) = rest.split_once(" &").ok_or(())?;
+        let class_id: u32 = class_text.parse().map_err(|_| ())?;
+        let anchor = anchor_part.split_whitespace().next().ok_or(())?;
+        if anchor.is_empty() || anchor.len() > 32
+            || !anchor.bytes().all(|byte| byte.is_ascii_digit() || byte == b'-')
+            || !anchors.insert(anchor.to_string())
+        {
+            return Err(());
+        }
+        records += 1;
+        if records > 8_192 { return Err(()); }
+        match class_id {
+            1 => counts.game_objects += 1,
+            4 => counts.transforms += 1,
+            23 | 25 => counts.renderers += 1 => counts.renderers += 1,
+            33 => counts.mesh_filters += 1,
+            64 | 65 => counts.colliders += 1 => counts.colliders += 1,
+            114 => counts.mono_behaviours += 1,
+            1001 => counts.prefab_instances += 1,
+            1660057539 => counts.scene_roots += 1,
+            _ => {}
+        }
+    }
+    if !saw_yaml_header || !saw_unity_tag || records == 0 { return Err(()); }
+    Ok(counts)
+}
+
+fn inspect_unity_scene_build_settings(project: &Path) -> String {
+    let settings_path = project.join("ProjectSettings").join("EditorBuildSettings.asset");
+    if !is_safe_project_file(&settings_path) {
+        return "Unity scene verification: EditorBuildSettings.asset is missing, unsafe or not a regular non-symlink file; scene content withheld.".to_string();
+    }
+    let bytes = match read_vscode_file_bounded(&settings_path, MAX_UNITY_BUILD_SETTINGS_BYTES, "Unity build settings") {
+        Ok(bytes) => bytes,
+        Err(_) => return "Unity scene verification: EditorBuildSettings.asset exceeded the bounded read policy; scene content withheld.".to_string(),
+    };
+    let settings = match String::from_utf8(bytes) {
+        Ok(value) => value,
+        Err(_) => return "Unity scene verification: build settings are not valid UTF-8; scene content withheld.".to_string(),
+    };
+    if contains_vscode_secret_marker(&settings) {
+        return "Unity scene verification: build settings contain a sensitive token pattern; scene content withheld.".to_string();
+    }
+    let paths = match parse_unity_enabled_scene_paths(&settings) {
+        Ok(paths) => paths,
+        Err(_) => return "Unity scene verification: enabled-scene list is malformed or exceeds its bounded policy; scene content withheld.".to_string(),
+    };
+    if paths.is_empty() {
+        return "Unity scene verification: no enabled build scenes were declared; no scene files were read.".to_string();
+    }
+    let mut totals = UnitySceneCounts::default();
+    let mut verified = 0usize;
+    let mut rejected = 0usize;
+    for raw_path in paths {
+        let scene_path = match resolve_unity_project_scene(project, &raw_path) {
+            Ok(path) => path,
+            Err(_) => { rejected += 1; continue; }
+        };
+        let metadata = match fs::symlink_metadata(&scene_path) {
+            Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink()
+                && metadata.len() <= MAX_UNITY_SCENE_BYTES => metadata,
+            _ => { rejected += 1; continue; }
+        };
+        let _ = metadata;
+        let bytes = match read_vscode_file_bounded(&scene_path, MAX_UNITY_SCENE_BYTES, "Unity scene") {
+            Ok(bytes) => bytes,
+            Err(_) => { rejected += 1; continue; }
+        };
+        let scene = match String::from_utf8(bytes) {
+            Ok(scene) => scene,
+            Err(_) => { rejected += 1; continue; }
+        };
+        match parse_unity_scene_yaml(&scene) {
+            Ok(counts) => {
+                totals.game_objects += counts.game_objects;
+                totals.transforms += counts.transforms;
+                totals.mono_behaviours += counts.mono_behaviours;
+                totals.renderers += counts.renderers;
+                totals.mesh_filters += counts.mesh_filters;
+                totals.colliders += counts.colliders;
+                totals.prefab_instances += counts.prefab_instances;
+                totals.scene_roots += counts.scene_roots;
+                verified += 1;
+            }
+            Err(_) => rejected += 1,
+        }
+    }
+    format!(
+        "Unity scene verification: {verified} enabled scene(s) structurally recognized, {rejected} rejected/missing; object records: GameObjects {}, Transforms {}, MonoBehaviours {}, Renderers {}, MeshFilters {}, Colliders {}, PrefabInstances {}, SceneRoots {}. Scene names, object names, script identifiers, GUIDs, asset paths and serialized property values were withheld. Static YAML structure only; no Unity Editor, scripts, packages or build commands were run.",
+        totals.game_objects, totals.transforms, totals.mono_behaviours, totals.renderers,
+        totals.mesh_filters, totals.colliders, totals.prefab_instances, totals.scene_roots
+    )
+}
+
 fn normalize_unity_package_identity(raw: &str) -> Option<String> {
     let identity = raw.trim().to_ascii_lowercase();
     if identity.len() < 3 || identity.len() > 128 || identity.starts_with('.')
@@ -4716,6 +4945,13 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
         output.push_str("\n");
         output.push_str(summary);
     }
+    let unity_scene_summary = if adapter_id == "unity" {
+        Some(inspect_unity_scene_build_settings(&project))
+    } else { None };
+    if let Some(summary) = &unity_scene_summary {
+        output.push_str("\n");
+        output.push_str(summary);
+    }
     if let Some(summary) = &unreal_project_summary {
         output.push_str("\n");
         output.push_str(summary);
@@ -4724,8 +4960,8 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
         "\nChecks: owner-approved document path; only a bounded file header signature was read; no document content was parsed, edited, uploaded or executed.\n"
     } else if unreal_project_summary.is_some() {
         "\nChecks: owner-approved Unreal .uproject file; JSON is bounded to 16 KiB and 512 lines, with caps of 64 modules, 128 plugins and 32 target platforms; project identifiers and engine metadata are withheld; no Unreal Editor, build tools, scripts or project commands were run.\n"
-    } else if unity_packages_summary.is_some() {
-        "\nChecks: one owner-approved Unity Packages/manifest.json only; dependency JSON capped at 16 KiB, 512 lines and 256 entries; package identifiers and specifications are validated but withheld; scoped registry metadata is ignored; no package resolution, installation, Unity Editor, build tool or project command was run.\n"
+    } else if unity_packages_summary.is_some() || unity_scene_summary.is_some() {
+        "\nChecks: owner-approved Unity project only; Packages/manifest.json capped at 16 KiB/512 lines/256 dependencies; EditorBuildSettings.asset capped at 16 KiB/512 lines; at most 8 enabled Assets/*.unity scene files, each capped at 256 KiB/20,000 lines and 8,192 object records. Only fixed object-type counts are returned; scene paths, names, GUIDs, script IDs and serialized values are withheld. No package resolution, editor, script, build or project command was run.\n"
     } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || gemfile_lock_summary.is_some() || nuget_lock_summary.is_some() || swift_package_resolved_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() {
         "\nChecks: owner-approved project path; metadata scan plus at most three package.json, three composer.json, three pubspec.yaml, three Gemfile.lock, three packages.lock.json, three Package.resolved, three package-lock.json, three Pipfile.lock, three requirements*.txt, three pyproject.toml, three go.mod, three Cargo.toml, three pom.xml and three Gradle build script reads, each capped at 16 KiB. Only bounded JSON/Composer/pubspec YAML/Bundler/NuGet, SwiftPM, npm and Pipenv lockfiles/TOML/Go/Cargo/Maven/Gradle dependency declarations, package identifiers, declaration counts and fixed framework labels were inspected; values, script bodies, versions, module paths, artifact IDs, dependency coordinates, Composer package names, Ruby gem names, NuGet package IDs, Swift package identities/locations/revisions, npm package names/sources/integrity values, Pipenv package names/versions/hashes/indexes/source locations and dependency constraints were not returned. No package installation, build or project command was run.\n"
     } else {
@@ -8486,6 +8722,54 @@ dependency_overrides:
         assert!(inspect_unity_packages_manifest(&project).contains("not a regular non-symlink directory"));
         let _ = fs::remove_dir_all(root);
         let _ = fs::remove_dir_all(outside);
+    }
+
+
+    #[test]
+    fn unity_build_settings_parser_accepts_enabled_scenes_and_skips_disabled_scenes() {
+        let settings = "EditorBuildSettings:\n  m_Scenes:\n  - enabled: 1\n    path: Assets/Scenes/Main.unity\n    guid: abcdef\n  - enabled: 0\n    path: Assets/Scenes/Disabled.unity\n    guid: fedcba\n";
+        assert_eq!(parse_unity_enabled_scene_paths(settings).unwrap(), vec!["Assets/Scenes/Main.unity"]);
+    }
+
+    #[test]
+    fn unity_build_settings_parser_rejects_traversal_duplicates_and_excessive_scenes() {
+        assert!(parse_unity_enabled_scene_paths("EditorBuildSettings:\n  m_Scenes:\n  - enabled: 1\n    path: Assets/../outside.unity\n").unwrap().iter().all(|path| resolve_unity_project_scene(Path::new("/tmp/project"), path).is_err()));
+        assert!(parse_unity_enabled_scene_paths("EditorBuildSettings:\n  m_Scenes:\n  - enabled: 1\n    path: Assets/Main.unity\n  - enabled: 1\n    path: Assets/Main.unity\n").is_err());
+        let too_many = (0..=MAX_UNITY_SCENE_FILES).map(|index| format!("  - enabled: 1\n    path: Assets/Scene{index}.unity\n")).collect::<String>();
+        assert!(parse_unity_enabled_scene_paths(&format!("EditorBuildSettings:\n  m_Scenes:\n{too_many}")).is_err());
+    }
+
+    #[test]
+    fn unity_scene_yaml_parser_counts_only_fixed_object_classes_and_rejects_bad_headers() {
+        let scene = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!1 &100\nGameObject:\n  m_Name: PRIVATE_SCENE_OBJECT\n--- !u!4 &101\nTransform:\n--- !u!114 &102\nMonoBehaviour:\n  m_Script: {fileID: 11500000, guid: private-script-guid, type: 3}\n--- !u!1001 &103\nPrefabInstance:\n";
+        let counts = parse_unity_scene_yaml(scene).unwrap();
+        assert_eq!(counts.game_objects, 1);
+        assert_eq!(counts.transforms, 1);
+        assert_eq!(counts.mono_behaviours, 1);
+        assert_eq!(counts.prefab_instances, 1);
+        assert!(parse_unity_scene_yaml("--- !u!1 &1\nGameObject:\n").is_err());
+        assert!(!format!("{counts:?}").contains("PRIVATE_SCENE_OBJECT"));
+    }
+
+    #[test]
+    fn unity_scene_inspector_withholds_scene_paths_and_rejects_oversized_scene_files() {
+        let root = temp_root("unity-scene-inspection");
+        let project = root.join("game");
+        fs::create_dir_all(project.join("Assets/Scenes")).unwrap();
+        fs::create_dir_all(project.join("ProjectSettings")).unwrap();
+        fs::write(project.join("ProjectSettings/EditorBuildSettings.asset"),
+            "EditorBuildSettings:\n  m_Scenes:\n  - enabled: 1\n    path: Assets/Scenes/PrivateSceneName.unity\n").unwrap();
+        fs::write(project.join("Assets/Scenes/PrivateSceneName.unity"),
+            "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!1 &100\nGameObject:\n").unwrap();
+        let summary = inspect_unity_scene_build_settings(&project);
+        assert!(summary.contains("1 enabled scene(s) structurally recognized"));
+        assert!(!summary.contains("PrivateSceneName"));
+        fs::write(project.join("Assets/Scenes/PrivateSceneName.unity"),
+            vec![b'a'; MAX_UNITY_SCENE_BYTES as usize + 1]).unwrap();
+        let oversized = inspect_unity_scene_build_settings(&project);
+        assert!(oversized.contains("0 enabled scene(s) structurally recognized"));
+        assert!(!oversized.contains("PrivateSceneName"));
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
