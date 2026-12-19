@@ -48,12 +48,15 @@ pub struct DesktopAdapterInfo {
     pub version: &'static str,
 }
 
-const ADAPTER_VERSION: &str = "1.27.0";
+const ADAPTER_VERSION: &str = "1.28.0";
 const MAX_UNREAL_PROJECT_MODULES: usize = 64;
 const MAX_UNREAL_PROJECT_PLUGINS: usize = 128;
 const MAX_UNREAL_PROJECT_TARGET_PLATFORMS: usize = 32;
 const MAX_UNREAL_PROJECT_ADDITIONAL_PATHS: usize = 16;
 const MAX_UNREAL_PROJECT_LINES: usize = 512;
+const MAX_UNITY_PACKAGE_MANIFEST_BYTES: usize = 16 * 1024;
+const MAX_UNITY_PACKAGE_MANIFEST_LINES: usize = 512;
+const MAX_UNITY_PACKAGE_DEPENDENCIES: usize = 256;
 const BLENDER_EXTENSIONS: &[&str] = &["blend"];
 const KRITA_EXTENSIONS: &[&str] = &["kra", "ora"];
 const GIMP_EXTENSIONS: &[&str] = &["xcf"];
@@ -4141,6 +4144,141 @@ fn inspect_gradle_build_files(project: &Path, files: &[(String, u64)]) -> Option
 }
 
 
+
+fn normalize_unity_package_identity(raw: &str) -> Option<String> {
+    let identity = raw.trim().to_ascii_lowercase();
+    if identity.len() < 3 || identity.len() > 128 || identity.starts_with('.')
+        || identity.ends_with('.') || identity.contains("..")
+    {
+        return None;
+    }
+    let segments: Vec<&str> = identity.split('.').collect();
+    if !(2..=16).contains(&segments.len()) {
+        return None;
+    }
+    for segment in segments {
+        let bytes = segment.as_bytes();
+        if bytes.is_empty()
+            || !bytes[0].is_ascii_alphanumeric()
+            || !bytes[bytes.len() - 1].is_ascii_alphanumeric()
+            || !bytes.iter().all(|byte|
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-' || *byte == b'_'
+            )
+        {
+            return None;
+        }
+    }
+    Some(identity)
+}
+
+/// Reads only the Unity Package Manager dependency map. Package specifications are
+/// validated but never resolved, installed, executed or returned to the controller.
+fn parse_unity_packages_manifest(
+    content: &str,
+) -> Result<(usize, std::collections::BTreeSet<String>), ()> {
+    if content.len() > MAX_UNITY_PACKAGE_MANIFEST_BYTES
+        || content.lines().take(MAX_UNITY_PACKAGE_MANIFEST_LINES + 1).count()
+            > MAX_UNITY_PACKAGE_MANIFEST_LINES
+    {
+        return Err(());
+    }
+    let manifest: serde_json::Value = serde_json::from_str(content).map_err(|_| ())?;
+    let root = manifest.as_object().ok_or(())?;
+    let dependencies = root.get("dependencies")
+        .and_then(serde_json::Value::as_object)
+        .ok_or(())?;
+    if dependencies.len() > MAX_UNITY_PACKAGE_DEPENDENCIES {
+        return Err(());
+    }
+
+    let mut identities = std::collections::BTreeSet::new();
+    for (raw_identity, specification) in dependencies {
+        let identity = normalize_unity_package_identity(raw_identity).ok_or(())?;
+        let value = specification.as_str().ok_or(())?;
+        if value.is_empty() || value.len() > 2_048
+            || value.chars().any(|character| character.is_control())
+            || !identities.insert(identity)
+        {
+            return Err(());
+        }
+    }
+    Ok((dependencies.len(), identities))
+}
+
+fn unity_package_label(identity: &str) -> Option<&'static str> {
+    match identity {
+        "com.unity.inputsystem" => Some("Input System"),
+        "com.unity.cinemachine" => Some("Cinemachine"),
+        "com.unity.textmeshpro" => Some("TextMeshPro"),
+        "com.unity.addressables" => Some("Addressables"),
+        "com.unity.entities" => Some("Entities / ECS"),
+        "com.unity.netcode.gameobjects" => Some("Netcode for GameObjects"),
+        "com.unity.physics" => Some("Unity Physics"),
+        "com.unity.collections" => Some("Collections"),
+        "com.unity.burst" => Some("Burst"),
+        "com.unity.mathematics" => Some("Mathematics"),
+        "com.unity.timeline" => Some("Timeline"),
+        "com.unity.shadergraph" => Some("Shader Graph"),
+        "com.unity.visualscripting" => Some("Visual Scripting"),
+        "com.unity.probuilder" => Some("ProBuilder"),
+        "com.unity.test-framework" => Some("Unity Test Framework"),
+        "com.unity.xr.management" => Some("XR Management"),
+        "com.unity.xr.interaction.toolkit" => Some("XR Interaction Toolkit"),
+        "com.unity.render-pipelines.universal" => Some("Universal Render Pipeline"),
+        "com.unity.render-pipelines.high-definition" => Some("High Definition Render Pipeline"),
+        "com.unity.ide.visualstudio" => Some("Visual Studio Editor Integration"),
+        "com.unity.ide.rider" => Some("Rider Editor Integration"),
+        "com.unity.ugui" => Some("Unity UI"),
+        _ if identity.starts_with("com.unity.modules.") => Some("Unity Built-in Modules"),
+        _ if identity.starts_with("com.unity.services.") => Some("Unity Gaming Services"),
+        _ if identity.starts_with("com.unity.render-pipelines.") => Some("Unity Render Pipelines"),
+        _ => None,
+    }
+}
+
+fn inspect_unity_packages_manifest(project: &Path) -> String {
+    let packages_directory = project.join("Packages");
+    if !is_safe_project_directory(&packages_directory) {
+        return "Unity Packages/manifest.json: skipped (Packages is missing or is not a regular non-symlink directory); contents withheld.".to_string();
+    }
+    let manifest_path = packages_directory.join("manifest.json");
+    let metadata = match fs::symlink_metadata(&manifest_path) {
+        Ok(value) if value.is_file() && !value.file_type().is_symlink() => value,
+        _ => return "Unity Packages/manifest.json: skipped (manifest is missing or is not a regular non-symlink file); contents withheld.".to_string(),
+    };
+    if metadata.len() > MAX_UNITY_PACKAGE_MANIFEST_BYTES as u64 {
+        return "Unity Packages/manifest.json: skipped (over the 16 KiB manifest limit); contents withheld.".to_string();
+    }
+    let bytes = match read_vscode_file_bounded(
+        &manifest_path, MAX_UNITY_PACKAGE_MANIFEST_BYTES as u64, "Unity Packages manifest"
+    ) {
+        Ok(value) => value,
+        Err(_) => return "Unity Packages/manifest.json: skipped (bounded file read failed); contents withheld.".to_string(),
+    };
+    let content = match String::from_utf8(bytes) {
+        Ok(value) if !value.chars().any(|character|
+            character == '\0' || (character.is_control() && character != '\n' && character != '\r' && character != '\t')
+        ) => value,
+        _ => return "Unity Packages/manifest.json: skipped (not safe UTF-8 text); contents withheld.".to_string(),
+    };
+    if contains_vscode_secret_marker(&content) {
+        return "Unity Packages/manifest.json: skipped (sensitive token pattern detected); contents withheld.".to_string();
+    }
+    match parse_unity_packages_manifest(&content) {
+        Ok((count, identities)) => {
+            let labels: std::collections::BTreeSet<&str> = identities.iter()
+                .filter_map(|identity| unity_package_label(identity))
+                .collect();
+            let label_summary = if labels.is_empty() { "none recognized".to_string() }
+                else { labels.into_iter().collect::<Vec<_>>().join(", ") };
+            format!(
+                "Unity Packages/manifest.json: {count} dependency declaration(s) • recognized Unity packages: {label_summary}. Package identifiers, versions, registry URLs, hashes and private package names were not returned."
+            )
+        }
+        Err(_) => "Unity Packages/manifest.json: unsupported or malformed bounded dependency JSON; contents withheld.".to_string(),
+    }
+}
+
 fn validate_unreal_project_string_field(
     object: &serde_json::Map<String, serde_json::Value>,
     key: &str,
@@ -4408,6 +4546,11 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     } else {
         None
     };
+    let unity_packages_summary = if adapter_id == "unity" {
+        Some(inspect_unity_packages_manifest(&project))
+    } else {
+        None
+    };
     let unreal_project_summary = if adapter_id == "unreal" {
         Some(inspect_unreal_project_manifest(&project))
     } else {
@@ -4491,7 +4634,7 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     let creative_file = matches!(adapter_id.as_str(), "blender" | "krita" | "gimp" | "inkscape" | "audacity");
     let inspection_mode = if creative_file {
         "bounded 4 KiB file-header check"
-    } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || gemfile_lock_summary.is_some() || nuget_lock_summary.is_some() || swift_package_resolved_summary.is_some() || npm_package_lock_summary.is_some() || pipfile_lock_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() || unreal_project_summary.is_some() {
+    } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || gemfile_lock_summary.is_some() || nuget_lock_summary.is_some() || swift_package_resolved_summary.is_some() || npm_package_lock_summary.is_some() || pipfile_lock_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() || unity_packages_summary.is_some() || unreal_project_summary.is_some() {
         "bounded ecosystem manifest checks plus metadata"
     } else {
         "metadata only; file contents not read"
@@ -4569,6 +4712,10 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
         output.push_str("\n");
         output.push_str(summary);
     }
+    if let Some(summary) = &unity_packages_summary {
+        output.push_str("\n");
+        output.push_str(summary);
+    }
     if let Some(summary) = &unreal_project_summary {
         output.push_str("\n");
         output.push_str(summary);
@@ -4582,6 +4729,9 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     } else {
         "\nChecks: owner-approved project path; bounded metadata scan; symlinks and generated/dependency paths skipped; no source contents read and no build or project commands executed.\n"
     });
+    if unity_packages_summary.is_some() {
+        output.push_str("\nChecks: one owner-approved Unity Packages/manifest.json only; dependency JSON capped at 16 KiB, 512 lines and 256 entries; package identifiers and specifications are validated but withheld; scoped registry metadata is ignored; no package resolution, installation, Unity Editor, build tool or project command was run.\n");
+    }
     if adapter_id == "godot" {
         output.push_str(&inspect_godot_scene_summary(&project));
         output.push('\n');
@@ -8267,6 +8417,73 @@ dependency_overrides:
         fs::write(outside.join("Packages").join("manifest.json"), b"{}").unwrap();
         symlink(outside.join("Packages"), project.join("Packages")).unwrap();
         assert!(validate_project_path("unity", project.to_str().unwrap(), &[root.clone()]).is_err());
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(outside);
+    }
+
+
+    #[test]
+    fn unity_packages_manifest_parser_accepts_bounded_dependency_map_and_recognizes_labels() {
+        let content = r#"{"dependencies":{"com.unity.inputsystem":"1.7.0","com.unity.render-pipelines.universal":"14.0.9","com.vendor.custom-tool":"https://packages.example.invalid/custom.git#abcdef"},"scopedRegistries":[{"name":"Example Registry","url":"https://registry.example.invalid","scopes":["com.vendor"]}]}"#;
+        let (count, identities) = parse_unity_packages_manifest(content).unwrap();
+        assert_eq!(count, 3);
+        assert!(identities.contains("com.unity.inputsystem"));
+        assert_eq!(unity_package_label("com.unity.inputsystem"), Some("Input System"));
+        assert_eq!(unity_package_label("com.unity.render-pipelines.universal"), Some("Universal Render Pipeline"));
+        assert_eq!(unity_package_label("com.vendor.custom-tool"), None);
+    }
+
+    #[test]
+    fn unity_packages_manifest_parser_rejects_invalid_dependency_records_and_oversized_input() {
+        assert!(parse_unity_packages_manifest(r#"{"dependencies":[]}"#).is_err());
+        assert!(parse_unity_packages_manifest(r#"{"dependencies":{"../../outside":"1.0.0"}}"#).is_err());
+        assert!(parse_unity_packages_manifest(r#"{"dependencies":{"com.vendor.package":{"version":"1.0.0"}}}"#).is_err());
+        assert!(parse_unity_packages_manifest(&" ".repeat(MAX_UNITY_PACKAGE_MANIFEST_BYTES + 1)).is_err());
+        let too_many_lines = format!("{}\n{}", r#"{"dependencies":{}}"#, "\n".repeat(MAX_UNITY_PACKAGE_MANIFEST_LINES));
+        assert!(parse_unity_packages_manifest(&too_many_lines).is_err());
+        let too_many_dependencies = (0..=MAX_UNITY_PACKAGE_DEPENDENCIES)
+            .map(|index| format!(r#""com.vendor.package{index}":"1.0.0""#))
+            .collect::<Vec<_>>().join(",");
+        assert!(parse_unity_packages_manifest(&format!(r#"{{"dependencies":{{{too_many_dependencies}}}}}"#)).is_err());
+    }
+
+    #[test]
+    fn unity_packages_manifest_inspector_withholds_package_ids_versions_and_registry_data() {
+        let root = temp_root("unity-packages-private");
+        let project = root.join("game");
+        fs::create_dir_all(project.join("Packages")).unwrap();
+        fs::write(project.join("Packages").join("manifest.json"),
+            r#"{"dependencies":{"com.unity.inputsystem":"1.7.0","com.acme.hiddenfeature":"9.9.9","com.vendor.custom-tool":"https://packages.internal.invalid/custom.git#private-ref"}}"#,
+        ).unwrap();
+        let summary = inspect_unity_packages_manifest(&project);
+        assert!(summary.contains("3 dependency declaration(s)"));
+        assert!(summary.contains("Input System"));
+        for value in ["com.acme.hiddenfeature", "com.vendor.custom-tool", "1.7.0", "9.9.9", "packages.internal.invalid", "private-ref"] {
+            assert!(!summary.contains(value));
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unity_packages_manifest_inspector_rejects_oversized_and_symlinked_paths() {
+        use std::os::unix::fs::symlink;
+        let root = temp_root("unity-packages-bounds");
+        let project = root.join("game");
+        let outside = temp_root("unity-packages-outside");
+        fs::create_dir_all(project.join("Packages")).unwrap();
+        fs::create_dir_all(outside.join("Packages")).unwrap();
+        fs::write(outside.join("Packages").join("manifest.json"), r#"{"dependencies":{}}"#).unwrap();
+        fs::write(project.join("Packages").join("manifest.json"),
+            vec![b' '; MAX_UNITY_PACKAGE_MANIFEST_BYTES + 1]).unwrap();
+        assert!(inspect_unity_packages_manifest(&project).contains("over the 16 KiB manifest limit"));
+        fs::remove_file(project.join("Packages").join("manifest.json")).unwrap();
+        symlink(outside.join("Packages").join("manifest.json"), project.join("Packages").join("manifest.json")).unwrap();
+        assert!(inspect_unity_packages_manifest(&project).contains("not a regular non-symlink file"));
+        fs::remove_file(project.join("Packages").join("manifest.json")).unwrap();
+        fs::remove_dir(project.join("Packages")).unwrap();
+        symlink(outside.join("Packages"), project.join("Packages")).unwrap();
+        assert!(inspect_unity_packages_manifest(&project).contains("not a regular non-symlink directory"));
         let _ = fs::remove_dir_all(root);
         let _ = fs::remove_dir_all(outside);
     }
