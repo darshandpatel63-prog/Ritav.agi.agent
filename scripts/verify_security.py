@@ -414,6 +414,22 @@ def verify_personal_host_security() -> list[str]:
             "maven_pom_inspector_withholds_private_artifact_ids_and_versions",
             "maven_pom_inspector_rejects_oversized_and_symlinked_manifests"
         ]),
+        "Gradle version catalog inspection is bounded, read-only and withholds aliases and coordinates": all(marker in desktop_adapters for marker in [
+            "MAX_GRADLE_VERSION_CATALOG_FILES: usize = 3",
+            "MAX_GRADLE_VERSION_CATALOG_LIBRARIES: usize = 256",
+            "MAX_GRADLE_VERSION_CATALOG_LINE_BYTES: usize = 2_048",
+            "parse_gradle_catalog_string",
+            "split_gradle_catalog_fields",
+            "parse_gradle_catalog_dependency",
+            "parse_gradle_version_catalog",
+            "inspect_gradle_version_catalogs",
+            'include_vscode_inspection_file("libs.versions.toml")',
+            "Alias names, module coordinates and versions were not returned.",
+            "gradle_version_catalog_parser_recognizes_module_and_group_name_aliases",
+            "gradle_version_catalog_parser_rejects_unsupported_tables_duplicates_and_bad_coordinates",
+            "gradle_version_catalog_inspector_withholds_aliases_coordinates_and_versions",
+            "gradle_version_catalog_inspector_rejects_oversized_and_symlinked_catalogs"
+        ]),
         "Gradle build-script inspection is bounded, read-only and withholds dependency coordinates and versions": all(marker in desktop_adapters for marker in [
             "MAX_GRADLE_BUILD_FILES: usize = 3",
             "parse_gradle_dependency_coordinate",
@@ -443,7 +459,7 @@ def verify_personal_host_security() -> list[str]:
             "unreal_project_manifest_inspector_withholds_private_metadata",
             "unreal_project_manifest_inspector_rejects_oversized_and_symlinked_files"
         ]) and 'supportedGameProjectVerifierIds = setOf("unity", "godot", "unreal")' in remote_control_ui,
-        "desktop adapter catalog version reflects cumulative read-only inspection v1.30": 'const ADAPTER_VERSION: &str = "1.30.0";' in desktop_adapters,
+        "desktop adapter catalog version reflects cumulative read-only inspection v1.31": 'const ADAPTER_VERSION: &str = "1.31.0";' in desktop_adapters,
         "Unity enabled-scene inspection is bounded, read-only and withholds scene and asset identifiers": all(marker in desktop_adapters for marker in [
             "MAX_UNITY_BUILD_SETTINGS_BYTES: u64 = 16 * 1024",
             "MAX_UNITY_BUILD_SETTINGS_LINES: usize = 512",
@@ -458,7 +474,7 @@ def verify_personal_host_security() -> list[str]:
             "unity_scene_yaml_parser_counts_only_fixed_object_classes_and_rejects_bad_headers",
             "unity_scene_inspector_withholds_scene_paths_and_rejects_oversized_scene_files",
             "Scene names, object names, script identifiers, GUIDs, asset paths and serialized property values were withheld."
-        ]) and 'const ADAPTER_VERSION: &str = "1.30.0";' in desktop_adapters and '"1.30.0"' in remote_control_ui,
+        ]) and 'const ADAPTER_VERSION: &str = "1.31.0";' in desktop_adapters and '"1.31.0"' in remote_control_ui,
         "Unity Package Manager manifest inspection is bounded, read-only and withholds package identifiers and specifications": all(marker in desktop_adapters for marker in [
             "MAX_UNITY_PACKAGE_MANIFEST_BYTES: usize = 16 * 1024",
             "MAX_UNITY_PACKAGE_MANIFEST_LINES: usize = 512",
@@ -471,7 +487,7 @@ def verify_personal_host_security() -> list[str]:
             "unity_packages_manifest_parser_rejects_invalid_dependency_records_and_oversized_input",
             "unity_packages_manifest_inspector_withholds_package_ids_versions_and_registry_data",
             "unity_packages_manifest_inspector_rejects_oversized_and_symlinked_paths"
-        ]) and 'const ADAPTER_VERSION: &str = "1.30.0";' in desktop_adapters and '"1.29.0", "1.30.0"' in remote_control_ui,
+        ]) and 'const ADAPTER_VERSION: &str = "1.31.0";' in desktop_adapters and '"1.30.0", "1.31.0"' in remote_control_ui,
         "VS Code and JetBrains workspace verification route is guarded by the existing file-workspace host capability": '"/api/control/inspect-project" => Some("file-workspace")' in source and '"/api/control/inspect-project" => desktop_adapters::inspect_project_workspace(target)' in source,
         "desktop app launch uses the curated identifier catalog": "desktop_adapters::launch(app_name)" in source and "find_by_target" in desktop_adapters,
         "Steam discovery and launch routes use separate owner capabilities and fixed host actions": all(marker in source for marker in [
@@ -516,13 +532,13 @@ def verify_personal_host_security() -> list[str]:
         ]) and all(unsafe_call not in desktop_adapters.partition("pub fn launch_steam_game")[2].partition("/// Validates a project")[0] for unsafe_call in [
             'Command::new(\"sh\")', 'Command::new(\"cmd\")', 'Command::new(\"powershell\")'
         ]),
-        "Existing IDE creative and game project adapter capability gates retain backward compatibility through v1.30.0": all(marker in remote_control_ui for marker in [
-            '"1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0", "1.23.0", "1.24.0", "1.25.0", "1.26.0", "1.27.0", "1.28.0", "1.29.0", "1.30.0")',
-            '"1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0", "1.23.0", "1.24.0", "1.25.0", "1.26.0", "1.27.0", "1.28.0", "1.29.0", "1.30.0")',
-            '"1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0", "1.23.0", "1.24.0", "1.25.0", "1.26.0", "1.27.0", "1.28.0", "1.29.0", "1.30.0")'
+        "Existing IDE creative and game project adapter capability gates retain backward compatibility through v1.31.0": all(marker in remote_control_ui for marker in [
+            '"1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0", "1.23.0", "1.24.0", "1.25.0", "1.26.0", "1.27.0", "1.28.0", "1.29.0", "1.30.0", "1.31.0")',
+            '"1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0", "1.23.0", "1.24.0", "1.25.0", "1.26.0", "1.27.0", "1.28.0", "1.29.0", "1.30.0", "1.31.0")',
+            '"1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0", "1.23.0", "1.24.0", "1.25.0", "1.26.0", "1.27.0", "1.28.0", "1.29.0", "1.30.0", "1.31.0")'
         ]),
         "Steam Android UI requires a reported supported adapter version, numeric App ID review and separate explicit launch confirmation": all(marker in remote_control_ui for marker in [
-            'it.id == \"steam\" && it.version in setOf(\"1.11.0\", \"1.12.0\", \"1.13.0\", \"1.14.0\", \"1.15.0\", \"1.16.0\", \"1.17.0\", \"1.18.0\", \"1.19.0\", \"1.20.0\", \"1.21.0\", \"1.22.0\", \"1.23.0\", \"1.24.0\", \"1.25.0\", \"1.26.0\", \"1.27.0\", \"1.28.0\", \"1.29.0\", \"1.30.0\")',
+            'it.id == \"steam\" && it.version in setOf(\"1.11.0\", \"1.12.0\", \"1.13.0\", \"1.14.0\", \"1.15.0\", \"1.16.0\", \"1.17.0\", \"1.18.0\", \"1.19.0\", \"1.20.0\", \"1.21.0\", \"1.22.0\", \"1.23.0\", \"1.24.0\", \"1.25.0\", \"1.26.0\", \"1.27.0\", \"1.28.0\", \"1.29.0\", \"1.30.0\", \"1.31.0\")',
             'onExecute(\"steam-discover\", \"\")',
             "steam_discover_library",
             "HostCapabilityScope.STEAM_LIBRARY_READ",
@@ -565,7 +581,7 @@ def verify_personal_host_security() -> list[str]:
         "IDE verification skips symlinks, generated/dependency folders and likely credentials": "kind.is_symlink()" in desktop_adapters and "skip_vscode_inspection_directory" in desktop_adapters and "include_vscode_inspection_file" in desktop_adapters and "lower.starts_with('.')" in desktop_adapters and "MAX_VSCODE_INSPECTION_FILE_BYTES" in desktop_adapters,
         "IDE and game-engine verification recognizes project markers while guarding manifests from symlinks": all(marker in desktop_adapters for marker in ["cargo.toml", "package.json", "pyproject.toml", "go.mod", "build.gradle", "pubspec.yaml", "JetBrains .idea metadata directory", "JetBrains module file(s)", "Unity Assets directory", "Unity ProjectSettings directory", "Godot project.godot manifest", "is_safe_project_file", '"gdshader"', '"tscn"', '"tres"', '"compute"', '"asmdef"']) and "JetBrains checks also report .idea directory and .iml module metadata" in remote_control_ui,
         "Godot main-scene inspection is bounded, read-only and validates project-local resource paths without following symlinks": all(marker in desktop_adapters for marker in ["MAX_GODOT_PROJECT_CONFIG_BYTES", "MAX_GODOT_SCENE_BYTES", "MAX_GODOT_SCENE_LINES", "parse_godot_main_scene_setting", "resolve_godot_project_resource", "inspect_godot_scene_summary", "run/main_scene", "[gd_scene", "res://", "uid://", "is_symlink()"]) and all(marker in desktop_adapters for marker in ["godot_scene_inspector_summarizes_safe_main_scene", "godot_scene_inspector_rejects_traversal", "godot_scene_inspector_rejects_symlinked_external_resources"]),
-        "Project verification is limited to explicitly selected host-reported IDE engine and creative adapters with versioned game/document gates through v1.30": 'val supportedWorkspaceVerifierIds = setOf(' in remote_control_ui and all(adapter in remote_control_ui for adapter in ['"blender"', '"unity"', '"godot"', '"krita"', '"gimp"', '"inkscape"', '"audacity"']) and '"1.27.0", "1.28.0", "1.29.0", "1.30.0")' in remote_control_ui and "supportsProjectWorkspaceVerification" in remote_control_ui and "inspect_ide_workspace_readonly" in remote_control_ui and 'onExecute("inspect-project", payload)' in remote_control_ui,
+        "Project verification is limited to explicitly selected host-reported IDE engine and creative adapters with versioned game/document gates through v1.30": 'val supportedWorkspaceVerifierIds = setOf(' in remote_control_ui and all(adapter in remote_control_ui for adapter in ['"blender"', '"unity"', '"godot"', '"krita"', '"gimp"', '"inkscape"', '"audacity"']) and '"1.27.0", "1.28.0", "1.29.0", "1.30.0", "1.31.0")' in remote_control_ui and "supportsProjectWorkspaceVerification" in remote_control_ui and "inspect_ide_workspace_readonly" in remote_control_ui and 'onExecute("inspect-project", payload)' in remote_control_ui,
         "Creative document verification reads only a bounded format header and never parses or edits the document": "MAX_CREATIVE_DOCUMENT_HEADER_BYTES: u64 = 4 * 1024" in creative_document_reader and "file.take(MAX_CREATIVE_DOCUMENT_HEADER_BYTES)" in creative_document_reader and "document_signature_summary" in creative_document_reader and "read_to_end" in creative_document_reader and "no document content was parsed, edited, uploaded or executed" in desktop_adapters,
         "Inkscape SVG replacement preview is exact-field, bounded, permission-gated and never writes": "preview_inkscape_svg_edit" in desktop_adapters and "MAX_CREATIVE_EDIT_REQUEST_BYTES" in inkscape_svg_editor and 'Some("inkscape")' in inkscape_svg_editor and "validate_inkscape_svg" in inkscape_svg_editor and '"writePerformed": false' in inkscape_svg_editor and '"/api/control/preview-creative-document-edit" => Some("file-content-write")' in source and '"/api/control/preview-creative-document-edit" => desktop_adapters::preview_inkscape_svg_edit(target)' in source,
         "Inkscape SVG preview rejects scripts event handlers entities and external references": all(marker in inkscape_svg_editor for marker in ['"<!doctype"', '"<!entity"', '"<script"', '"<foreignobject"', '"javascript:"', '"url(http"', "contains_svg_event_handler", "8 KiB"]) and "inkscape_svg_editor_accepts_benign_svg_and_rejects_active_content" in desktop_adapters,
@@ -587,7 +603,7 @@ def verify_personal_host_security() -> list[str]:
         "VS Code file reader rejects symlinks and canonical path escapes": "fs::symlink_metadata(&candidate)" in vscode_file_reader and "link_metadata.file_type().is_symlink()" in vscode_file_reader and "current.starts_with(&canonical_project)" in vscode_file_reader,
         "VS Code file reader is bounded to one 16 KiB UTF-8 text file": "MAX_VSCODE_FILE_READ_BYTES: u64 = 16 * 1024" in vscode_file_reader and "File::open(&resolved)" in vscode_file_reader and "MAX_VSCODE_FILE_READ_BYTES + 1" in vscode_file_reader and "String::from_utf8(bytes)" in vscode_file_reader,
         "VS Code file reader checks sensitive content before returning it": "inspect_outbound_payload(&content)" in vscode_file_reader and "if !firewall.allowed || contains_vscode_secret_marker(&content)" in vscode_file_reader and "contains_vscode_secret_marker" in desktop_adapters and all(prefix in desktop_adapters for prefix in ["github_pat_", "xoxb-", "xoxp-", "glpat-"]),
-        "VS Code file reading requires adapter v1.4.0 or newer and a second explicit confirmation": 'val supportsVscodeFileRead = device.hostAdapters?.any' in remote_control_ui and '"1.27.0", "1.28.0", "1.29.0", "1.30.0")' in remote_control_ui and "showFileReadTrustDialog" in remote_control_ui and "confirm_read_vscode_file" in remote_control_ui and 'onExecute("read-project-file", payload)' in remote_control_ui,
+        "VS Code file reading requires adapter v1.4.0 or newer and a second explicit confirmation": 'val supportsVscodeFileRead = device.hostAdapters?.any' in remote_control_ui and '"1.27.0", "1.28.0", "1.29.0", "1.30.0", "1.31.0")' in remote_control_ui and "showFileReadTrustDialog" in remote_control_ui and "confirm_read_vscode_file" in remote_control_ui and 'onExecute("read-project-file", payload)' in remote_control_ui,
         "VS Code file-read request metadata passes the Android outbound-sensitive-data firewall": 'if (action == "read-project-file")' in device_bridge and "SecurityEngine.inspectOutboundText(\"$action $target\")" in device_bridge,
         "VS Code file reading has a separate controller-side capability": '"read-project-file" -> ai.ritav.agiagent.domain.HostCapabilityScope.FILE_CONTENT_READ' in device_bridge and 'FILE_CONTENT_READ("Read Project File Contents")' in connector_model_source,
         "VS Code file reading content is transient and bypasses durable task history": 'if (action == "read-project-file")' in viewmodel and "DeviceControlBridge.executeRemoteOsControl(device, action, cleanTarget)" in viewmodel and "showBanner(outcome.message)" in viewmodel and "commitWorkspace(" not in viewmodel.partition('if (action == "read-project-file") {')[2].partition("val identity = ensureControllerIdentity()")[0],
@@ -599,7 +615,7 @@ def verify_personal_host_security() -> list[str]:
         "VS Code edit preview path checks retain workspace and symlink protection": "resolve_vscode_file_path(project, relative_path)" in vscode_edit_preview and "validate_project_path" in vscode_edit_preview,
         "VS Code edit preview tests prove no-write behavior and reject risky content": all(name in desktop_adapters for name in ["vscode_edit_preview_shows_full_before_and_after_and_never_writes", "vscode_edit_preview_rejects_oversized_binary_sensitive_and_unchanged_content", "vscode_edit_preview_rejects_path_traversal_hidden_files_and_symlinks"]),
         "VS Code edit preview parser rejects extra fields and wrong adapter IDs": "parse_vscode_file_edit_request" in vscode_edit_preview and "vscode_edit_preview_request_requires_exact_vscode_fields" in desktop_adapters,
-        "VS Code edit preview is gated by controller and owner scopes and explicit user tap": 'val supportsVscodeFileEditPreview = device.hostAdapters?.any' in remote_control_ui and '"1.27.0", "1.28.0", "1.29.0", "1.30.0")' in remote_control_ui and 'FILE_CONTENT_WRITE("Edit Project Files")' in connector_model_source and '"preview-project-file-edit" -> ai.ritav.agiagent.domain.HostCapabilityScope.FILE_CONTENT_WRITE' in device_bridge and "preview_vscode_file_edit" in remote_control_ui,
+        "VS Code edit preview is gated by controller and owner scopes and explicit user tap": 'val supportsVscodeFileEditPreview = device.hostAdapters?.any' in remote_control_ui and '"1.27.0", "1.28.0", "1.29.0", "1.30.0", "1.31.0")' in remote_control_ui and 'FILE_CONTENT_WRITE("Edit Project Files")' in connector_model_source and '"preview-project-file-edit" -> ai.ritav.agiagent.domain.HostCapabilityScope.FILE_CONTENT_WRITE' in device_bridge and "preview_vscode_file_edit" in remote_control_ui,
         "VS Code edit preview is held only in transient UI state": "pendingRemoteFileEditPreview" in viewmodel and "PendingRemoteFileEditPreview" in viewmodel and "commitWorkspace(" not in viewmodel.partition("fun previewRemoteProjectFileEdit")[2].partition("fun dismissRemoteFileEditPreview")[0],
         "Android accepts only a matching v1.5 VS Code preview with writePerformed false": "preview.optBoolean(\"writePerformed\", true)" in viewmodel and "responsePath != relativePath" in viewmodel,
         "VS Code edit preview request passes the Android outbound-sensitive-data firewall": 'if (action == "read-project-file" || action == "preview-project-file-edit"' in device_bridge and 'SecurityEngine.inspectOutboundText("$action $target")' in device_bridge,
@@ -640,7 +656,7 @@ def verify_personal_host_security() -> list[str]:
         "Host-wide backup inventory is limited to 20 metadata records and verifies stored backup hashes": "MAX_VSCODE_BACKUP_SCAN_ENTRIES" in desktop_adapters and "MAX_VSCODE_BACKUP_RECORDS" in desktop_adapters and '"scope": "approved-roots"' in desktop_adapters and "Sha256::digest(&backup_bytes)" in desktop_adapters and '"projectPath": project.to_string_lossy()' in desktop_adapters,
         "Android host-wide backup inventory has its own permission, endpoint and firewall mapping": '"list-approved-project-file-backups" -> ai.ritav.agiagent.domain.HostCapabilityScope.FILE_CONTENT_WRITE' in device_bridge and 'action == "list-approved-project-file-backups"' in device_bridge and '"list-approved-project-file-backups" -> "$cleanBase/api/control/list-approved-project-file-backups"' in device_bridge,
         "Android host-wide backup inventory validates path, scope and record integrity before transient display": "fun loadRemoteApprovedProjectFileBackups" in viewmodel and 'response.optString("scope") == "approved-roots"' in viewmodel and "platformPathValid" in viewmodel and "remoteFileBackups = parsed" in viewmodel,
-        "Host-wide backup inventory supports host adapters through v1.30.0 with a dedicated UI action": "supportsVscodeHostWideBackupInventory" in remote_control_ui and '"1.27.0", "1.28.0", "1.29.0", "1.30.0")' in remote_control_ui and '"find_all_approved_vscode_backups"' in remote_control_ui and '"Scan All Approved Projects"' in remote_control_ui,
+        "Host-wide backup inventory supports host adapters through v1.31.0 with a dedicated UI action": "supportsVscodeHostWideBackupInventory" in remote_control_ui and '"1.27.0", "1.28.0", "1.29.0", "1.30.0", "1.31.0")' in remote_control_ui and '"find_all_approved_vscode_backups"' in remote_control_ui and '"Scan All Approved Projects"' in remote_control_ui,
         "Host-wide backup restore returns to the same inventory scope": "reloadApprovedRootInventory" in viewmodel and "loadRemoteApprovedProjectFileBackups(record.deviceId)" in viewmodel,
         "VS Code selected-backup request parser has exact-field and traversal unit coverage": "vscode_backup_action_parser_requires_exact_fields_and_safe_relative_paths" in desktop_adapters,
         "VS Code selected-backup action parser is exact-field and size bounded": "parse_vscode_backup_action_request" in vscode_backup_actions and "MAX_VSCODE_BACKUP_ACTION_REQUEST_BYTES" in vscode_backup_actions and 'expected = ["adapterId", "projectPath", "relativePath", "backupId", "originalSha256", "appliedSha256"]' in vscode_backup_actions,
