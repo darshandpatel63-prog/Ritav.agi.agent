@@ -170,6 +170,7 @@ internal object OAuthAccountIdentityClient {
         return when (preset) {
             BuiltInConnectorPreset.GITHUB -> builder
                 .url(GITHUB_IDENTITY_ENDPOINT)
+                .header("Accept", "application/vnd.github+json")
                 .header("X-GitHub-Api-Version", "2026-03-10")
                 .get()
                 .build()
