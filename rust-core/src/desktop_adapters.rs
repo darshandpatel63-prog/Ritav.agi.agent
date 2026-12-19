@@ -48,7 +48,7 @@ pub struct DesktopAdapterInfo {
     pub version: &'static str,
 }
 
-const ADAPTER_VERSION: &str = "1.30.0";
+const ADAPTER_VERSION: &str = "1.31.0";
 const MAX_UNREAL_PROJECT_MODULES: usize = 64;
 const MAX_UNREAL_PROJECT_PLUGINS: usize = 128;
 const MAX_UNREAL_PROJECT_TARGET_PLATFORMS: usize = 32;
@@ -825,7 +825,7 @@ fn include_vscode_inspection_file(name: &str) -> bool {
        lower.contains("service-account")||lower.contains("firebase-adminsdk")||
        matches!(lower.as_str(),".netrc"|".npmrc"|".pypirc"|"id_rsa"|"id_ed25519"|"gradle.properties"|"local.properties"|"application.properties"|"settings.xml")||
        [".pem",".key",".p12",".pfx",".jks",".keystore"].iter().any(|suffix|lower.ends_with(*suffix)){return false;}
-    if lower=="gemfile.lock"||lower=="package.resolved"||lower=="package-lock.json"||lower=="pipfile.lock"||lower=="poetry.lock"{return true;}
+    if lower=="gemfile.lock"||lower=="package.resolved"||lower=="package-lock.json"||lower=="pipfile.lock"||lower=="poetry.lock"||lower=="libs.versions.toml"{return true;}
     let extension=Path::new(name).extension().and_then(|v|v.to_str()).map(|v|v.to_ascii_lowercase());
     matches!(extension.as_deref(),Some("rs"|"kt"|"kts"|"java"|"py"|"js"|"jsx"|"ts"|"tsx"|"mjs"|"cjs"|"go"|"mod"|"rb"|"php"|"swift"|"c"|"h"|"cc"|"cpp"|"hpp"|"cs"|"html"|"css"|"scss"|"sass"|"vue"|"svelte"|"json"|"jsonc"|"md"|"txt"|"yaml"|"yml"|"toml"|"xml"|"gradle"|"properties"|"sql"|"graphql"|"gql"|"sh"|"ps1"|"bat"|"cmd"|"dart"|"iml"|"sln"|"slnx"|"csproj"|"gd"|"gdshader"|"tscn"|"tres"|"shader"|"compute"|"hlsl"|"cginc"|"asmdef"|"asset"|"ex"|"exs"|"erl"|"hs"|"lua"|"tf"|"proto"|"ipynb"))||
         matches!(lower.as_str(),"dockerfile"|"makefile"|"justfile"|"license"|"readme")
@@ -4276,6 +4276,279 @@ fn inspect_maven_pom_files(project: &Path, files: &[(String, u64)]) -> Option<St
 
 
 
+
+
+const MAX_GRADLE_VERSION_CATALOG_FILES: usize = 3;
+const MAX_GRADLE_VERSION_CATALOG_LIBRARIES: usize = 256;
+const MAX_GRADLE_VERSION_CATALOG_LINE_BYTES: usize = 2_048;
+
+fn parse_gradle_catalog_string(value: &str, maximum: usize) -> Result<String, ()> {
+    let raw = value.trim();
+    if raw.len() < 2 || raw.len() > maximum + 2
+        || !raw.starts_with('"') || !raw.ends_with('"')
+    {
+        return Err(());
+    }
+    let inner = &raw[1..raw.len() - 1];
+    if inner.is_empty() || inner.len() > maximum
+        || inner.contains('"') || inner.contains('\\')
+        || inner.chars().any(|character| character.is_control())
+    {
+        return Err(());
+    }
+    Ok(inner.to_string())
+}
+
+fn split_gradle_catalog_fields(raw: &str) -> Result<Vec<String>, ()> {
+    let value = raw.trim();
+    let inner = value.strip_prefix('{').and_then(|item| item.strip_suffix('}')).ok_or(())?;
+    let mut fields = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    for character in inner.chars() {
+        match character {
+            '"' => {
+                quoted = !quoted;
+                current.push(character);
+            }
+            '\\' => return Err(()),
+            ',' if !quoted => {
+                if current.trim().is_empty() {
+                    return Err(());
+                }
+                fields.push(current.trim().to_string());
+                current.clear();
+            }
+            _ => current.push(character),
+        }
+        if current.len() > MAX_GRADLE_VERSION_CATALOG_LINE_BYTES {
+            return Err(());
+        }
+    }
+    if quoted || current.trim().is_empty() {
+        return Err(());
+    }
+    fields.push(current.trim().to_string());
+    Ok(fields)
+}
+
+fn parse_gradle_catalog_dependency(value: &str) -> Result<String, ()> {
+    let fields = split_gradle_catalog_fields(value)?;
+    if fields.len() > 8 {
+        return Err(());
+    }
+    let mut values = std::collections::BTreeMap::new();
+    for field in fields {
+        let (key, raw_value) = field.split_once('=').ok_or(())?;
+        let key = key.trim();
+        if !matches!(key, "module" | "group" | "name" | "version" | "version.ref") {
+            return Err(());
+        }
+        if values.contains_key(key) {
+            return Err(());
+        }
+        let parsed = parse_gradle_catalog_string(raw_value.trim(), 512)?;
+        values.insert(key, parsed);
+    }
+
+    let artifact = if let Some(module) = values.get("module") {
+        if values.contains_key("group") || values.contains_key("name") {
+            return Err(());
+        }
+        let (group, artifact) = module.split_once(':').ok_or(())?;
+        if artifact.contains(':') {
+            return Err(());
+        }
+        (group, artifact)
+    } else {
+        (values.get("group").ok_or(())?, values.get("name").ok_or(())?)
+    };
+
+    let valid_group = !artifact.0.is_empty()
+        && artifact.0.len() <= 160
+        && artifact.0.split('.').all(|segment| {
+            !segment.is_empty()
+                && segment.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+        });
+    let valid_artifact = !artifact.1.is_empty()
+        && artifact.1.len() <= 128
+        && artifact.1.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+        && !artifact.1.starts_with('.') && !artifact.1.ends_with('.') && !artifact.1.contains("..");
+    if !valid_group || !valid_artifact {
+        return Err(());
+    }
+    if values.contains_key("version") && values.contains_key("version.ref") {
+        return Err(());
+    }
+    if let Some(version) = values.get("version") {
+        if version.len() > 128 || !version.bytes().all(|byte|
+            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'+' | b'-' | b'_' | '*')
+        ) {
+            return Err(());
+        }
+    }
+    if let Some(reference) = values.get("version.ref") {
+        if reference.len() > 128 || !reference.bytes().all(|byte|
+            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
+        ) {
+            return Err(());
+        }
+    }
+    Ok(artifact.1.to_ascii_lowercase())
+}
+
+/// Reads only single-line [libraries] inline tables from a Gradle version catalog.
+/// It is deliberately not a general TOML parser and never returns alias or coordinate strings.
+fn parse_gradle_version_catalog(content: &str) -> Result<(usize, std::collections::BTreeSet<String>), ()> {
+    if content.len() > MAX_VSCODE_FILE_READ_BYTES as usize
+        || content.lines().take(513).count() > 512
+    {
+        return Err(());
+    }
+    let mut section = "";
+    let mut sections = std::collections::BTreeSet::new();
+    let mut aliases = std::collections::BTreeSet::new();
+    let mut artifact_ids = std::collections::BTreeSet::new();
+    let mut declaration_count = 0usize;
+    let mut libraries_seen = false;
+
+    for raw_line in content.lines() {
+        if raw_line.len() > MAX_GRADLE_VERSION_CATALOG_LINE_BYTES
+            || raw_line.contains('\t')
+            || raw_line.chars().any(|character| character.is_control() && character != '\r')
+        {
+            return Err(());
+        }
+        let clean = strip_toml_comment(raw_line).trim();
+        if clean.is_empty() {
+            continue;
+        }
+        if clean.starts_with('[') {
+            if !clean.ends_with(']') {
+                return Err(());
+            }
+            section = match clean {
+                "[versions]" => "versions",
+                "[libraries]" => {
+                    libraries_seen = true;
+                    "libraries"
+                }
+                "[plugins]" => "plugins",
+                "[bundles]" => "bundles",
+                _ => return Err(()),
+            };
+            if !sections.insert(section) {
+                return Err(());
+            }
+            continue;
+        }
+        if section != "libraries" {
+            continue;
+        }
+        let (alias, raw_value) = clean.split_once('=').ok_or(())?;
+        let alias = alias.trim();
+        if alias.is_empty() || alias.len() > 128
+            || !alias.as_bytes()[0].is_ascii_alphanumeric()
+            || !alias.bytes().all(|byte|
+                byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
+            )
+            || alias.starts_with('.') || alias.ends_with('.') || alias.contains("..")
+            || !aliases.insert(alias.to_string())
+        {
+            return Err(());
+        }
+        let artifact = parse_gradle_catalog_dependency(raw_value.trim())?;
+        declaration_count = declaration_count.saturating_add(1);
+        if declaration_count > MAX_GRADLE_VERSION_CATALOG_LIBRARIES {
+            return Err(());
+        }
+        artifact_ids.insert(artifact);
+    }
+    if !libraries_seen {
+        return Err(());
+    }
+    Ok((declaration_count, artifact_ids))
+}
+
+fn inspect_gradle_version_catalogs(
+    project: &Path,
+    files: &[(String, u64)],
+) -> Option<String> {
+    let paths: Vec<&(String, u64)> = files.iter().filter(|(relative_path, _)| {
+        Path::new(relative_path).file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| name.eq_ignore_ascii_case("libs.versions.toml"))
+            .unwrap_or(false)
+    }).collect();
+    if paths.is_empty() {
+        return None;
+    }
+
+    let mut output = String::from("Gradle version catalog checks (read-only, [libraries] subset):\n");
+    for (relative_path, listed_size) in paths.iter().take(MAX_GRADLE_VERSION_CATALOG_FILES) {
+        if *listed_size > MAX_VSCODE_FILE_READ_BYTES {
+            output.push_str(&format!("{relative_path}: skipped (over the 16 KiB catalog limit).\n"));
+            continue;
+        }
+        let resolved = match resolve_vscode_file_path(project, relative_path) {
+            Ok(path) => path,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: skipped (path failed safe resolution).\n"));
+                continue;
+            }
+        };
+        let bytes = match read_vscode_file_bounded(
+            &resolved, MAX_VSCODE_FILE_READ_BYTES, "Gradle version catalog"
+        ) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: skipped (bounded read failed).\n"));
+                continue;
+            }
+        };
+        let content = match String::from_utf8(bytes) {
+            Ok(content) if !content.chars().any(|character|
+                character == '\0' || (character.is_control() && character != '\n' && character != '\r' && character != '\t')
+            ) => content,
+            _ => {
+                output.push_str(&format!("{relative_path}: skipped (not safe UTF-8 text).\n"));
+                continue;
+            }
+        };
+        if contains_vscode_secret_marker(&content) {
+            output.push_str(&format!("{relative_path}: skipped (sensitive token pattern detected).\n"));
+            continue;
+        }
+        let (count, artifact_ids) = match parse_gradle_version_catalog(&content) {
+            Ok(value) => value,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: unsupported or malformed Gradle version-catalog subset; contents withheld.\n"));
+                continue;
+            }
+        };
+        let labels: std::collections::BTreeSet<&str> = artifact_ids.iter()
+            .filter_map(|artifact| gradle_dependency_label(artifact))
+            .collect();
+        let summary = if labels.is_empty() {
+            "none recognized".to_string()
+        } else {
+            labels.into_iter().collect::<Vec<_>>().join(", ")
+        };
+        output.push_str(&format!(
+            "{relative_path}: {count} library alias record(s) • Gradle libraries: {summary}. Alias names, module coordinates and versions were not returned.\n"
+        ));
+    }
+    if paths.len() > MAX_GRADLE_VERSION_CATALOG_FILES {
+        output.push_str(&format!(
+            "{} additional libs.versions.toml file(s) omitted by the {}-file cap.\n",
+            paths.len() - MAX_GRADLE_VERSION_CATALOG_FILES,
+            MAX_GRADLE_VERSION_CATALOG_FILES
+        ));
+    }
+    Some(output)
+}
+
+
 const MAX_GRADLE_BUILD_FILES: usize = 3;
 
 fn parse_gradle_dependency_coordinate(raw: &str) -> Option<String> {
@@ -5109,6 +5382,11 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
         None
     };
 
+    let gradle_version_catalog_summary = if is_ide_workspace {
+        inspect_gradle_version_catalogs(&project, &files)
+    } else {
+        None
+    };
     let gradle_build_summary = if is_ide_workspace {
         inspect_gradle_build_files(&project, &files)
     } else {
@@ -5145,6 +5423,7 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
             "package-lock.json" => Some("JavaScript / npm"),
             "pipfile.lock" => Some("Python / Pipenv"),
             "poetry.lock" => Some("Python / Poetry"),
+            "libs.versions.toml" => Some("JVM / Gradle Version Catalog"),
             "pubspec.yaml" => Some("Dart / Flutter"),
             _ => None,
         };
@@ -5203,7 +5482,7 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     let creative_file = matches!(adapter_id.as_str(), "blender" | "krita" | "gimp" | "inkscape" | "audacity");
     let inspection_mode = if creative_file {
         "bounded 4 KiB file-header check"
-    } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || gemfile_lock_summary.is_some() || nuget_lock_summary.is_some() || swift_package_resolved_summary.is_some() || npm_package_lock_summary.is_some() || pipfile_lock_summary.is_some() || poetry_lock_summary.is_some() || poetry_lock_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() || unity_packages_summary.is_some() || unreal_project_summary.is_some() {
+    } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || gemfile_lock_summary.is_some() || nuget_lock_summary.is_some() || swift_package_resolved_summary.is_some() || npm_package_lock_summary.is_some() || pipfile_lock_summary.is_some() || poetry_lock_summary.is_some() || poetry_lock_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_version_catalog_summary.is_some() || gradle_version_catalog_summary.is_some() || gradle_build_summary.is_some() || unity_packages_summary.is_some() || unreal_project_summary.is_some() {
         "bounded ecosystem manifest checks plus metadata"
     } else {
         "metadata only; file contents not read"
@@ -5281,6 +5560,10 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
         output.push_str("\n");
         output.push_str(summary);
     }
+    if let Some(summary) = &gradle_version_catalog_summary {
+        output.push_str("\n");
+        output.push_str(summary);
+    }
     if let Some(summary) = &gradle_build_summary {
         output.push_str("\n");
         output.push_str(summary);
@@ -5307,7 +5590,7 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     } else if unity_packages_summary.is_some() || unity_scene_summary.is_some() {
         "\nChecks: owner-approved Unity project only; Packages/manifest.json capped at 16 KiB/512 lines/256 dependencies; EditorBuildSettings.asset capped at 16 KiB/512 lines; at most 8 enabled Assets/*.unity scene files, each capped at 256 KiB/20,000 lines and 8,192 object records. Only fixed object-type counts are returned; scene paths, names, GUIDs, script IDs and serialized values are withheld. No package resolution, editor, script, build or project command was run.\n"
     } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || gemfile_lock_summary.is_some() || nuget_lock_summary.is_some() || swift_package_resolved_summary.is_some() || poetry_lock_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() {
-        "\nChecks: owner-approved project path; metadata scan plus at most three package.json, three composer.json, three pubspec.yaml, three Gemfile.lock, three packages.lock.json, three Package.resolved, three package-lock.json, three Pipfile.lock, three poetry.lock, three requirements*.txt, three pyproject.toml, three go.mod, three Cargo.toml, three pom.xml and three Gradle build script reads, each capped at 16 KiB. Only bounded JSON/Composer/pubspec YAML/Bundler/NuGet, SwiftPM, npm, Pipenv and Poetry lockfiles plus TOML/Go/Cargo/Maven/Gradle dependency declarations, package identifiers, declaration counts and fixed framework labels were inspected; values, script bodies, versions, module paths, artifact IDs, dependency coordinates, Composer package names, Ruby gem names, NuGet package IDs, Swift package identities/locations/revisions, npm package names/sources/integrity values, Pipenv package names/versions/hashes/indexes/source locations, Poetry package names/versions/groups/hashes/source metadata and dependency constraints were not returned. No package installation, build or project command was run.\n"
+        "\nChecks: owner-approved project path; metadata scan plus at most three package.json, three composer.json, three pubspec.yaml, three Gemfile.lock, three packages.lock.json, three Package.resolved, three package-lock.json, three Pipfile.lock, three poetry.lock, three libs.versions.toml, three requirements*.txt, three pyproject.toml, three go.mod, three Cargo.toml, three pom.xml and three Gradle build script reads, each capped at 16 KiB. Only bounded JSON/Composer/pubspec YAML/Bundler/NuGet, SwiftPM, npm, Pipenv and Poetry lockfiles plus TOML/Go/Cargo/Maven/Gradle dependency declarations, package identifiers, declaration counts and fixed framework labels were inspected; values, script bodies, versions, module paths, artifact IDs, dependency coordinates, Composer package names, Ruby gem names, NuGet package IDs, Swift package identities/locations/revisions, npm package names/sources/integrity values, Pipenv package names/versions/hashes/indexes/source locations, Poetry package names/versions/groups/hashes/source metadata, Gradle catalog aliases/coordinates/versions and dependency constraints were not returned. No package installation, build or project command was run.\n"
     } else {
         "\nChecks: owner-approved project path; bounded metadata scan; symlinks and generated/dependency paths skipped; no source contents read and no build or project commands executed.\n"
     });
@@ -8943,6 +9226,84 @@ content-hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
             symlink(outside.join("pom.xml"), &manifest).unwrap();
             let files = vec![("pom.xml".to_string(), fs::metadata(outside.join("pom.xml")).unwrap().len())];
             assert!(inspect_maven_pom_files(&project, &files).unwrap().contains("path failed safe resolution"));
+        }
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(outside);
+    }
+
+
+    #[test]
+    fn gradle_version_catalog_parser_recognizes_module_and_group_name_aliases() {
+        let content = r#"
+[versions]
+kotlin = "2.0.21"
+[libraries]
+androidx-core = { module = "androidx.core:core-ktx", version = "1.15.0" }
+spring-web = { group = "org.springframework.boot", name = "spring-boot-starter-web", version.ref = "springBoot" }
+junit = { module = "junit:junit", version = "4.13.2" }
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+[bundles]
+testing = ["junit"]
+"#;
+        let (count, artifacts) = parse_gradle_version_catalog(content).unwrap();
+        assert_eq!(count, 3);
+        assert!(artifacts.contains("core-ktx"));
+        assert!(artifacts.contains("spring-boot-starter-web"));
+        assert!(artifacts.contains("junit"));
+    }
+
+    #[test]
+    fn gradle_version_catalog_parser_rejects_unsupported_tables_duplicates_and_bad_coordinates() {
+        assert!(parse_gradle_version_catalog("[libraries]\\nfoo = { module = \\"g:a:b\\" }\\n").is_err());
+        assert!(parse_gradle_version_catalog("[libraries]\\nfoo = { module = \\"g:a\\", version = \\"1.0\\", version.ref = \\"v\\" }\\n").is_err());
+        assert!(parse_gradle_version_catalog("[libraries]\\nfoo = { module = \\"g:a\\" }\\nfoo = { module = \\"g:b\\" }\\n").is_err());
+        assert!(parse_gradle_version_catalog("[libraries]\\nfoo = { module = \\"g:a\\" }\\n[libraries.extra]\\n").is_err());
+        assert!(parse_gradle_version_catalog("[libraries]\\nfoo = { module = \\"../g:a\\" }\\n").is_err());
+    }
+
+    #[test]
+    fn gradle_version_catalog_inspector_withholds_aliases_coordinates_and_versions() {
+        let root = temp_root("gradle-catalog-private");
+        let project = root.join("workspace");
+        fs::create_dir_all(project.join("gradle")).unwrap();
+        fs::write(
+            project.join("gradle").join("libs.versions.toml"),
+            "[versions]\\nspring = \\"3.3.0\\"\\n[libraries]\\nprivate-spring = { module = \\"org.springframework.boot:spring-boot-starter-web\\", version.ref = \\"spring\\" }\\nprivate-acme = { module = \\"corp.internal:secret-library\\", version = \\"9.9.9\\" }\\n",
+        ).unwrap();
+        let files = collect_vscode_workspace_metadata(&project).unwrap().0;
+        assert!(files.iter().any(|(path, _)| path == "gradle/libs.versions.toml"));
+        let summary = inspect_gradle_version_catalogs(&project, &files).unwrap();
+        assert!(summary.contains("Spring Boot Web"));
+        assert!(summary.contains("2 library alias record(s)"));
+        for value in ["private-spring", "private-acme", "org.springframework.boot", "secret-library", "3.3.0", "9.9.9"] {
+            assert!(!summary.contains(value));
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn gradle_version_catalog_inspector_rejects_oversized_and_symlinked_catalogs() {
+        let root = temp_root("gradle-catalog-bounds");
+        let project = root.join("workspace");
+        let outside = temp_root("gradle-catalog-outside");
+        fs::create_dir_all(project.join("gradle")).unwrap();
+        let manifest = project.join("gradle").join("libs.versions.toml");
+        fs::write(&manifest, vec![b'a'; MAX_VSCODE_FILE_READ_BYTES as usize + 1]).unwrap();
+        let files = vec![("gradle/libs.versions.toml".to_string(), fs::metadata(&manifest).unwrap().len())];
+        assert!(inspect_gradle_version_catalogs(&project, &files).unwrap()
+            .contains("over the 16 KiB catalog limit"));
+        #[cfg(unix)] {
+            use std::os::unix::fs::symlink;
+            fs::write(
+                outside.join("libs.versions.toml"),
+                "[libraries]\\nandroidx-core = { module = \\"androidx.core:core-ktx\\" }\\n",
+            ).unwrap();
+            fs::remove_file(&manifest).unwrap();
+            symlink(outside.join("libs.versions.toml"), &manifest).unwrap();
+            let files = vec![("gradle/libs.versions.toml".to_string(), fs::metadata(outside.join("libs.versions.toml")).unwrap().len())];
+            assert!(inspect_gradle_version_catalogs(&project, &files).unwrap()
+                .contains("path failed safe resolution"));
         }
         let _ = fs::remove_dir_all(root);
         let _ = fs::remove_dir_all(outside);
