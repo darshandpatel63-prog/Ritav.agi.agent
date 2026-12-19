@@ -304,15 +304,21 @@ fun IntegrationsHubDialog(
                 expectedState = pending.state
             )) {
                 is OAuthCallbackResult.Authorized -> {
+                    // Consume the in-memory PKCE session before suspending for token exchange.
+                    // A duplicate/deep-link replay must not start a second exchange with the same code.
+                    val reconnectConnectorId = slackPendingConnectorId
+                    slackPendingAuthorization = null
+                    slackPendingClientId = null
+                    slackPendingConnectorId = null
                     slackConnectBusy = true
                     slackConnectError = null
-                    slackConnectStatus = if (slackPendingConnectorId != null) "Exchanging Slack reauthorization securely..." else "Exchanging Slack authorization securely..."
+                    slackConnectStatus = if (reconnectConnectorId != null) "Exchanging Slack reauthorization securely..." else "Exchanging Slack authorization securely..."
                     onConnectSlackOAuth(
                         clientId,
                         SlackOAuthClient.REDIRECT_URI,
                         callback.authorizationCode,
                         pending.codeVerifier,
-                        slackPendingConnectorId
+                        reconnectConnectorId
                     ).onSuccess {
                         slackPendingAuthorization = null
                         slackPendingClientId = null
@@ -353,15 +359,21 @@ fun IntegrationsHubDialog(
                 expectedState = pending.state
             )) {
                 is OAuthCallbackResult.Authorized -> {
+                    // Consume the in-memory PKCE session before suspending for token exchange.
+                    // A duplicate/deep-link replay must not start a second exchange with the same code.
+                    val reconnectConnectorId = gitLabPendingConnectorId
+                    gitLabPendingAuthorization = null
+                    gitLabPendingClientId = null
+                    gitLabPendingConnectorId = null
                     gitLabConnectBusy = true
                     gitLabConnectError = null
-                    gitLabConnectStatus = if (gitLabPendingConnectorId != null) "Exchanging GitLab reauthorization securely..." else "Exchanging GitLab authorization securely..."
+                    gitLabConnectStatus = if (reconnectConnectorId != null) "Exchanging GitLab reauthorization securely..." else "Exchanging GitLab authorization securely..."
                     onConnectGitLabOAuth(
                         clientId,
                         GitLabOAuthClient.REDIRECT_URI,
                         callback.authorizationCode,
                         pending.codeVerifier,
-                        gitLabPendingConnectorId
+                        reconnectConnectorId
                     ).onSuccess {
                         gitLabPendingAuthorization = null
                         gitLabPendingClientId = null
