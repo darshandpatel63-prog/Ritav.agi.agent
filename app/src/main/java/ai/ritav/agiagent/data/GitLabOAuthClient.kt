@@ -25,6 +25,11 @@ object GitLabOAuthClient {
         if (scopes.isEmpty() || scopes.distinct().size != scopes.size) {
             return Result.failure(IllegalArgumentException("Select at least one unique GitLab OAuth scope."))
         }
+        if (GitLabOAuthScope.READ_USER !in scopes) {
+            return Result.failure(IllegalArgumentException(
+                "GitLab read_user is required to verify the signed-in account safely."
+            ))
+        }
         return OAuthPkce.createAuthorizationSession(
             authorizationEndpoint = AUTHORIZATION_ENDPOINT,
             clientId = clientId,
