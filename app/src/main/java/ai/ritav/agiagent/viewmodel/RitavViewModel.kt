@@ -1770,53 +1770,53 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
         var commitFailure: Exception? = null
         try {
             commitWorkspace(recordUndo = false) { ws ->
-            val stillExists = existing == null || ws.savedIntegrations.any {
-                it.id == connectorId &&
-                    it.projectId == projectId &&
-                    it.preset == preset &&
-                    it.usesOAuthTokens &&
-                    it.oauthClientId == existing?.oauthClientId
-            }
-            if (!stillExists || ws.activeProjectId != projectId) {
-                ws
-            } else {
-                persisted = true
-                val nextConnectors = if (existing == null) {
-                    listOf(newConnector) + ws.savedIntegrations
-                } else {
-                    ws.savedIntegrations.map { current ->
-                        if (current.id == connectorId && current.projectId == projectId) {
-                            current.copy(
-                                oauthClientId = clientId.trim(),
-                                oauthExpiresAtEpochMs = metadata.expiresAtEpochMs,
-                                oauthRefreshExpiresAtEpochMs = metadata.refreshExpiresAtEpochMs,
-                                oauthGrantedScopes = metadata.grantedScopes,
-                                oauthHasRefreshToken = metadata.hasRefreshToken,
-                                lastTestStatus = "OAuth reauthorized",
-                                lastTestedAtMs = now
-                            )
-                        } else current
-                    }
+                val stillExists = existing == null || ws.savedIntegrations.any {
+                    it.id == connectorId &&
+                        it.projectId == projectId &&
+                        it.preset == preset &&
+                        it.usesOAuthTokens &&
+                        it.oauthClientId == existing?.oauthClientId
                 }
-                ws.copy(
-                    savedIntegrations = nextConnectors,
-                    audits = listOf(
-                        AuditEvent(
-                            id = "aud_\${UUID.randomUUID().toString().take(6)}",
-                            projectId = projectId,
-                            category = "INTEGRATION_CONNECTOR",
-                            summary = if (existing != null) {
-                                "Reauthorized the existing $providerName OAuth connector with \${metadata.grantedScopes.size} granted scope(s); connector identity and project association were preserved."
-                            } else {
-                                "Connected $providerName OAuth with \${metadata.grantedScopes.size} granted scope(s)."
-                            },
-                            provenance = "$providerName OAuth + KeystoreSecretVault",
-                            timestampMs = now
-                        )
-                    ) + ws.audits
-                )
+                if (!stillExists || ws.activeProjectId != projectId) {
+                    ws
+                } else {
+                    persisted = true
+                    val nextConnectors = if (existing == null) {
+                        listOf(newConnector) + ws.savedIntegrations
+                    } else {
+                        ws.savedIntegrations.map { current ->
+                            if (current.id == connectorId && current.projectId == projectId) {
+                                current.copy(
+                                    oauthClientId = clientId.trim(),
+                                    oauthExpiresAtEpochMs = metadata.expiresAtEpochMs,
+                                    oauthRefreshExpiresAtEpochMs = metadata.refreshExpiresAtEpochMs,
+                                    oauthGrantedScopes = metadata.grantedScopes,
+                                    oauthHasRefreshToken = metadata.hasRefreshToken,
+                                    lastTestStatus = "OAuth reauthorized",
+                                    lastTestedAtMs = now
+                                )
+                            } else current
+                        }
+                    }
+                    ws.copy(
+                        savedIntegrations = nextConnectors,
+                        audits = listOf(
+                            AuditEvent(
+                                id = "aud_\${UUID.randomUUID().toString().take(6)}",
+                                projectId = projectId,
+                                category = "INTEGRATION_CONNECTOR",
+                                summary = if (existing != null) {
+                                    "Reauthorized the existing $providerName OAuth connector with \${metadata.grantedScopes.size} granted scope(s); connector identity and project association were preserved."
+                                } else {
+                                    "Connected $providerName OAuth with \${metadata.grantedScopes.size} granted scope(s)."
+                                },
+                                provenance = "$providerName OAuth + KeystoreSecretVault",
+                                timestampMs = now
+                            )
+                        ) + ws.audits
+                    )
+                }
             }
-        }
         } catch (error: Exception) {
             commitFailure = error
         }
