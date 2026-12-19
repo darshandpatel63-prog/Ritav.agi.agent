@@ -27,6 +27,11 @@ import ai.ritav.agiagent.data.GitLabOAuthClient
 import ai.ritav.agiagent.data.MicrosoftGraphDeviceAuthorization
 import ai.ritav.agiagent.data.MicrosoftGraphDeviceOAuth
 import ai.ritav.agiagent.data.OAuthTokenVault
+import ai.ritav.agiagent.data.OAuthAccountIdentityClient
+import ai.ritav.agiagent.data.GitHubOAuthAccessTokenResolver
+import ai.ritav.agiagent.data.SlackOAuthAccessTokenResolver
+import ai.ritav.agiagent.data.GitLabOAuthAccessTokenResolver
+import ai.ritav.agiagent.data.MicrosoftGraphOAuthAccessTokenResolver
 import ai.ritav.agiagent.data.OAuthTokenSet
 import ai.ritav.agiagent.data.OAuthReauthorizationRequiredException
 import ai.ritav.agiagent.data.KeyTestOutcome
@@ -1669,7 +1674,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
         showBanner("Saved connector '${connector.name}' (credentials encrypted in Android Keystore).")
     }
 
-    private fun saveOAuthConnectorGrant(
+    private suspend fun saveOAuthConnectorGrant(
         projectId: String,
         preset: BuiltInConnectorPreset,
         clientId: String,
@@ -1695,6 +1700,56 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                 "Reauthorization must use the same registered OAuth application. Disconnect and add a new connector to switch applications."
             ))
         }
+        // Verify the newly granted account before touching any stored credential.
+        val newAccountFingerprint = OAuthAccountIdentityClient.resolve(preset, tokens.accessToken)
+            .getOrElse { return Result.failure(it) }
+            .fingerprint()
+        if (!OAuthAccountIdentityClient.isValidFingerprint(newAccountFingerprint)) {
+            return Result.failure(IllegalStateException("Provider account identity returned an invalid binding. Nothing was saved."))
+        }
+
+        if (existing != null) {
+            val previousAccountFingerprint = if (existing.oauthAccountFingerprint != null) {
+                if (!OAuthAccountIdentityClient.isValidFingerprint(existing.oauthAccountFingerprint)) {
+                    return Result.failure(IllegalStateException(
+                        "The existing connector has invalid account-binding metadata. It was not replaced."
+                    ))
+                }
+                existing.oauthAccountFingerprint
+            } else {
+                // Legacy connectors are pinned only after the current Keystore grant proves its identity.
+                val previousAccessToken = when (preset) {
+                    BuiltInConnectorPreset.GITHUB ->
+                        GitHubOAuthAccessTokenResolver.resolveAccessToken(existing, vault)
+                    BuiltInConnectorPreset.SLACK_WEB_API ->
+                        SlackOAuthAccessTokenResolver.resolveAccessToken(existing, vault)
+                    BuiltInConnectorPreset.GITLAB ->
+                        GitLabOAuthAccessTokenResolver.resolveAccessToken(existing, vault)
+                    BuiltInConnectorPreset.MICROSOFT_GRAPH ->
+                        MicrosoftGraphOAuthAccessTokenResolver.resolveAccessToken(existing, vault)
+                    else -> Result.failure(IllegalArgumentException("Unsupported OAuth account identity provider."))
+                }.getOrElse {
+                    return Result.failure(IllegalStateException(
+                        "The existing account could not be verified with its saved grant. Its credentials were not changed. Add the newly authorized account as a separate connector instead.",
+                        it
+                    ))
+                }
+                OAuthAccountIdentityClient.resolve(preset, previousAccessToken).getOrElse {
+                    return Result.failure(IllegalStateException(
+                        "The existing provider account could not be verified. Its credentials were not changed; add the newly authorized account as a separate connector.",
+                        it
+                    ))
+                }.fingerprint()
+            }
+
+            if (previousAccountFingerprint != newAccountFingerprint) {
+                return Result.failure(IllegalStateException(
+                    "The authorized account does not match the account already bound to this connector. Existing credentials were kept. Connect the other account as a separate connector."
+                ))
+            }
+        }
+
+        // Snapshot only after any legacy-token refresh so rollback restores the latest valid rotation.
         val existingVaultSnapshot = existing?.let { connector ->
             OAuthTokenVault.snapshot(vault, connector.id).getOrElse {
                 return Result.failure(IllegalStateException(
@@ -1763,6 +1818,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             oauthRefreshExpiresAtEpochMs = metadata.refreshExpiresAtEpochMs,
             oauthGrantedScopes = metadata.grantedScopes,
             oauthHasRefreshToken = metadata.hasRefreshToken,
+            oauthAccountFingerprint = newAccountFingerprint,
             lastTestStatus = if (existing != null) "OAuth reauthorized" else "OAuth connected",
             lastTestedAtMs = now
         )
@@ -1775,7 +1831,8 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                         it.projectId == projectId &&
                         it.preset == preset &&
                         it.usesOAuthTokens &&
-                        it.oauthClientId == existing?.oauthClientId
+                        it.oauthClientId == existing?.oauthClientId &&
+                        it.oauthAccountFingerprint == existing?.oauthAccountFingerprint
                 }
                 if (!stillExists || ws.activeProjectId != projectId) {
                     ws
@@ -1792,6 +1849,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                                     oauthRefreshExpiresAtEpochMs = metadata.refreshExpiresAtEpochMs,
                                     oauthGrantedScopes = metadata.grantedScopes,
                                     oauthHasRefreshToken = metadata.hasRefreshToken,
+                                    oauthAccountFingerprint = newAccountFingerprint,
                                     lastTestStatus = "OAuth reauthorized",
                                     lastTestedAtMs = now
                                 )
