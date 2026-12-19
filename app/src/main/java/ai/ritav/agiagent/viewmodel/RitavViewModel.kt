@@ -397,11 +397,8 @@ private fun isAdapterVersionAtLeast(
     val major = parts[0].toIntOrNull() ?: return false
     val minor = parts[1].toIntOrNull() ?: return false
     val patch = parts[2].toIntOrNull() ?: return false
-    return when {
-        major != minimumMajor -> major > minimumMajor
-        minor != minimumMinor -> minor > minimumMinor
-        else -> patch >= minimumPatch
-    }
+    if (major != minimumMajor) return false
+    return minor > minimumMinor || (minor == minimumMinor && patch >= minimumPatch)
 }
 
 class RitavViewModel(application: Application) : AndroidViewModel(application) {
