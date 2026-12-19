@@ -364,6 +364,19 @@ internal object OAuthAccessTokenResolverSupport {
         expiresAtEpochMs != null && expiresAtEpochMs > nowEpochMs
 }
 
+/**
+ * Short-lived in-memory backup of one connector's Keystore values during
+ * reauthorization. Never serialize this object or include it in diagnostics.
+ */
+internal class OAuthTokenVaultSnapshot internal constructor(
+    internal val accessToken: String?,
+    internal val refreshToken: String?,
+    internal val accessExpiryValue: String?,
+    internal val refreshExpiryValue: String?
+) {
+    override fun toString(): String = "OAuthTokenVaultSnapshot(credentials=<redacted>, expiry=<redacted>)"
+}
+
 object OAuthTokenVault {
     private const val MAX_CONNECTOR_ID_LENGTH = 96
 
@@ -426,6 +439,41 @@ object OAuthTokenVault {
         )
     }
 
+    /**
+     * Captures the current grant before replacing it. Values remain only in
+     * process memory and are used solely to roll back a rejected workspace update.
+     */
+    fun snapshot(vault: KeystoreSecretVault, connectorId: String): Result<OAuthTokenVaultSnapshot> = runCatching {
+        OAuthTokenVaultSnapshot(
+            accessToken = vault.readSecret(accessKey(connectorId)),
+            refreshToken = vault.readSecret(refreshKey(connectorId)),
+            accessExpiryValue = vault.readSecret(expiresKey(connectorId)),
+            refreshExpiryValue = vault.readSecret(refreshExpiresKey(connectorId))
+        )
+    }
+
+    /**
+     * Restores all four previous Keystore values and verifies every write/removal.
+     * Every field is attempted even if another field cannot be restored.
+     */
+    fun restoreSnapshot(
+        vault: KeystoreSecretVault,
+        connectorId: String,
+        snapshot: OAuthTokenVaultSnapshot
+    ): Result<Unit> = runCatching {
+        val failures = listOf(
+            accessKey(connectorId) to snapshot.accessToken,
+            refreshKey(connectorId) to snapshot.refreshToken,
+            expiresKey(connectorId) to snapshot.accessExpiryValue,
+            refreshExpiresKey(connectorId) to snapshot.refreshExpiryValue
+        ).mapNotNull { (key, value) ->
+            runCatching { restoreSecretStrict(vault, key, value) }.exceptionOrNull()
+        }
+        check(failures.isEmpty()) {
+            "One or more previous OAuth Keystore values could not be restored and verified."
+        }
+    }
+
     fun readMetadata(
         vault: KeystoreSecretVault,
         connectorId: String,
@@ -450,6 +498,17 @@ object OAuthTokenVault {
         vault.wipeSecret(refreshKey(connectorId))
         vault.wipeSecret(expiresKey(connectorId))
         vault.wipeSecret(refreshExpiresKey(connectorId))
+    }
+
+    private fun restoreSecretStrict(vault: KeystoreSecretVault, key: String, previousValue: String?) {
+        if (previousValue == null) {
+            vault.wipeSecret(key)
+            check(vault.readSecret(key) == null) {
+                "Keystore value removal could not be verified."
+            }
+            return
+        }
+        storeAndVerify(vault, key, previousValue)
     }
 
     private fun restoreSecret(vault: KeystoreSecretVault, key: String, previousValue: String?) {
