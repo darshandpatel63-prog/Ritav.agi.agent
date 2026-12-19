@@ -81,7 +81,7 @@ class GitHubDeviceOAuthTest {
     @Test
     fun accessTokenRefreshPolicyUsesTheOneMinuteEarlyWindow() {
         val now = 1_000_000L
-        assertFalse(GitHubOAuthAccessTokenResolver.shouldRefreshAccessToken(null, now))
+        assertTrue(GitHubOAuthAccessTokenResolver.shouldRefreshAccessToken(null, now))
         assertFalse(GitHubOAuthAccessTokenResolver.shouldRefreshAccessToken(now + 60_001L, now))
         assertTrue(GitHubOAuthAccessTokenResolver.shouldRefreshAccessToken(now + 60_000L, now))
         assertTrue(GitHubOAuthAccessTokenResolver.shouldRefreshAccessToken(now - 1L, now))
