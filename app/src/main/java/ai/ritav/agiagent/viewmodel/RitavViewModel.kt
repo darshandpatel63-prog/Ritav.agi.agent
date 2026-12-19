@@ -1759,7 +1759,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                     it.projectId == projectId &&
                     it.preset == preset &&
                     it.usesOAuthTokens &&
-                    it.oauthClientId == existing.oauthClientId
+                    it.oauthClientId == existing?.oauthClientId
             }
             if (!stillExists || ws.activeProjectId != projectId) {
                 ws
@@ -1799,6 +1799,7 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     ) + ws.audits
                 )
+            }
             }
         } catch (error: Exception) {
             commitFailure = error
