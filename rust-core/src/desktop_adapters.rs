@@ -48,7 +48,7 @@ pub struct DesktopAdapterInfo {
     pub version: &'static str,
 }
 
-const ADAPTER_VERSION: &str = "1.31.0";
+const ADAPTER_VERSION: &str = "1.32.0";
 const MAX_UNREAL_PROJECT_MODULES: usize = 64;
 const MAX_UNREAL_PROJECT_PLUGINS: usize = 128;
 const MAX_UNREAL_PROJECT_TARGET_PLATFORMS: usize = 32;
@@ -4280,6 +4280,7 @@ fn inspect_maven_pom_files(project: &Path, files: &[(String, u64)]) -> Option<St
 
 const MAX_GRADLE_VERSION_CATALOG_FILES: usize = 3;
 const MAX_GRADLE_VERSION_CATALOG_LIBRARIES: usize = 256;
+const MAX_GRADLE_VERSION_CATALOG_PLUGINS: usize = 128;
 const MAX_GRADLE_VERSION_CATALOG_LINE_BYTES: usize = 2_048;
 
 fn parse_gradle_catalog_string(value: &str, maximum: usize) -> Result<String, ()> {
@@ -4397,9 +4398,38 @@ fn parse_gradle_catalog_dependency(value: &str) -> Result<String, ()> {
     Ok(artifact.1.to_ascii_lowercase())
 }
 
-/// Reads only single-line [libraries] inline tables from a Gradle version catalog.
-/// It is deliberately not a general TOML parser and never returns alias or coordinate strings.
-fn parse_gradle_version_catalog(content: &str) -> Result<(usize, std::collections::BTreeSet<String>), ()> {
+fn parse_gradle_catalog_plugin(value: &str) -> Result<String, ()> {
+    let fields = split_gradle_catalog_fields(value)?;
+    if fields.len() > 4 { return Err(()); }
+    let mut values = std::collections::BTreeMap::new();
+    for field in fields {
+        let (key, raw_value) = field.split_once('=').ok_or(())?;
+        let key = key.trim();
+        if !matches!(key, "id" | "version" | "version.ref") || values.contains_key(key) { return Err(()); }
+        values.insert(key, parse_gradle_catalog_string(raw_value.trim(), 512)?);
+    }
+    let plugin_id = values.get("id").ok_or(())?;
+    if plugin_id.len() > 160 || plugin_id.split('.').any(|segment| {
+        segment.is_empty() || !segment.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+    }) { return Err(()); }
+    if values.contains_key("version") && values.contains_key("version.ref") { return Err(()); }
+    if let Some(version) = values.get("version") {
+        if version.len() > 128 || !version.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'+' | b'-' | b'_' | b'*')) { return Err(()); }
+    }
+    if let Some(reference) = values.get("version.ref") {
+        if reference.len() > 128 || !reference.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')) { return Err(()); }
+    }
+    Ok(plugin_id.to_ascii_lowercase())
+}
+
+/// Reads only single-line [libraries] and [plugins] inline tables from a Gradle version catalog.
+/// It is deliberately not a general TOML parser and never returns aliases or coordinates.
+fn parse_gradle_version_catalog(content: &str) -> Result<(
+    usize,
+    usize,
+    std::collections::BTreeSet<String>,
+    std::collections::BTreeSet<String>
+), ()> {
     if content.len() > MAX_VSCODE_FILE_READ_BYTES as usize
         || content.lines().take(513).count() > 512
     {
@@ -4408,9 +4438,13 @@ fn parse_gradle_version_catalog(content: &str) -> Result<(usize, std::collection
     let mut section = "";
     let mut sections = std::collections::BTreeSet::new();
     let mut aliases = std::collections::BTreeSet::new();
+    let mut plugin_aliases = std::collections::BTreeSet::new();
     let mut artifact_ids = std::collections::BTreeSet::new();
+    let mut plugin_ids = std::collections::BTreeSet::new();
     let mut declaration_count = 0usize;
+    let mut plugin_count = 0usize;
     let mut libraries_seen = false;
+    let mut plugins_seen = false;
 
     for raw_line in content.lines() {
         if raw_line.len() > MAX_GRADLE_VERSION_CATALOG_LINE_BYTES
@@ -4433,7 +4467,7 @@ fn parse_gradle_version_catalog(content: &str) -> Result<(usize, std::collection
                     libraries_seen = true;
                     "libraries"
                 }
-                "[plugins]" => "plugins",
+                "[plugins]" => { plugins_seen = true; "plugins" },
                 "[bundles]" => "bundles",
                 _ => return Err(()),
             };
@@ -4442,21 +4476,23 @@ fn parse_gradle_version_catalog(content: &str) -> Result<(usize, std::collection
             }
             continue;
         }
-        if section != "libraries" {
-            continue;
-        }
+        if section != "libraries" && section != "plugins" { continue; }
         let (alias, raw_value) = clean.split_once('=').ok_or(())?;
         let alias = alias.trim();
         if alias.is_empty() || alias.len() > 128
             || !alias.as_bytes()[0].is_ascii_alphanumeric()
-            || !alias.bytes().all(|byte|
-                byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
-            )
+            || !alias.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
             || alias.starts_with('.') || alias.ends_with('.') || alias.contains("..")
-            || !aliases.insert(alias.to_string())
-        {
-            return Err(());
+        { return Err(()); }
+        if section == "plugins" {
+            if !plugin_aliases.insert(alias.to_string()) { return Err(()); }
+            let plugin_id = parse_gradle_catalog_plugin(raw_value.trim())?;
+            plugin_count = plugin_count.saturating_add(1);
+            if plugin_count > MAX_GRADLE_VERSION_CATALOG_PLUGINS { return Err(()); }
+            plugin_ids.insert(plugin_id);
+            continue;
         }
+        if !aliases.insert(alias.to_string()) { return Err(()); }
         let artifact = parse_gradle_catalog_dependency(raw_value.trim())?;
         declaration_count = declaration_count.saturating_add(1);
         if declaration_count > MAX_GRADLE_VERSION_CATALOG_LIBRARIES {
@@ -4464,10 +4500,31 @@ fn parse_gradle_version_catalog(content: &str) -> Result<(usize, std::collection
         }
         artifact_ids.insert(artifact);
     }
-    if !libraries_seen {
-        return Err(());
-    }
-    Ok((declaration_count, artifact_ids))
+    if !libraries_seen && !plugins_seen { return Err(()); }
+    Ok((declaration_count, plugin_count, artifact_ids, plugin_ids))
+}
+
+fn gradle_plugin_label(plugin_id: &str) -> Option<&'static str> {
+    const KNOWN: &[(&str, &str)] = &[
+        ("com.android.application", "Android Gradle Plugin"),
+        ("com.android.library", "Android Gradle Plugin"),
+        ("org.jetbrains.kotlin.android", "Kotlin Android Plugin"),
+        ("org.jetbrains.kotlin.jvm", "Kotlin JVM Plugin"),
+        ("org.jetbrains.kotlin.multiplatform", "Kotlin Multiplatform Plugin"),
+        ("org.jetbrains.kotlin.plugin.serialization", "Kotlin Serialization Plugin"),
+        ("org.jetbrains.kotlin.plugin.compose", "Kotlin Compose Plugin"),
+        ("org.jetbrains.compose", "Compose Multiplatform Plugin"),
+        ("com.google.devtools.ksp", "Kotlin Symbol Processing"),
+        ("com.google.dagger.hilt.android", "Hilt Gradle Plugin"),
+        ("com.google.gms.google-services", "Google Services Plugin"),
+        ("com.google.firebase.crashlytics", "Firebase Crashlytics Plugin"),
+        ("org.springframework.boot", "Spring Boot Gradle Plugin"),
+        ("io.spring.dependency-management", "Spring Dependency Management Plugin"),
+        ("com.diffplug.spotless", "Spotless Plugin"),
+        ("org.jlleitschuh.gradle.ktlint", "Ktlint Plugin"),
+        ("com.github.ben-manes.versions", "Gradle Versions Plugin")
+    ];
+    KNOWN.iter().find_map(|(known, label)| (*known == plugin_id).then_some(*label))
 }
 
 fn inspect_gradle_version_catalogs(
@@ -4484,7 +4541,7 @@ fn inspect_gradle_version_catalogs(
         return None;
     }
 
-    let mut output = String::from("Gradle version catalog checks (read-only, [libraries] subset):\n");
+    let mut output = String::from("Gradle version catalog checks (read-only, [libraries]/[plugins] subset):\n");
     for (relative_path, listed_size) in paths.iter().take(MAX_GRADLE_VERSION_CATALOG_FILES) {
         if *listed_size > MAX_VSCODE_FILE_READ_BYTES {
             output.push_str(&format!("{relative_path}: skipped (over the 16 KiB catalog limit).\n"));
@@ -4519,7 +4576,7 @@ fn inspect_gradle_version_catalogs(
             output.push_str(&format!("{relative_path}: skipped (sensitive token pattern detected).\n"));
             continue;
         }
-        let (count, artifact_ids) = match parse_gradle_version_catalog(&content) {
+        let (library_count, plugin_count, artifact_ids, plugin_ids) = match parse_gradle_version_catalog(&content) {
             Ok(value) => value,
             Err(_) => {
                 output.push_str(&format!("{relative_path}: unsupported or malformed Gradle version-catalog subset; contents withheld.\n"));
@@ -4534,8 +4591,15 @@ fn inspect_gradle_version_catalogs(
         } else {
             labels.into_iter().collect::<Vec<_>>().join(", ")
         };
+        let plugin_labels: std::collections::BTreeSet<&str> = plugin_ids.iter()
+            .filter_map(|plugin_id| gradle_plugin_label(plugin_id)).collect();
+        let plugin_summary = if plugin_labels.is_empty() {
+            "none recognized".to_string()
+        } else {
+            plugin_labels.into_iter().collect::<Vec<_>>().join(", ")
+        };
         output.push_str(&format!(
-            "{relative_path}: {count} library alias record(s) • Gradle libraries: {summary}. Alias names, module coordinates and versions were not returned.\n"
+            "{relative_path}: {library_count} library alias record(s), {plugin_count} plugin alias record(s) • Gradle libraries: {summary} • Gradle plugins: {plugin_summary}. Alias names, plugin IDs, module coordinates and versions were not returned.\n"
         ));
     }
     if paths.len() > MAX_GRADLE_VERSION_CATALOG_FILES {
@@ -9246,11 +9310,13 @@ android-application = { id = "com.android.application", version.ref = "agp" }
 [bundles]
 testing = ["junit"]
 "#;
-        let (count, artifacts) = parse_gradle_version_catalog(content).unwrap();
-        assert_eq!(count, 3);
+        let (library_count, plugin_count, artifacts, plugins) = parse_gradle_version_catalog(content).unwrap();
+        assert_eq!(library_count, 3);
+        assert_eq!(plugin_count, 1);
         assert!(artifacts.contains("core-ktx"));
         assert!(artifacts.contains("spring-boot-starter-web"));
         assert!(artifacts.contains("junit"));
+        assert!(plugins.contains("com.android.application"));
     }
 
     #[test]
@@ -9262,6 +9328,40 @@ testing = ["junit"]
         assert!(parse_gradle_version_catalog("[libraries]\nfoo = { module = \"../g:a\" }\n").is_err());
     }
 
+
+    #[test]
+    fn gradle_version_catalog_parser_recognizes_plugin_ids_and_withholds_plugin_values() {
+        let content = r#"
+[libraries]
+androidx-core = { module = "androidx.core:core-ktx", version = "1.15.0" }
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+kotlin-android = { id = "org.jetbrains.kotlin.android", version = "2.0.21" }
+hilt = { id = "com.google.dagger.hilt.android", version.ref = "hilt" }
+"#;
+        let (library_count, plugin_count, artifacts, plugins) = parse_gradle_version_catalog(content).unwrap();
+        assert_eq!(library_count, 1);
+        assert_eq!(plugin_count, 3);
+        assert!(artifacts.contains("core-ktx"));
+        assert!(plugins.contains("com.android.application"));
+        assert!(plugins.contains("org.jetbrains.kotlin.android"));
+        assert!(plugins.contains("com.google.dagger.hilt.android"));
+    }
+
+    #[test]
+    fn gradle_version_catalog_parser_rejects_invalid_plugins_and_plugin_overflow() {
+        assert!(parse_gradle_version_catalog("[plugins]\nunsafe = { id = \"com..invalid\" }\n").is_err());
+        assert!(parse_gradle_version_catalog("[plugins]\nunsafe = { id = \"com.android.application\", version = \"1.0\", version.ref = \"agp\" }\n").is_err());
+        assert!(parse_gradle_version_catalog("[libraries]\nfoo = { module = \"g:a\" }\n[plugins]\nx = { id = \"org.example.plugin\" }\nx = { id = \"org.example.other\" }\n").is_err());
+        let too_many = format!(
+            "[plugins]\n{}\n",
+            (0..=MAX_GRADLE_VERSION_CATALOG_PLUGINS)
+                .map(|index| format!("plugin-{index} = {{ id = \"org.example.plugin{index}\" }}"))
+                .collect::<Vec<_>>().join("\n")
+        );
+        assert!(parse_gradle_version_catalog(&too_many).is_err());
+    }
+
     #[test]
     fn gradle_version_catalog_inspector_withholds_aliases_coordinates_and_versions() {
         let root = temp_root("gradle-catalog-private");
@@ -9269,14 +9369,17 @@ testing = ["junit"]
         fs::create_dir_all(project.join("gradle")).unwrap();
         fs::write(
             project.join("gradle").join("libs.versions.toml"),
-            "[versions]\nspring = \"3.3.0\"\n[libraries]\nprivate-spring = { module = \"org.springframework.boot:spring-boot-starter-web\", version.ref = \"spring\" }\nprivate-acme = { module = \"corp.internal:secret-library\", version = \"9.9.9\" }\n",
+            "[versions]\nspring = \"3.3.0\"\n[libraries]\nprivate-spring = { module = \"org.springframework.boot:spring-boot-starter-web\", version.ref = \"spring\" }\nprivate-acme = { module = \"corp.internal:secret-library\", version = \"9.9.9\" }\n[plugins]\nprivate-android = { id = \"com.android.application\", version.ref = \"agp\" }\nprivate-plugin = { id = \"org.jetbrains.kotlin.android\", version = \"2.0.21\" }\n",
         ).unwrap();
         let files = collect_vscode_workspace_metadata(&project).unwrap().0;
         assert!(files.iter().any(|(path, _)| path == "gradle/libs.versions.toml"));
         let summary = inspect_gradle_version_catalogs(&project, &files).unwrap();
         assert!(summary.contains("Spring Boot Web"));
         assert!(summary.contains("2 library alias record(s)"));
-        for value in ["private-spring", "private-acme", "org.springframework.boot", "secret-library", "3.3.0", "9.9.9"] {
+        assert!(summary.contains("2 plugin alias record(s)"));
+        assert!(summary.contains("Android Gradle Plugin"));
+        assert!(summary.contains("Kotlin Android Plugin"));
+        for value in ["private-spring", "private-acme", "private-android", "private-plugin", "org.springframework.boot", "secret-library", "com.android.application", "org.jetbrains.kotlin.android", "3.3.0", "9.9.9", "2.0.21"] {
             assert!(!summary.contains(value));
         }
         let _ = fs::remove_dir_all(root);
