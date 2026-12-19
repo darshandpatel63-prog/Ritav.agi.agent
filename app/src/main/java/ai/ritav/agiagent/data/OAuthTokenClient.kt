@@ -372,7 +372,8 @@ internal class OAuthTokenVaultSnapshot internal constructor(
     internal val accessToken: String?,
     internal val refreshToken: String?,
     internal val accessExpiryValue: String?,
-    internal val refreshExpiryValue: String?
+    internal val refreshExpiryValue: String?,
+    internal val accountFingerprint: String?
 ) {
     override fun toString(): String = "OAuthTokenVaultSnapshot(credentials=<redacted>, expiry=<redacted>)"
 }
@@ -384,6 +385,7 @@ object OAuthTokenVault {
     fun refreshKey(connectorId: String): String = "oauth_refresh_${validatedConnectorId(connectorId)}"
     private fun expiresKey(connectorId: String): String = "oauth_expires_${validatedConnectorId(connectorId)}"
     private fun refreshExpiresKey(connectorId: String): String = "oauth_refresh_expires_${validatedConnectorId(connectorId)}"
+    private fun accountFingerprintKey(connectorId: String): String = "oauth_account_fingerprint_${validatedConnectorId(connectorId)}"
 
     fun store(
         vault: KeystoreSecretVault,
@@ -448,7 +450,8 @@ object OAuthTokenVault {
             accessToken = vault.readSecret(accessKey(connectorId)),
             refreshToken = vault.readSecret(refreshKey(connectorId)),
             accessExpiryValue = vault.readSecret(expiresKey(connectorId)),
-            refreshExpiryValue = vault.readSecret(refreshExpiresKey(connectorId))
+            refreshExpiryValue = vault.readSecret(refreshExpiresKey(connectorId)),
+            accountFingerprint = vault.readSecret(accountFingerprintKey(connectorId))
         )
     }
 
@@ -465,7 +468,8 @@ object OAuthTokenVault {
             accessKey(connectorId) to snapshot.accessToken,
             refreshKey(connectorId) to snapshot.refreshToken,
             expiresKey(connectorId) to snapshot.accessExpiryValue,
-            refreshExpiresKey(connectorId) to snapshot.refreshExpiryValue
+            refreshExpiresKey(connectorId) to snapshot.refreshExpiryValue,
+            accountFingerprintKey(connectorId) to snapshot.accountFingerprint
         ).mapNotNull { (key, value) ->
             runCatching { restoreSecretStrict(vault, key, value) }.exceptionOrNull()
         }
@@ -493,11 +497,26 @@ object OAuthTokenVault {
     fun readRefreshToken(vault: KeystoreSecretVault, connectorId: String): String? =
         vault.readSecret(refreshKey(connectorId))
 
+    internal fun readAccountFingerprint(vault: KeystoreSecretVault, connectorId: String): String? =
+        vault.readSecret(accountFingerprintKey(connectorId))
+
+    internal fun storeAccountFingerprint(
+        vault: KeystoreSecretVault,
+        connectorId: String,
+        fingerprint: String
+    ): Result<Unit> = runCatching {
+        require(fingerprint.matches(Regex("^v1:[0-9a-f]{64}$"))) {
+            "OAuth account fingerprint is invalid."
+        }
+        storeAndVerify(vault, accountFingerprintKey(connectorId), fingerprint)
+    }
+
     fun revokeLocal(vault: KeystoreSecretVault, connectorId: String) {
         vault.wipeSecret(accessKey(connectorId))
         vault.wipeSecret(refreshKey(connectorId))
         vault.wipeSecret(expiresKey(connectorId))
         vault.wipeSecret(refreshExpiresKey(connectorId))
+        vault.wipeSecret(accountFingerprintKey(connectorId))
     }
 
     private fun restoreSecretStrict(vault: KeystoreSecretVault, key: String, previousValue: String?) {
