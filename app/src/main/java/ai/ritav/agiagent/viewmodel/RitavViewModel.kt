@@ -1441,365 +1441,365 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                 resumeFromCheckpoint = resumeFromCheckpoint,
                 onCheckpointSaved = { cp ->
                     commitWorkspace(recordUndo = false) { ws ->
-                        ws.copy(
-                            workflowCheckpoints = (listOf(cp) + ws.workflowCheckpoints.filterNot { it.runId == cp.runId }).take(15)
-                        )
-                    }
-                },
-                allProjects = wsSnapshot.projects,
-                allWorkspaceNodes = wsSnapshot.agents,
-                allWorkspaceWires = wsSnapshot.wires,
-                vault = vault,
-                savedIntegrations = wsSnapshot.savedIntegrations
-            )
-
-            // Persist any artifacts extracted from agent outputs during the run
-            val newArtifacts = result.agentOutputsByNodeId.flatMap { (nid, outText) ->
-                val agName = nodes.firstOrNull { it.id == nid }?.name ?: "Workflow"
-                ProjectWorkspaceManager.extractArtifactsFromReply(
-                    projectId = project.id,
-                    agentName = agName,
-                    replyText = outText,
-                    existingArtifacts = _uiState.value.workspace.artifacts
+                            ws.copy(
+                                workflowCheckpoints = (listOf(cp) + ws.workflowCheckpoints.filterNot { it.runId == cp.runId }).take(15)
+                            )
+                        }
+                    },
+                    allProjects = wsSnapshot.projects,
+                    allWorkspaceNodes = wsSnapshot.agents,
+                    allWorkspaceWires = wsSnapshot.wires,
+                    vault = vault,
+                    savedIntegrations = wsSnapshot.savedIntegrations
                 )
-            }
 
-            val approvalReq = result.pausedForApprovalNode?.let { gateNode ->
-                ApprovalRequest(
-                    id = "appr_${UUID.randomUUID().toString().take(8)}",
-                    projectId = project.id,
-                    projectName = project.name,
-                    agentId = gateNode.id,
-                    agentName = gateNode.name,
-                    taskTitle = "Workflow Approval Gate: ${gateNode.name}",
-                    targetName = gateNode.name,
-                    requestedAction = "Continue workflow run ${result.run.id} past Approval Gate",
-                    reason = "Paused before downstream actions. Trigger: ${triggerPrompt.take(100)}",
-                    riskLevel = "HIGH",
-                    requestedCapabilities = listOf(WebsiteCapability.SENSITIVE_ACTION),
-                    timestampMs = System.currentTimeMillis()
-                )
-            }
-
-            val linkedCheckpoint = result.savedCheckpoint?.let { cp ->
-                if (approvalReq != null) cp.copy(waitingApprovalId = approvalReq.id) else cp
-            }
-
-            commitWorkspace(recordUndo = false) { ws ->
-                val mergedArtifacts = if (newArtifacts.isEmpty()) ws.artifacts else {
-                    val replacedPaths = newArtifacts.map { "${it.projectId}:${it.relativePath.lowercase()}" }.toSet()
-                    ws.artifacts.filterNot { "${it.projectId}:${it.relativePath.lowercase()}" in replacedPaths } + newArtifacts
+                // Persist any artifacts extracted from agent outputs during the run
+                val newArtifacts = result.agentOutputsByNodeId.flatMap { (nid, outText) ->
+                    val agName = nodes.firstOrNull { it.id == nid }?.name ?: "Workflow"
+                    ProjectWorkspaceManager.extractArtifactsFromReply(
+                        projectId = project.id,
+                        agentName = agName,
+                        replyText = outText,
+                        existingArtifacts = _uiState.value.workspace.artifacts
+                    )
                 }
-                val updatedCheckpoints = when {
-                    linkedCheckpoint != null -> (listOf(linkedCheckpoint) + ws.workflowCheckpoints.filterNot { it.runId == linkedCheckpoint.runId }).take(15)
-                    result.run.status == WorkflowRunStatus.COMPLETED -> ws.workflowCheckpoints.filterNot { it.runId == result.run.id }
-                    else -> ws.workflowCheckpoints
+
+                val approvalReq = result.pausedForApprovalNode?.let { gateNode ->
+                    ApprovalRequest(
+                        id = "appr_${UUID.randomUUID().toString().take(8)}",
+                        projectId = project.id,
+                        projectName = project.name,
+                        agentId = gateNode.id,
+                        agentName = gateNode.name,
+                        taskTitle = "Workflow Approval Gate: ${gateNode.name}",
+                        targetName = gateNode.name,
+                        requestedAction = "Continue workflow run ${result.run.id} past Approval Gate",
+                        reason = "Paused before downstream actions. Trigger: ${triggerPrompt.take(100)}",
+                        riskLevel = "HIGH",
+                        requestedCapabilities = listOf(WebsiteCapability.SENSITIVE_ACTION),
+                        timestampMs = System.currentTimeMillis()
+                    )
                 }
-                ws.copy(
-                    workflowRuns = (listOf(result.run) + ws.workflowRuns.filterNot { it.id == result.run.id }).take(35),
-                    workflowCheckpoints = updatedCheckpoints,
-                    artifacts = mergedArtifacts,
-                    approvals = if (approvalReq != null) listOf(approvalReq) + ws.approvals else ws.approvals,
-                    audits = listOf(
-                        AuditEvent(
-                            id = "aud_${UUID.randomUUID().toString().take(6)}",
-                            projectId = project.id,
-                            category = "WORKFLOW_RUN",
-                            summary = "Workflow ${result.run.id} ${result.run.status.label} (${result.run.steps.size} steps • ${result.run.executionLocationSummary}).",
-                            provenance = "WorkflowExecutionEngine",
-                            timestampMs = System.currentTimeMillis(),
-                            severity = if (result.run.status == WorkflowRunStatus.FAILED) "WARN" else "INFO"
-                        )
-                    ) + ws.audits
-                )
-            }
 
-            if (newArtifacts.isNotEmpty()) {
-                ProjectWorkspaceManager.syncArtifactsToDisk(getApplication(), project.id, _uiState.value.workspace.artifacts)
-            }
+                val linkedCheckpoint = result.savedCheckpoint?.let { cp ->
+                    if (approvalReq != null) cp.copy(waitingApprovalId = approvalReq.id) else cp
+                }
 
-            _uiState.update {
-                it.copy(
-                    isWorkflowRunning = false,
-                    activeWorkflowRunId = result.run.id,
-                    activeWirePackets = emptyMap(),
-                    bannerMessage = when (result.run.status) {
-                        WorkflowRunStatus.COMPLETED -> "Workflow completed (${result.run.steps.size} real steps)! Tap 'Runs' to inspect."
-                        WorkflowRunStatus.PAUSED_APPROVAL -> "Workflow checkpoint saved at Approval Gate — approve in Trust tab to auto-resume."
-                        WorkflowRunStatus.CANCELLED -> "Workflow stopped — durable checkpoint saved for resume."
-                        else -> "Workflow finished with error — open 'Runs' to inspect details."
+                commitWorkspace(recordUndo = false) { ws ->
+                    val mergedArtifacts = if (newArtifacts.isEmpty()) ws.artifacts else {
+                        val replacedPaths = newArtifacts.map { "${it.projectId}:${it.relativePath.lowercase()}" }.toSet()
+                        ws.artifacts.filterNot { "${it.projectId}:${it.relativePath.lowercase()}" in replacedPaths } + newArtifacts
                     }
+                    val updatedCheckpoints = when {
+                        linkedCheckpoint != null -> (listOf(linkedCheckpoint) + ws.workflowCheckpoints.filterNot { it.runId == linkedCheckpoint.runId }).take(15)
+                        result.run.status == WorkflowRunStatus.COMPLETED -> ws.workflowCheckpoints.filterNot { it.runId == result.run.id }
+                        else -> ws.workflowCheckpoints
+                    }
+                    ws.copy(
+                        workflowRuns = (listOf(result.run) + ws.workflowRuns.filterNot { it.id == result.run.id }).take(35),
+                        workflowCheckpoints = updatedCheckpoints,
+                        artifacts = mergedArtifacts,
+                        approvals = if (approvalReq != null) listOf(approvalReq) + ws.approvals else ws.approvals,
+                        audits = listOf(
+                            AuditEvent(
+                                id = "aud_${UUID.randomUUID().toString().take(6)}",
+                                projectId = project.id,
+                                category = "WORKFLOW_RUN",
+                                summary = "Workflow ${result.run.id} ${result.run.status.label} (${result.run.steps.size} steps • ${result.run.executionLocationSummary}).",
+                                provenance = "WorkflowExecutionEngine",
+                                timestampMs = System.currentTimeMillis(),
+                                severity = if (result.run.status == WorkflowRunStatus.FAILED) "WARN" else "INFO"
+                            )
+                        ) + ws.audits
+                    )
+                }
+
+                if (newArtifacts.isNotEmpty()) {
+                    ProjectWorkspaceManager.syncArtifactsToDisk(getApplication(), project.id, _uiState.value.workspace.artifacts)
+                }
+
+                _uiState.update {
+                    it.copy(
+                        isWorkflowRunning = false,
+                        activeWorkflowRunId = result.run.id,
+                        activeWirePackets = emptyMap(),
+                        bannerMessage = when (result.run.status) {
+                            WorkflowRunStatus.COMPLETED -> "Workflow completed (${result.run.steps.size} real steps)! Tap 'Runs' to inspect."
+                            WorkflowRunStatus.PAUSED_APPROVAL -> "Workflow checkpoint saved at Approval Gate — approve in Trust tab to auto-resume."
+                            WorkflowRunStatus.CANCELLED -> "Workflow stopped — durable checkpoint saved for resume."
+                            else -> "Workflow finished with error — open 'Runs' to inspect details."
+                        }
+                    )
+                }
+
+                RitavNotificationManager.postNotification(
+                    context = getApplication(),
+                    category = if (result.run.status == WorkflowRunStatus.PAUSED_APPROVAL) {
+                        RitavNotificationCategory.APPROVALS_SECURITY
+                    } else {
+                        RitavNotificationCategory.AGENT_REPLIES
+                    },
+                    title = "Blueprint Run ${result.run.status.label} • ${project.name}",
+                    body = "${result.run.steps.size} step(s) executed (${result.run.executionLocationSummary})."
                 )
             }
+        }
 
-            RitavNotificationManager.postNotification(
-                context = getApplication(),
-                category = if (result.run.status == WorkflowRunStatus.PAUSED_APPROVAL) {
-                    RitavNotificationCategory.APPROVALS_SECURITY
-                } else {
-                    RitavNotificationCategory.AGENT_REPLIES
-                },
-                title = "Blueprint Run ${result.run.status.label} • ${project.name}",
-                body = "${result.run.steps.size} step(s) executed (${result.run.executionLocationSummary})."
+        fun resumeWorkflowCheckpoint(checkpoint: WorkflowCheckpoint) {
+            runActiveProjectWorkflow(
+                triggerPrompt = checkpoint.triggerInput,
+                resumeFromCheckpoint = checkpoint
             )
         }
-    }
 
-    fun resumeWorkflowCheckpoint(checkpoint: WorkflowCheckpoint) {
-        runActiveProjectWorkflow(
-            triggerPrompt = checkpoint.triggerInput,
-            resumeFromCheckpoint = checkpoint
-        )
-    }
+        fun exportActiveProjectWorkflowJson(): Result<String> {
+            val state = _uiState.value
+            val project = state.activeProject ?: return Result.failure(IllegalStateException("No active project"))
+            return WorkflowPortabilityManager.exportProjectWorkflowJson(
+                project = project,
+                nodes = state.activeProjectAgents,
+                wires = state.activeProjectWires,
+                frames = state.activeProjectFrames
+            )
+        }
 
-    fun exportActiveProjectWorkflowJson(): Result<String> {
-        val state = _uiState.value
-        val project = state.activeProject ?: return Result.failure(IllegalStateException("No active project"))
-        return WorkflowPortabilityManager.exportProjectWorkflowJson(
-            project = project,
-            nodes = state.activeProjectAgents,
-            wires = state.activeProjectWires,
-            frames = state.activeProjectFrames
-        )
-    }
+        fun importWorkflowJsonIntoActiveProject(rawJson: String, replaceCurrent: Boolean) {
+            val project = _uiState.value.activeProject ?: return
+            val parsed = WorkflowPortabilityManager.parseAndValidateImport(rawJson, project.id)
+            parsed.onSuccess { imported ->
+                commitWorkspace { ws ->
+                    val keptNodes = if (replaceCurrent) ws.agents.filterNot { it.projectId == project.id } else ws.agents
+                    val keptWires = if (replaceCurrent) ws.wires.filterNot { it.projectId == project.id } else ws.wires
+                    val keptFrames = if (replaceCurrent) ws.frames.filterNot { it.projectId == project.id } else ws.frames
+                    ws.copy(
+                        agents = keptNodes + imported.remappedNodes,
+                        wires = keptWires + imported.remappedWires,
+                        frames = keptFrames + imported.remappedFrames,
+                        audits = listOf(
+                            AuditEvent(
+                                id = "aud_${UUID.randomUUID().toString().take(6)}",
+                                projectId = project.id,
+                                category = "WORKFLOW_IMPORT",
+                                summary = "Imported schema v${imported.bundle.schemaVersion} workflow '${imported.bundle.projectName}' (${imported.remappedNodes.size} nodes, ${imported.remappedWires.size} wires).",
+                                provenance = "WorkflowPortabilityManager",
+                                timestampMs = System.currentTimeMillis()
+                            )
+                        ) + ws.audits
+                    )
+                }
+                showBanner("Imported ${imported.remappedNodes.size} node(s) & ${imported.remappedWires.size} wire(s) cleanly!")
+            }.onFailure { err ->
+                showBanner("Import rejected: ${err.message}")
+            }
+        }
 
-    fun importWorkflowJsonIntoActiveProject(rawJson: String, replaceCurrent: Boolean) {
-        val project = _uiState.value.activeProject ?: return
-        val parsed = WorkflowPortabilityManager.parseAndValidateImport(rawJson, project.id)
-        parsed.onSuccess { imported ->
+        // --- Phase 3: Saved Integration Connectors, Universal REST/GraphQL Console & OpenAPI 3.x ---
+
+        fun saveIntegrationConnector(
+            name: String,
+            preset: BuiltInConnectorPreset,
+            baseUrl: String,
+            authType: ConnectorAuthType,
+            authHeaderName: String,
+            authQueryParamName: String,
+            rawSecret: String,
+            defaultHeadersRaw: String,
+            isLocalServer: Boolean
+        ) {
+            val project = _uiState.value.activeProject ?: return
+            val cleanUrl = baseUrl.trim()
+            if (authType == ConnectorAuthType.URL_PATH_TOKEN &&
+                (!IntegrationConnectorEngine.isValidPathTokenTemplate(cleanUrl, preset) ||
+                    !IntegrationConnectorEngine.isValidPathTokenSecret(preset, rawSecret))
+            ) {
+                showBanner("Connector rejected: enter a valid bot/webhook path token; it will be stored only in Android Keystore.")
+                return
+            }
+            if (authType != ConnectorAuthType.NONE && rawSecret.isBlank()) {
+                showBanner("Connector rejected: an authentication secret is required.")
+                return
+            }
+            val urlVerdict = SecurityEngine.validateEndpointUrl(cleanUrl, markedAsLocalServer = isLocalServer)
+            if (!urlVerdict.allowed) {
+                showBanner("Connector rejected: ${urlVerdict.reason}")
+                return
+            }
+            val id = "conn_${UUID.randomUUID().toString().take(8)}"
+            val maskedTail = if (authType != ConnectorAuthType.NONE && rawSecret.isNotBlank()) {
+                val secretKey = IntegrationConnectorEngine.vaultSecretKey(id)
+                val masked = vault.storeSecret(secretKey, rawSecret.trim())
+                if (vault.readSecret(secretKey) != rawSecret.trim()) {
+                    vault.wipeSecret(secretKey)
+                    showBanner("Connector rejected: Android Keystore could not verify the saved credential.")
+                    return
+                }
+                masked
+            } else {
+                ""
+            }
+            val headers = IntegrationConnectorEngine.parseHeadersBlock(defaultHeadersRaw)
+            val connector = SavedIntegrationConnector(
+                id = id,
+                projectId = project.id,
+                name = name.trim(),
+                preset = preset,
+                baseUrl = cleanUrl,
+                authType = authType,
+                authHeaderName = authHeaderName.trim().ifBlank { "Authorization" },
+                authQueryParamName = authQueryParamName.trim().ifBlank { "api_key" },
+                maskedSecretTail = maskedTail,
+                defaultHeaders = headers,
+                isLocalServer = isLocalServer
+            )
             commitWorkspace { ws ->
-                val keptNodes = if (replaceCurrent) ws.agents.filterNot { it.projectId == project.id } else ws.agents
-                val keptWires = if (replaceCurrent) ws.wires.filterNot { it.projectId == project.id } else ws.wires
-                val keptFrames = if (replaceCurrent) ws.frames.filterNot { it.projectId == project.id } else ws.frames
                 ws.copy(
-                    agents = keptNodes + imported.remappedNodes,
-                    wires = keptWires + imported.remappedWires,
-                    frames = keptFrames + imported.remappedFrames,
+                    savedIntegrations = listOf(connector) + ws.savedIntegrations,
                     audits = listOf(
                         AuditEvent(
                             id = "aud_${UUID.randomUUID().toString().take(6)}",
                             projectId = project.id,
-                            category = "WORKFLOW_IMPORT",
-                            summary = "Imported schema v${imported.bundle.schemaVersion} workflow '${imported.bundle.projectName}' (${imported.remappedNodes.size} nodes, ${imported.remappedWires.size} wires).",
-                            provenance = "WorkflowPortabilityManager",
+                            category = "INTEGRATION_CONNECTOR",
+                            summary = "Saved encrypted connector '${connector.name}' (${connector.preset.displayName}, auth=${connector.authType.label}).",
+                            provenance = "KeystoreSecretVault",
                             timestampMs = System.currentTimeMillis()
                         )
                     ) + ws.audits
                 )
             }
-            showBanner("Imported ${imported.remappedNodes.size} node(s) & ${imported.remappedWires.size} wire(s) cleanly!")
-        }.onFailure { err ->
-            showBanner("Import rejected: ${err.message}")
+            showBanner("Saved connector '${connector.name}' (credentials encrypted in Android Keystore).")
         }
-    }
 
-    // --- Phase 3: Saved Integration Connectors, Universal REST/GraphQL Console & OpenAPI 3.x ---
-
-    fun saveIntegrationConnector(
-        name: String,
-        preset: BuiltInConnectorPreset,
-        baseUrl: String,
-        authType: ConnectorAuthType,
-        authHeaderName: String,
-        authQueryParamName: String,
-        rawSecret: String,
-        defaultHeadersRaw: String,
-        isLocalServer: Boolean
-    ) {
-        val project = _uiState.value.activeProject ?: return
-        val cleanUrl = baseUrl.trim()
-        if (authType == ConnectorAuthType.URL_PATH_TOKEN &&
-            (!IntegrationConnectorEngine.isValidPathTokenTemplate(cleanUrl, preset) ||
-                !IntegrationConnectorEngine.isValidPathTokenSecret(preset, rawSecret))
-        ) {
-            showBanner("Connector rejected: enter a valid bot/webhook path token; it will be stored only in Android Keystore.")
-            return
-        }
-        if (authType != ConnectorAuthType.NONE && rawSecret.isBlank()) {
-            showBanner("Connector rejected: an authentication secret is required.")
-            return
-        }
-        val urlVerdict = SecurityEngine.validateEndpointUrl(cleanUrl, markedAsLocalServer = isLocalServer)
-        if (!urlVerdict.allowed) {
-            showBanner("Connector rejected: ${urlVerdict.reason}")
-            return
-        }
-        val id = "conn_${UUID.randomUUID().toString().take(8)}"
-        val maskedTail = if (authType != ConnectorAuthType.NONE && rawSecret.isNotBlank()) {
-            val secretKey = IntegrationConnectorEngine.vaultSecretKey(id)
-            val masked = vault.storeSecret(secretKey, rawSecret.trim())
-            if (vault.readSecret(secretKey) != rawSecret.trim()) {
-                vault.wipeSecret(secretKey)
-                showBanner("Connector rejected: Android Keystore could not verify the saved credential.")
-                return
+        private fun saveOAuthConnectorGrant(
+            projectId: String,
+            preset: BuiltInConnectorPreset,
+            clientId: String,
+            tokens: OAuthTokenSet,
+            reconnectConnectorId: String? = null
+        ): Result<Unit> {
+            val initialState = _uiState.value
+            val project = initialState.activeProject
+                ?: return Result.failure(IllegalStateException("Select a project before saving OAuth authorization."))
+            if (project.id != projectId || project.isLocalOnly) {
+                return Result.failure(IllegalStateException("The original project is no longer active or is LOCAL-ONLY. Nothing was saved."))
             }
-            masked
-        } else {
-            ""
-        }
-        val headers = IntegrationConnectorEngine.parseHeadersBlock(defaultHeadersRaw)
-        val connector = SavedIntegrationConnector(
-            id = id,
-            projectId = project.id,
-            name = name.trim(),
-            preset = preset,
-            baseUrl = cleanUrl,
-            authType = authType,
-            authHeaderName = authHeaderName.trim().ifBlank { "Authorization" },
-            authQueryParamName = authQueryParamName.trim().ifBlank { "api_key" },
-            maskedSecretTail = maskedTail,
-            defaultHeaders = headers,
-            isLocalServer = isLocalServer
-        )
-        commitWorkspace { ws ->
-            ws.copy(
-                savedIntegrations = listOf(connector) + ws.savedIntegrations,
-                audits = listOf(
-                    AuditEvent(
-                        id = "aud_${UUID.randomUUID().toString().take(6)}",
-                        projectId = project.id,
-                        category = "INTEGRATION_CONNECTOR",
-                        summary = "Saved encrypted connector '${connector.name}' (${connector.preset.displayName}, auth=${connector.authType.label}).",
-                        provenance = "KeystoreSecretVault",
-                        timestampMs = System.currentTimeMillis()
-                    )
-                ) + ws.audits
-            )
-        }
-        showBanner("Saved connector '${connector.name}' (credentials encrypted in Android Keystore).")
-    }
-
-    private fun saveOAuthConnectorGrant(
-        projectId: String,
-        preset: BuiltInConnectorPreset,
-        clientId: String,
-        tokens: OAuthTokenSet,
-        reconnectConnectorId: String? = null
-    ): Result<Unit> {
-        val initialState = _uiState.value
-        val project = initialState.activeProject
-            ?: return Result.failure(IllegalStateException("Select a project before saving OAuth authorization."))
-        if (project.id != projectId || project.isLocalOnly) {
-            return Result.failure(IllegalStateException("The original project is no longer active or is LOCAL-ONLY. Nothing was saved."))
-        }
-        val existing = if (reconnectConnectorId == null) null else {
-            initialState.workspace.savedIntegrations.firstOrNull {
-                it.id == reconnectConnectorId &&
-                    it.projectId == projectId &&
-                    it.preset == preset &&
-                    it.usesOAuthTokens
-            } ?: return Result.failure(IllegalStateException("The selected OAuth connector no longer exists. Start reauthorization again."))
-        }
-        if (existing != null && existing.oauthClientId != clientId.trim()) {
-            return Result.failure(IllegalStateException(
-                "Reauthorization must use the same registered OAuth application. Disconnect and add a new connector to switch applications."
-            ))
-        }
-        val existingVaultSnapshot = existing?.let { connector ->
-            OAuthTokenVault.snapshot(vault, connector.id).getOrElse {
+            val existing = if (reconnectConnectorId == null) null else {
+                initialState.workspace.savedIntegrations.firstOrNull {
+                    it.id == reconnectConnectorId &&
+                        it.projectId == projectId &&
+                        it.preset == preset &&
+                        it.usesOAuthTokens
+                } ?: return Result.failure(IllegalStateException("The selected OAuth connector no longer exists. Start reauthorization again."))
+            }
+            if (existing != null && existing.oauthClientId != clientId.trim()) {
                 return Result.failure(IllegalStateException(
-                    "The existing OAuth grant could not be safely snapshotted. Reauthorization was cancelled without replacing it."
+                    "Reauthorization must use the same registered OAuth application. Disconnect and add a new connector to switch applications."
                 ))
             }
-        }
-        val connectorId = existing?.id ?: when (preset) {
-            BuiltInConnectorPreset.GITHUB -> "oauth_github_\${UUID.randomUUID().toString().take(8)}"
-            BuiltInConnectorPreset.SLACK_WEB_API -> "oauth_slack_\${UUID.randomUUID().toString().take(8)}"
-            BuiltInConnectorPreset.GITLAB -> "oauth_gitlab_\${UUID.randomUUID().toString().take(8)}"
-            BuiltInConnectorPreset.MICROSOFT_GRAPH -> "oauth_msgraph_${UUID.randomUUID().toString().take(8)}"
-            else -> return Result.failure(IllegalArgumentException("This provider does not support mobile OAuth reauthorization."))
-        }
-        val metadata = OAuthTokenVault.store(
-            vault = vault,
-            connectorId = connectorId,
-            tokens = tokens,
-            replaceGrant = existing != null
-        ).getOrElse {
-            return Result.failure(IllegalStateException("OAuth credentials could not be verified in Android Keystore. Previous credentials were preserved where possible."))
-        }
-        val providerName = when (preset) {
-            BuiltInConnectorPreset.GITHUB -> "GitHub"
-            BuiltInConnectorPreset.SLACK_WEB_API -> "Slack"
-            BuiltInConnectorPreset.GITLAB -> "GitLab"
-            BuiltInConnectorPreset.MICROSOFT_GRAPH -> "Microsoft Graph"
-            else -> "OAuth provider"
-        }
-        val now = System.currentTimeMillis()
-        val newConnector = SavedIntegrationConnector(
-            id = connectorId,
-            projectId = projectId,
-            name = when (preset) {
-                BuiltInConnectorPreset.GITHUB -> "GitHub (\${project.name})"
-                BuiltInConnectorPreset.SLACK_WEB_API -> "Slack user (\${project.name})"
-                BuiltInConnectorPreset.GITLAB -> "GitLab (\${project.name})"
-                BuiltInConnectorPreset.MICROSOFT_GRAPH -> "Microsoft Graph (${project.name})"
-                else -> providerName
-            },
-            preset = preset,
-            baseUrl = preset.defaultBaseUrl,
-            authType = ConnectorAuthType.BEARER_TOKEN,
-            authHeaderName = "Authorization",
-            maskedSecretTail = "",
-            defaultHeaders = preset.defaultHeaders,
-            usesOAuthTokens = true,
-            oauthClientId = clientId.trim(),
-            oauthExpiresAtEpochMs = metadata.expiresAtEpochMs,
-            oauthRefreshExpiresAtEpochMs = metadata.refreshExpiresAtEpochMs,
-            oauthGrantedScopes = metadata.grantedScopes,
-            oauthHasRefreshToken = metadata.hasRefreshToken,
-            lastTestStatus = if (existing != null) "OAuth reauthorized" else "OAuth connected",
-            lastTestedAtMs = now
-        )
-        var persisted = false
-        var commitFailure: Exception? = null
-        try {
-            commitWorkspace(recordUndo = false) { ws ->
-            val stillExists = existing == null || ws.savedIntegrations.any {
-                it.id == connectorId &&
-                    it.projectId == projectId &&
-                    it.preset == preset &&
-                    it.usesOAuthTokens &&
-                    it.oauthClientId == existing?.oauthClientId
-            }
-            if (!stillExists || ws.activeProjectId != projectId) {
-                ws
-            } else {
-                persisted = true
-                val nextConnectors = if (existing == null) {
-                    listOf(newConnector) + ws.savedIntegrations
-                } else {
-                    ws.savedIntegrations.map { current ->
-                        if (current.id == connectorId && current.projectId == projectId) {
-                            current.copy(
-                                oauthClientId = clientId.trim(),
-                                oauthExpiresAtEpochMs = metadata.expiresAtEpochMs,
-                                oauthRefreshExpiresAtEpochMs = metadata.refreshExpiresAtEpochMs,
-                                oauthGrantedScopes = metadata.grantedScopes,
-                                oauthHasRefreshToken = metadata.hasRefreshToken,
-                                lastTestStatus = "OAuth reauthorized",
-                                lastTestedAtMs = now
-                            )
-                        } else current
-                    }
+            val existingVaultSnapshot = existing?.let { connector ->
+                OAuthTokenVault.snapshot(vault, connector.id).getOrElse {
+                    return Result.failure(IllegalStateException(
+                        "The existing OAuth grant could not be safely snapshotted. Reauthorization was cancelled without replacing it."
+                    ))
                 }
-                ws.copy(
-                    savedIntegrations = nextConnectors,
-                    audits = listOf(
-                        AuditEvent(
-                            id = "aud_\${UUID.randomUUID().toString().take(6)}",
-                            projectId = projectId,
-                            category = "INTEGRATION_CONNECTOR",
-                            summary = if (existing != null) {
-                                "Reauthorized the existing $providerName OAuth connector with \${metadata.grantedScopes.size} granted scope(s); connector identity and project association were preserved."
-                            } else {
-                                "Connected $providerName OAuth with \${metadata.grantedScopes.size} granted scope(s)."
-                            },
-                            provenance = "$providerName OAuth + KeystoreSecretVault",
-                            timestampMs = now
-                        )
-                    ) + ws.audits
-                )
             }
+            val connectorId = existing?.id ?: when (preset) {
+                BuiltInConnectorPreset.GITHUB -> "oauth_github_\${UUID.randomUUID().toString().take(8)}"
+                BuiltInConnectorPreset.SLACK_WEB_API -> "oauth_slack_\${UUID.randomUUID().toString().take(8)}"
+                BuiltInConnectorPreset.GITLAB -> "oauth_gitlab_\${UUID.randomUUID().toString().take(8)}"
+                BuiltInConnectorPreset.MICROSOFT_GRAPH -> "oauth_msgraph_${UUID.randomUUID().toString().take(8)}"
+                else -> return Result.failure(IllegalArgumentException("This provider does not support mobile OAuth reauthorization."))
+            }
+            val metadata = OAuthTokenVault.store(
+                vault = vault,
+                connectorId = connectorId,
+                tokens = tokens,
+                replaceGrant = existing != null
+            ).getOrElse {
+                return Result.failure(IllegalStateException("OAuth credentials could not be verified in Android Keystore. Previous credentials were preserved where possible."))
+            }
+            val providerName = when (preset) {
+                BuiltInConnectorPreset.GITHUB -> "GitHub"
+                BuiltInConnectorPreset.SLACK_WEB_API -> "Slack"
+                BuiltInConnectorPreset.GITLAB -> "GitLab"
+                BuiltInConnectorPreset.MICROSOFT_GRAPH -> "Microsoft Graph"
+                else -> "OAuth provider"
+            }
+            val now = System.currentTimeMillis()
+            val newConnector = SavedIntegrationConnector(
+                id = connectorId,
+                projectId = projectId,
+                name = when (preset) {
+                    BuiltInConnectorPreset.GITHUB -> "GitHub (\${project.name})"
+                    BuiltInConnectorPreset.SLACK_WEB_API -> "Slack user (\${project.name})"
+                    BuiltInConnectorPreset.GITLAB -> "GitLab (\${project.name})"
+                    BuiltInConnectorPreset.MICROSOFT_GRAPH -> "Microsoft Graph (${project.name})"
+                    else -> providerName
+                },
+                preset = preset,
+                baseUrl = preset.defaultBaseUrl,
+                authType = ConnectorAuthType.BEARER_TOKEN,
+                authHeaderName = "Authorization",
+                maskedSecretTail = "",
+                defaultHeaders = preset.defaultHeaders,
+                usesOAuthTokens = true,
+                oauthClientId = clientId.trim(),
+                oauthExpiresAtEpochMs = metadata.expiresAtEpochMs,
+                oauthRefreshExpiresAtEpochMs = metadata.refreshExpiresAtEpochMs,
+                oauthGrantedScopes = metadata.grantedScopes,
+                oauthHasRefreshToken = metadata.hasRefreshToken,
+                lastTestStatus = if (existing != null) "OAuth reauthorized" else "OAuth connected",
+                lastTestedAtMs = now
+            )
+            var persisted = false
+            var commitFailure: Exception? = null
+            try {
+                commitWorkspace(recordUndo = false) { ws ->
+                val stillExists = existing == null || ws.savedIntegrations.any {
+                    it.id == connectorId &&
+                        it.projectId == projectId &&
+                        it.preset == preset &&
+                        it.usesOAuthTokens &&
+                        it.oauthClientId == existing?.oauthClientId
+                }
+                if (!stillExists || ws.activeProjectId != projectId) {
+                    ws
+                } else {
+                    persisted = true
+                    val nextConnectors = if (existing == null) {
+                        listOf(newConnector) + ws.savedIntegrations
+                    } else {
+                        ws.savedIntegrations.map { current ->
+                            if (current.id == connectorId && current.projectId == projectId) {
+                                current.copy(
+                                    oauthClientId = clientId.trim(),
+                                    oauthExpiresAtEpochMs = metadata.expiresAtEpochMs,
+                                    oauthRefreshExpiresAtEpochMs = metadata.refreshExpiresAtEpochMs,
+                                    oauthGrantedScopes = metadata.grantedScopes,
+                                    oauthHasRefreshToken = metadata.hasRefreshToken,
+                                    lastTestStatus = "OAuth reauthorized",
+                                    lastTestedAtMs = now
+                                )
+                            } else current
+                        }
+                    }
+                    ws.copy(
+                        savedIntegrations = nextConnectors,
+                        audits = listOf(
+                            AuditEvent(
+                                id = "aud_\${UUID.randomUUID().toString().take(6)}",
+                                projectId = projectId,
+                                category = "INTEGRATION_CONNECTOR",
+                                summary = if (existing != null) {
+                                    "Reauthorized the existing $providerName OAuth connector with \${metadata.grantedScopes.size} granted scope(s); connector identity and project association were preserved."
+                                } else {
+                                    "Connected $providerName OAuth with \${metadata.grantedScopes.size} granted scope(s)."
+                                },
+                                provenance = "$providerName OAuth + KeystoreSecretVault",
+                                timestampMs = now
+                            )
+                        ) + ws.audits
+                    )
+                }
             }
         } catch (error: Exception) {
             commitFailure = error
