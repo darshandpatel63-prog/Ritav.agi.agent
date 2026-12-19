@@ -456,7 +456,7 @@ object OAuthTokenVault {
     }
 
     /**
-     * Restores all four previous Keystore values and verifies every write/removal.
+     * Restores all five previous Keystore values and verifies every write/removal.
      * Every field is attempted even if another field cannot be restored.
      */
     internal fun restoreSnapshot(
