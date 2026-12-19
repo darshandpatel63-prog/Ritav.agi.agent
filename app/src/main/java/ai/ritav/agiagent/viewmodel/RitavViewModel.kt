@@ -1690,6 +1690,18 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                     it.usesOAuthTokens
             } ?: return Result.failure(IllegalStateException("The selected OAuth connector no longer exists. Start reauthorization again."))
         }
+        if (existing != null && existing.oauthClientId != clientId.trim()) {
+            return Result.failure(IllegalStateException(
+                "Reauthorization must use the same registered OAuth application. Disconnect and add a new connector to switch applications."
+            ))
+        }
+        val existingVaultSnapshot = existing?.let { connector ->
+            OAuthTokenVault.snapshot(vault, connector.id).getOrElse {
+                return Result.failure(IllegalStateException(
+                    "The existing OAuth grant could not be safely snapshotted. Reauthorization was cancelled without replacing it."
+                ))
+            }
+        }
         val connectorId = existing?.id ?: when (preset) {
             BuiltInConnectorPreset.GITHUB -> "oauth_github_\${UUID.randomUUID().toString().take(8)}"
             BuiltInConnectorPreset.SLACK_WEB_API -> "oauth_slack_\${UUID.randomUUID().toString().take(8)}"
@@ -1739,9 +1751,15 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
             lastTestedAtMs = now
         )
         var persisted = false
-        commitWorkspace(recordUndo = false) { ws ->
+        var commitFailure: Exception? = null
+        try {
+            commitWorkspace(recordUndo = false) { ws ->
             val stillExists = existing == null || ws.savedIntegrations.any {
-                it.id == connectorId && it.projectId == projectId && it.preset == preset && it.usesOAuthTokens
+                it.id == connectorId &&
+                    it.projectId == projectId &&
+                    it.preset == preset &&
+                    it.usesOAuthTokens &&
+                    it.oauthClientId == existing.oauthClientId
             }
             if (!stillExists || ws.activeProjectId != projectId) {
                 ws
@@ -1782,10 +1800,30 @@ class RitavViewModel(application: Application) : AndroidViewModel(application) {
                     ) + ws.audits
                 )
             }
+        } catch (error: Exception) {
+            commitFailure = error
         }
-        if (!persisted) {
-            OAuthTokenVault.revokeLocal(vault, connectorId)
-            return Result.failure(IllegalStateException("The selected project or connector changed during authorization. Nothing was saved."))
+        if (!persisted || commitFailure != null) {
+            val restoreResult = if (existingVaultSnapshot != null) {
+                OAuthTokenVault.restoreSnapshot(vault, connectorId, existingVaultSnapshot)
+            } else {
+                OAuthTokenVault.revokeLocal(vault, connectorId)
+                Result.success(Unit)
+            }
+            if (restoreResult.isFailure) {
+                return Result.failure(IllegalStateException(
+                    "OAuth workspace update failed and the previous grant could not be fully restored. Do not retry until the connector's Keystore credentials are reviewed.",
+                    restoreResult.exceptionOrNull()
+                ))
+            }
+            return Result.failure(IllegalStateException(
+                if (commitFailure != null) {
+                    "The workspace could not accept the OAuth grant. The previous connector credentials were restored."
+                } else {
+                    "The selected project or connector changed during authorization. Previous credentials were restored; nothing was saved."
+                },
+                commitFailure
+            ))
         }
         showBanner(
             if (existing != null) "$providerName authorization restored. The existing connector was updated in place; no duplicate was created."
