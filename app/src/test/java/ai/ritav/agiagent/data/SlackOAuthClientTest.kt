@@ -60,6 +60,15 @@ class SlackOAuthClientTest {
     }
 
     @Test
+    fun unknownAccessTokenExpiryRequiresRefreshBeforeUse() {
+        val now = 1_000_000L
+        assertTrue(SlackOAuthAccessTokenResolver.shouldRefreshAccessToken(null, now))
+        assertFalse(SlackOAuthAccessTokenResolver.shouldRefreshAccessToken(now + 60_001L, now))
+        assertTrue(SlackOAuthAccessTokenResolver.shouldRefreshAccessToken(now + 60_000L, now))
+        assertTrue(SlackOAuthAccessTokenResolver.shouldRefreshAccessToken(now - 1L, now))
+    }
+
+    @Test
     fun recordsSlackThirtyDayRefreshTokenLifetime() {
         assertEquals(2_592_000L, SlackOAuthClient.REFRESH_TOKEN_LIFETIME_SECONDS)
     }
