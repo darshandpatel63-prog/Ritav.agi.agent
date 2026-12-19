@@ -113,6 +113,9 @@ def verify_personal_host_security() -> list[str]:
     gitlab_oauth_revocation_test_path = ROOT / "app/src/test/java/ai/ritav/agiagent/data/GitLabOAuthRevocationTest.kt"
     slack_workspace_uninstall_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/SlackWorkspaceUninstall.kt"
     slack_workspace_uninstall_test_path = ROOT / "app/src/test/java/ai/ritav/agiagent/data/SlackWorkspaceUninstallTest.kt"
+    github_oauth_test_path = ROOT / "app/src/test/java/ai/ritav/agiagent/data/GitHubDeviceOAuthTest.kt"
+    slack_oauth_test_path = ROOT / "app/src/test/java/ai/ritav/agiagent/data/SlackOAuthClientTest.kt"
+    gitlab_oauth_test_path = ROOT / "app/src/test/java/ai/ritav/agiagent/data/GitLabOAuthClientTest.kt"
     github_oauth_resolver_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/GitHubOAuthAccessTokenResolver.kt"
     microsoft_graph_oauth_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/MicrosoftGraphDeviceOAuth.kt"
     microsoft_graph_resolver_path = ROOT / "app/src/main/java/ai/ritav/agiagent/data/MicrosoftGraphOAuthAccessTokenResolver.kt"
@@ -168,6 +171,9 @@ def verify_personal_host_security() -> list[str]:
     slack_workspace_uninstall = slack_workspace_uninstall_path.read_text(encoding="utf-8", errors="ignore") if slack_workspace_uninstall_path.exists() else ""
     slack_workspace_uninstall_test = slack_workspace_uninstall_test_path.read_text(encoding="utf-8", errors="ignore") if slack_workspace_uninstall_test_path.exists() else ""
     github_oauth_resolver = github_oauth_resolver_path.read_text(encoding="utf-8", errors="ignore") if github_oauth_resolver_path.exists() else ""
+    github_oauth_test = github_oauth_test_path.read_text(encoding="utf-8", errors="ignore") if github_oauth_test_path.exists() else ""
+    slack_oauth_test = slack_oauth_test_path.read_text(encoding="utf-8", errors="ignore") if slack_oauth_test_path.exists() else ""
+    gitlab_oauth_test = gitlab_oauth_test_path.read_text(encoding="utf-8", errors="ignore") if gitlab_oauth_test_path.exists() else ""
     microsoft_graph_oauth = microsoft_graph_oauth_path.read_text(encoding="utf-8", errors="ignore") if microsoft_graph_oauth_path.exists() else ""
     microsoft_graph_resolver = microsoft_graph_resolver_path.read_text(encoding="utf-8", errors="ignore") if microsoft_graph_resolver_path.exists() else ""
     microsoft_graph_test = microsoft_graph_test_path.read_text(encoding="utf-8", errors="ignore") if microsoft_graph_test_path.exists() else ""
@@ -701,6 +707,8 @@ def verify_personal_host_security() -> list[str]:
         "OAuth invalid-grant failures are classified for reauthorization without exposing provider response bodies": "OAuthReauthorizationRequiredException" in oauth_token and "OAUTH_REAUTHORIZATION_ERROR_CODES" in oauth_token and "invalid_grant" in oauth_token and "response details were not exposed" in oauth_token,
         "OAuth reauthorization replaces an existing Keystore grant without retaining a stale refresh token": "replaceGrant: Boolean = false" in oauth_token and "tokens.refreshToken ?: if (replaceGrant) null else previousRefresh" in oauth_token and "else if (replaceGrant && nextRefresh == null) vault.wipeSecret(refreshKey)" in oauth_token and "else if (replaceGrant) vault.wipeSecret(refreshExpiresKey)" in oauth_token and "replaceGrant = existing != null" in viewmodel,
         "All mobile OAuth providers preserve typed reauthorization failures while keeping transient refresh errors retryable": all(marker in github_oauth_resolver for marker in ["OAuthReauthorizationRequiredException", "temporarily"]) and all(marker in slack_resolver for marker in ["OAuthReauthorizationRequiredException", "temporarily"]) and all(marker in gitlab_resolver for marker in ["OAuthReauthorizationRequiredException", "temporarily"]) and all(marker in microsoft_graph_resolver for marker in ["OAuthReauthorizationRequiredException", "temporarily"]),
+        "All four OAuth resolvers account for mutex wait time and require a known future access-token expiry for fallback": all("epochMillisAfterLockWait" in resolver and "isAccessTokenStillUsable" in resolver for resolver in [github_oauth_resolver, slack_resolver, gitlab_resolver, microsoft_graph_resolver]) and "epochMillisAfterLockWait" in oauth_token and "isAccessTokenStillUsable" in oauth_token,
+        "OAuth resolver timing overflow and safe fallback are covered by unit tests": all(marker in github_oauth_test for marker in ["queuedResolverUsesElapsedLockWaitAndSaturatesEpochOverflow", "accessTokenFallbackRequiresKnownFutureExpiry", "Long.MAX_VALUE"]) and "unknownAccessTokenExpiryRequiresRefreshBeforeUse" in slack_oauth_test and "usesAOneMinuteEarlyRefreshWindowAndRejectsExpiredAccessTokens" in gitlab_oauth_test,
         "OAuth connector dispatch exposes a non-secret reauthorization-required result and persists its status": "reauthorizationRequired" in connector_engine and "tokenFailure is OAuthReauthorizationRequiredException" in connector_engine and '"REAUTHORIZE REQUIRED"' in viewmodel,
         "GitHub Slack and GitLab reauthorization update the selected connector in place": all(marker in viewmodel for marker in ["reconnectConnectorId", "Reauthorized the existing", "no duplicate was created"]) and all(marker in integrations_ui for marker in ["reauthorize_github_oauth", "reauthorize_slack_oauth", "reauthorize_gitlab_oauth"]) and "reconnectConnectorId" in blueprint_graph,
         "OAuth reauthorization target IDs and PKCE verifier state remain transient in the integrations UI": all(marker in integrations_ui for marker in ["githubPendingConnectorId", "slackPendingConnectorId", "gitLabPendingConnectorId", "codeVerifier", "remember { mutableStateOf<String?>(null) }"]),
