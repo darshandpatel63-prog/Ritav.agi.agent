@@ -20,7 +20,7 @@ object GitHubOAuthAccessTokenResolver {
     private val refreshLocks = ConcurrentHashMap<String, Mutex>()
 
     fun shouldRefreshAccessToken(expiresAtEpochMs: Long?, nowEpochMs: Long): Boolean {
-        if (expiresAtEpochMs == null) return false
+        if (expiresAtEpochMs == null) return true
         val refreshThreshold = if (nowEpochMs > Long.MAX_VALUE - REFRESH_EARLY_WINDOW_MS) {
             Long.MAX_VALUE
         } else {
