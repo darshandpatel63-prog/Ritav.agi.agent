@@ -48,7 +48,7 @@ pub struct DesktopAdapterInfo {
     pub version: &'static str,
 }
 
-const ADAPTER_VERSION: &str = "1.28.0";
+const ADAPTER_VERSION: &str = "1.29.0";
 const MAX_UNREAL_PROJECT_MODULES: usize = 64;
 const MAX_UNREAL_PROJECT_PLUGINS: usize = 128;
 const MAX_UNREAL_PROJECT_TARGET_PLATFORMS: usize = 32;
