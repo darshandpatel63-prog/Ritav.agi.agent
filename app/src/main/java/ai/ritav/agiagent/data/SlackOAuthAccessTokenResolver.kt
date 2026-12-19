@@ -40,8 +40,13 @@ object SlackOAuthAccessTokenResolver {
 
         val lock = refreshLocks.computeIfAbsent(connector.id) { Mutex() }
         return try {
+            val lockWaitStartedAtNanos = System.nanoTime()
             lock.lock()
             try {
+                val resolutionNowEpochMs = OAuthAccessTokenResolverSupport.epochMillisAfterLockWait(
+                    nowEpochMs,
+                    lockWaitStartedAtNanos
+                )
                 val fallback = OAuthTokenMetadata(
                     tokenType = "user",
                     expiresAtEpochMs = connector.oauthExpiresAtEpochMs,
@@ -52,14 +57,28 @@ object SlackOAuthAccessTokenResolver {
                 val metadata = OAuthTokenVault.readMetadata(vault, connector.id, fallback)
                 val accessToken = OAuthTokenVault.readAccessToken(vault, connector.id)?.trim()
                 val refreshRequired = accessToken.isNullOrBlank() ||
-                    shouldRefreshAccessToken(metadata.expiresAtEpochMs, nowEpochMs)
+                    shouldRefreshAccessToken(metadata.expiresAtEpochMs, resolutionNowEpochMs)
 
                 if (!refreshRequired) return Result.success(accessToken!!)
-                if (isRefreshTokenExpired(metadata.refreshExpiresAtEpochMs, nowEpochMs)) {
-                    return Result.failure(OAuthReauthorizationRequiredException("Slack refresh token expired after 30 days. Reconnect Slack."))
+                val accessTokenStillUsable = OAuthAccessTokenResolverSupport.isAccessTokenStillUsable(
+                    metadata.expiresAtEpochMs,
+                    resolutionNowEpochMs
+                )
+                if (isRefreshTokenExpired(metadata.refreshExpiresAtEpochMs, resolutionNowEpochMs)) {
+                    return if (!accessToken.isNullOrBlank() && accessTokenStillUsable) {
+                        Result.success(accessToken)
+                    } else {
+                        Result.failure(OAuthReauthorizationRequiredException("Slack refresh token expired after 30 days. Reconnect Slack."))
+                    }
                 }
                 val refreshToken = OAuthTokenVault.readRefreshToken(vault, connector.id)?.trim()
-                    ?: return Result.failure(OAuthReauthorizationRequiredException("Slack refresh token is unavailable. Reconnect Slack."))
+                if (refreshToken.isNullOrBlank()) {
+                    return if (!accessToken.isNullOrBlank() && accessTokenStillUsable) {
+                        Result.success(accessToken)
+                    } else {
+                        Result.failure(OAuthReauthorizationRequiredException("Slack refresh token is unavailable. Reconnect Slack."))
+                    }
+                }
 
                 val refreshed = SlackOAuthClient.refreshAccessToken(connector.oauthClientId, refreshToken)
                     .getOrElse { error ->
