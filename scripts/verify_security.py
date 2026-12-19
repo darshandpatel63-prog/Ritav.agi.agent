@@ -429,7 +429,22 @@ def verify_personal_host_security() -> list[str]:
             "unreal_project_manifest_inspector_withholds_private_metadata",
             "unreal_project_manifest_inspector_rejects_oversized_and_symlinked_files"
         ]) and 'supportedGameProjectVerifierIds = setOf("unity", "godot", "unreal")' in remote_control_ui,
-        "desktop adapter catalog version reflects cumulative read-only inspection v1.28": 'const ADAPTER_VERSION: &str = "1.28.0";' in desktop_adapters,
+        "desktop adapter catalog version reflects cumulative read-only inspection v1.29": 'const ADAPTER_VERSION: &str = "1.29.0";' in desktop_adapters,
+        "Unity enabled-scene inspection is bounded, read-only and withholds scene and asset identifiers": all(marker in desktop_adapters for marker in [
+            "MAX_UNITY_BUILD_SETTINGS_BYTES: u64 = 16 * 1024",
+            "MAX_UNITY_BUILD_SETTINGS_LINES: usize = 512",
+            "MAX_UNITY_SCENE_FILES: usize = 8",
+            "MAX_UNITY_SCENE_BYTES: u64 = 256 * 1024",
+            "MAX_UNITY_SCENE_LINES: usize = 20_000",
+            "parse_unity_enabled_scene_paths",
+            "parse_unity_scene_yaml",
+            "inspect_unity_scene_build_settings",
+            "unity_build_settings_parser_accepts_enabled_scenes_and_skips_disabled_scenes",
+            "unity_build_settings_parser_rejects_traversal_duplicates_and_excessive_scenes",
+            "unity_scene_yaml_parser_counts_only_fixed_object_classes_and_rejects_bad_headers",
+            "unity_scene_inspector_withholds_scene_paths_and_rejects_oversized_scene_files",
+            "Scene names, object names, script identifiers, GUIDs, asset paths and serialized property values were withheld."
+        ]) and 'const ADAPTER_VERSION: &str = "1.29.0";' in desktop_adapters and '"1.29.0"' in remote_control_ui,
         "Unity Package Manager manifest inspection is bounded, read-only and withholds package identifiers and specifications": all(marker in desktop_adapters for marker in [
             "MAX_UNITY_PACKAGE_MANIFEST_BYTES: usize = 16 * 1024",
             "MAX_UNITY_PACKAGE_MANIFEST_LINES: usize = 512",
@@ -442,7 +457,7 @@ def verify_personal_host_security() -> list[str]:
             "unity_packages_manifest_parser_rejects_invalid_dependency_records_and_oversized_input",
             "unity_packages_manifest_inspector_withholds_package_ids_versions_and_registry_data",
             "unity_packages_manifest_inspector_rejects_oversized_and_symlinked_paths"
-        ]) and 'const ADAPTER_VERSION: &str = "1.28.0";' in desktop_adapters and '"1.28.0"' in remote_control_ui,
+        ]) and 'const ADAPTER_VERSION: &str = "1.29.0";' in desktop_adapters and '"1.28.0", "1.29.0"' in remote_control_ui,
         "VS Code and JetBrains workspace verification route is guarded by the existing file-workspace host capability": '"/api/control/inspect-project" => Some("file-workspace")' in source and '"/api/control/inspect-project" => desktop_adapters::inspect_project_workspace(target)' in source,
         "desktop app launch uses the curated identifier catalog": "desktop_adapters::launch(app_name)" in source and "find_by_target" in desktop_adapters,
         "Steam discovery and launch routes use separate owner capabilities and fixed host actions": all(marker in source for marker in [
@@ -487,7 +502,7 @@ def verify_personal_host_security() -> list[str]:
         ]) and all(unsafe_call not in desktop_adapters.partition("pub fn launch_steam_game")[2].partition("/// Validates a project")[0] for unsafe_call in [
             'Command::new(\"sh\")', 'Command::new(\"cmd\")', 'Command::new(\"powershell\")'
         ]),
-        "Existing IDE creative and game project adapter capability gates retain backward compatibility through v1.28.0": all(marker in remote_control_ui for marker in [
+        "Existing IDE creative and game project adapter capability gates retain backward compatibility through v1.29.0": all(marker in remote_control_ui for marker in [
             '"1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0", "1.23.0", "1.24.0", "1.25.0", "1.26.0", "1.27.0", "1.28.0")',
             '"1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0", "1.23.0", "1.24.0", "1.25.0", "1.26.0", "1.27.0", "1.28.0")',
             '"1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0", "1.23.0", "1.24.0", "1.25.0", "1.26.0", "1.27.0", "1.28.0")'
@@ -611,7 +626,7 @@ def verify_personal_host_security() -> list[str]:
         "Host-wide backup inventory is limited to 20 metadata records and verifies stored backup hashes": "MAX_VSCODE_BACKUP_SCAN_ENTRIES" in desktop_adapters and "MAX_VSCODE_BACKUP_RECORDS" in desktop_adapters and '"scope": "approved-roots"' in desktop_adapters and "Sha256::digest(&backup_bytes)" in desktop_adapters and '"projectPath": project.to_string_lossy()' in desktop_adapters,
         "Android host-wide backup inventory has its own permission, endpoint and firewall mapping": '"list-approved-project-file-backups" -> ai.ritav.agiagent.domain.HostCapabilityScope.FILE_CONTENT_WRITE' in device_bridge and 'action == "list-approved-project-file-backups"' in device_bridge and '"list-approved-project-file-backups" -> "$cleanBase/api/control/list-approved-project-file-backups"' in device_bridge,
         "Android host-wide backup inventory validates path, scope and record integrity before transient display": "fun loadRemoteApprovedProjectFileBackups" in viewmodel and 'response.optString("scope") == "approved-roots"' in viewmodel and "platformPathValid" in viewmodel and "remoteFileBackups = parsed" in viewmodel,
-        "Host-wide backup inventory supports host adapters through v1.28.0 with a dedicated UI action": "supportsVscodeHostWideBackupInventory" in remote_control_ui and '"1.27.0", "1.28.0")' in remote_control_ui and '"find_all_approved_vscode_backups"' in remote_control_ui and '"Scan All Approved Projects"' in remote_control_ui,
+        "Host-wide backup inventory supports host adapters through v1.29.0 with a dedicated UI action": "supportsVscodeHostWideBackupInventory" in remote_control_ui and '"1.27.0", "1.28.0")' in remote_control_ui and '"find_all_approved_vscode_backups"' in remote_control_ui and '"Scan All Approved Projects"' in remote_control_ui,
         "Host-wide backup restore returns to the same inventory scope": "reloadApprovedRootInventory" in viewmodel and "loadRemoteApprovedProjectFileBackups(record.deviceId)" in viewmodel,
         "VS Code selected-backup request parser has exact-field and traversal unit coverage": "vscode_backup_action_parser_requires_exact_fields_and_safe_relative_paths" in desktop_adapters,
         "VS Code selected-backup action parser is exact-field and size bounded": "parse_vscode_backup_action_request" in vscode_backup_actions and "MAX_VSCODE_BACKUP_ACTION_REQUEST_BYTES" in vscode_backup_actions and 'expected = ["adapterId", "projectPath", "relativePath", "backupId", "originalSha256", "appliedSha256"]' in vscode_backup_actions,
