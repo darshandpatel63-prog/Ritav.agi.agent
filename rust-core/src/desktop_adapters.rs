@@ -48,7 +48,7 @@ pub struct DesktopAdapterInfo {
     pub version: &'static str,
 }
 
-const ADAPTER_VERSION: &str = "1.29.0";
+const ADAPTER_VERSION: &str = "1.30.0";
 const MAX_UNREAL_PROJECT_MODULES: usize = 64;
 const MAX_UNREAL_PROJECT_PLUGINS: usize = 128;
 const MAX_UNREAL_PROJECT_TARGET_PLATFORMS: usize = 32;
@@ -825,7 +825,7 @@ fn include_vscode_inspection_file(name: &str) -> bool {
        lower.contains("service-account")||lower.contains("firebase-adminsdk")||
        matches!(lower.as_str(),".netrc"|".npmrc"|".pypirc"|"id_rsa"|"id_ed25519"|"gradle.properties"|"local.properties"|"application.properties"|"settings.xml")||
        [".pem",".key",".p12",".pfx",".jks",".keystore"].iter().any(|suffix|lower.ends_with(*suffix)){return false;}
-    if lower=="gemfile.lock"||lower=="package.resolved"||lower=="package-lock.json"||lower=="pipfile.lock"{return true;}
+    if lower=="gemfile.lock"||lower=="package.resolved"||lower=="package-lock.json"||lower=="pipfile.lock"||lower=="poetry.lock"{return true;}
     let extension=Path::new(name).extension().and_then(|v|v.to_str()).map(|v|v.to_ascii_lowercase());
     matches!(extension.as_deref(),Some("rs"|"kt"|"kts"|"java"|"py"|"js"|"jsx"|"ts"|"tsx"|"mjs"|"cjs"|"go"|"mod"|"rb"|"php"|"swift"|"c"|"h"|"cc"|"cpp"|"hpp"|"cs"|"html"|"css"|"scss"|"sass"|"vue"|"svelte"|"json"|"jsonc"|"md"|"txt"|"yaml"|"yml"|"toml"|"xml"|"gradle"|"properties"|"sql"|"graphql"|"gql"|"sh"|"ps1"|"bat"|"cmd"|"dart"|"iml"|"sln"|"slnx"|"csproj"|"gd"|"gdshader"|"tscn"|"tres"|"shader"|"compute"|"hlsl"|"cginc"|"asmdef"|"asset"|"ex"|"exs"|"erl"|"hs"|"lua"|"tf"|"proto"|"ipynb"))||
         matches!(lower.as_str(),"dockerfile"|"makefile"|"justfile"|"license"|"readme")
@@ -2921,6 +2921,340 @@ fn inspect_pipfile_lock_manifests(
     Some(output)
 }
 
+
+
+const MAX_POETRY_LOCK_FILES: usize = 3;
+const MAX_POETRY_LOCK_PACKAGES: usize = 512;
+const MAX_POETRY_LOCK_LINES: usize = 512;
+const MAX_POETRY_LOCK_LINE_BYTES: usize = 2_048;
+
+fn parse_poetry_lock_string(raw: &str, maximum: usize, allow_empty: bool) -> Result<String, ()> {
+    let value = raw.trim();
+    if value.len() < 2 || value.len() > maximum + 2
+        || !value.starts_with('"') || !value.ends_with('"')
+    {
+        return Err(());
+    }
+    let inner = &value[1..value.len() - 1];
+    if (!allow_empty && inner.is_empty())
+        || inner.len() > maximum
+        || inner.chars().any(|character| character.is_control())
+    {
+        return Err(());
+    }
+    Ok(inner.to_string())
+}
+
+fn finish_poetry_lock_package(
+    active: bool,
+    name: &Option<String>,
+    version_seen: bool,
+    package_count: &mut usize,
+    names: &mut std::collections::BTreeSet<String>,
+) -> Result<(), ()> {
+    if !active {
+        return Ok(());
+    }
+    let name = name.as_ref().ok_or(())?;
+    if !version_seen {
+        return Err(());
+    }
+    *package_count = (*package_count).saturating_add(1);
+    if *package_count > MAX_POETRY_LOCK_PACKAGES {
+        return Err(());
+    }
+    names.insert(name.clone());
+    Ok(())
+}
+
+/// Reads only a deliberately small Poetry lock TOML subset. It is not a general TOML parser:
+/// package names/versions are used transiently for allowlisted labels and never returned.
+fn parse_poetry_lock(
+    content: &str,
+) -> Result<(usize, std::collections::BTreeSet<String>), ()> {
+    if content.len() > MAX_VSCODE_FILE_READ_BYTES as usize
+        || content.lines().take(MAX_POETRY_LOCK_LINES + 1).count() > MAX_POETRY_LOCK_LINES
+    {
+        return Err(());
+    }
+
+    let mut table = "root";
+    let mut package_active = false;
+    let mut package_name: Option<String> = None;
+    let mut package_version_seen = false;
+    let mut package_count = 0usize;
+    let mut names = std::collections::BTreeSet::new();
+    let mut metadata_seen = false;
+    let mut lock_version_seen = false;
+    let mut pending_array_depth = 0usize;
+
+    for raw_line in content.lines() {
+        if raw_line.len() > MAX_POETRY_LOCK_LINE_BYTES
+            || raw_line.contains('\t')
+            || raw_line.chars().any(|character| character.is_control() && character != '\r')
+        {
+            return Err(());
+        }
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+
+        if pending_array_depth > 0 {
+            if line.starts_with('[') {
+                return Err(());
+            }
+            let opens = line.matches('[').count();
+            let closes = line.matches(']').count();
+            pending_array_depth = pending_array_depth.saturating_add(opens);
+            if closes > pending_array_depth {
+                return Err(());
+            }
+            pending_array_depth -= closes;
+            if pending_array_depth > 8 {
+                return Err(());
+            }
+            continue;
+        }
+
+        if line.starts_with('[') {
+            if !line.ends_with(']') {
+                return Err(());
+            }
+            match line {
+                "[[package]]" => {
+                    finish_poetry_lock_package(
+                        package_active,
+                        &package_name,
+                        package_version_seen,
+                        &mut package_count,
+                        &mut names,
+                    )?;
+                    package_active = true;
+                    package_name = None;
+                    package_version_seen = false;
+                    table = "package";
+                }
+                "[metadata]" => {
+                    finish_poetry_lock_package(
+                        package_active,
+                        &package_name,
+                        package_version_seen,
+                        &mut package_count,
+                        &mut names,
+                    )?;
+                    if metadata_seen {
+                        return Err(());
+                    }
+                    metadata_seen = true;
+                    package_active = false;
+                    table = "metadata";
+                }
+                "[metadata.files]" if metadata_seen => {
+                    table = "metadata-files";
+                }
+                "[package.dependencies]" | "[package.extras]" | "[package.source]"
+                    if package_active =>
+                {
+                    table = "package-subtable";
+                }
+                _ => return Err(()),
+            }
+            continue;
+        }
+
+        let (raw_key, raw_value) = line.split_once('=').ok_or(())?;
+        let key = raw_key.trim();
+        let value = raw_value.trim();
+        if key.is_empty() || key.len() > 128 || value.is_empty()
+            || !key.bytes().all(|byte|
+                byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
+            )
+        {
+            return Err(());
+        }
+
+        match table {
+            "package" => match key {
+                "name" => {
+                    if package_name.is_some() {
+                        return Err(());
+                    }
+                    let raw_name = parse_poetry_lock_string(value, 128, false)?;
+                    package_name = Some(normalize_pipfile_lock_package_name(&raw_name).ok_or(())?);
+                }
+                "version" => {
+                    if package_version_seen {
+                        return Err(());
+                    }
+                    let version = parse_poetry_lock_string(value, 128, false)?;
+                    if !version.bytes().all(|byte|
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'+' | b'-' | b'_' | b'*')
+                    ) {
+                        return Err(());
+                    }
+                    package_version_seen = true;
+                }
+                "description" | "python-versions" | "category" | "markers" => {
+                    let _ = parse_poetry_lock_string(value, 1_024, true)?;
+                }
+                "optional" | "develop" => {
+                    if !matches!(value, "true" | "false") {
+                        return Err(());
+                    }
+                }
+                "groups" | "files" => {
+                    if !value.starts_with('[') {
+                        return Err(());
+                    }
+                }
+                "source" => {
+                    if !value.starts_with('{') || !value.ends_with('}') {
+                        return Err(());
+                    }
+                }
+                _ => return Err(()),
+            },
+            "metadata" => match key {
+                "lock-version" => {
+                    if lock_version_seen {
+                        return Err(());
+                    }
+                    let version = parse_poetry_lock_string(value, 16, false)?;
+                    if !matches!(version.as_str(), "1.1" | "2.0" | "2.1") {
+                        return Err(());
+                    }
+                    lock_version_seen = true;
+                }
+                "python-versions" => {
+                    let _ = parse_poetry_lock_string(value, 128, true)?;
+                }
+                "content-hash" => {
+                    let digest = parse_poetry_lock_string(value, 64, false)?;
+                    if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                        return Err(());
+                    }
+                }
+                _ => return Err(()),
+            },
+            "metadata-files" => {
+                let _ = normalize_pipfile_lock_package_name(key).ok_or(())?;
+                if !value.starts_with('[') {
+                    return Err(());
+                }
+            }
+            "package-subtable" => {
+                // Dependency/extras/source values are bounded assignments only;
+                // their contents are deliberately not interpreted or returned.
+            }
+            _ => return Err(()),
+        }
+
+        if value.starts_with('[') {
+            let opens = value.matches('[').count();
+            let closes = value.matches(']').count();
+            if closes > opens {
+                return Err(());
+            }
+            pending_array_depth = opens - closes;
+            if pending_array_depth > 8 {
+                return Err(());
+            }
+        }
+    }
+
+    if pending_array_depth != 0 || !metadata_seen || !lock_version_seen {
+        return Err(());
+    }
+    finish_poetry_lock_package(
+        package_active,
+        &package_name,
+        package_version_seen,
+        &mut package_count,
+        &mut names,
+    )?;
+    Ok((package_count, names))
+}
+
+fn inspect_poetry_lock_manifests(
+    project: &Path,
+    files: &[(String, u64)],
+) -> Option<String> {
+    let paths: Vec<&(String, u64)> = files.iter().filter(|(relative_path, _)| {
+        Path::new(relative_path).file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| name.eq_ignore_ascii_case("poetry.lock"))
+            .unwrap_or(false)
+    }).collect();
+    if paths.is_empty() {
+        return None;
+    }
+
+    let mut output = String::from("Python Poetry lockfile checks (read-only, lock format 1.1/2.0/2.1):\n");
+    for (relative_path, listed_size) in paths.iter().take(MAX_POETRY_LOCK_FILES) {
+        if *listed_size > MAX_VSCODE_FILE_READ_BYTES {
+            output.push_str(&format!("{relative_path}: skipped (over the 16 KiB lockfile limit).\n"));
+            continue;
+        }
+        let resolved = match resolve_vscode_file_path(project, relative_path) {
+            Ok(path) => path,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: skipped (path failed safe resolution).\n"));
+                continue;
+            }
+        };
+        let bytes = match read_vscode_file_bounded(
+            &resolved, MAX_VSCODE_FILE_READ_BYTES, "Poetry lockfile"
+        ) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: skipped (bounded read failed).\n"));
+                continue;
+            }
+        };
+        let content = match String::from_utf8(bytes) {
+            Ok(content) if !content.chars().any(|character|
+                character == '\0' || (character.is_control() && character != '\n' && character != '\r')
+            ) => content,
+            _ => {
+                output.push_str(&format!("{relative_path}: skipped (not safe UTF-8 text).\n"));
+                continue;
+            }
+        };
+        if contains_vscode_secret_marker(&content) {
+            output.push_str(&format!("{relative_path}: skipped (sensitive token pattern detected).\n"));
+            continue;
+        }
+        let (count, names) = match parse_poetry_lock(&content) {
+            Ok(value) => value,
+            Err(_) => {
+                output.push_str(&format!("{relative_path}: unsupported or malformed Poetry lockfile subset; contents withheld.\n"));
+                continue;
+            }
+        };
+        let labels: std::collections::BTreeSet<&str> = names.iter()
+            .filter_map(|name| pipfile_lock_package_label(name))
+            .collect();
+        let summary = if labels.is_empty() {
+            "none recognized".to_string()
+        } else {
+            labels.into_iter().collect::<Vec<_>>().join(", ")
+        };
+        output.push_str(&format!(
+            "{relative_path}: {count} locked package record(s) • Python tools/frameworks: {summary}. Package names, versions, groups, hashes and source metadata were not returned.\n"
+        ));
+    }
+    if paths.len() > MAX_POETRY_LOCK_FILES {
+        output.push_str(&format!(
+            "{} additional poetry.lock file(s) omitted by the {}-file cap.\n",
+            paths.len() - MAX_POETRY_LOCK_FILES,
+            MAX_POETRY_LOCK_FILES
+        ));
+    }
+    Some(output)
+}
+
+
 const MAX_PYTHON_REQUIREMENT_FILES: usize = 3;
 
 fn normalize_python_requirement_name(raw: &str) -> String {
@@ -4744,6 +5078,11 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     } else {
         None
     };
+    let poetry_lock_summary = if is_ide_workspace {
+        inspect_poetry_lock_manifests(&project, &files)
+    } else {
+        None
+    };
     let python_requirements_summary = if is_ide_workspace {
         inspect_python_requirements_files(&project, &files)
     } else {
@@ -4805,6 +5144,7 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
             "package.resolved" => Some("Swift / SwiftPM"),
             "package-lock.json" => Some("JavaScript / npm"),
             "pipfile.lock" => Some("Python / Pipenv"),
+            "poetry.lock" => Some("Python / Poetry"),
             "pubspec.yaml" => Some("Dart / Flutter"),
             _ => None,
         };
@@ -4863,7 +5203,7 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
     let creative_file = matches!(adapter_id.as_str(), "blender" | "krita" | "gimp" | "inkscape" | "audacity");
     let inspection_mode = if creative_file {
         "bounded 4 KiB file-header check"
-    } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || gemfile_lock_summary.is_some() || nuget_lock_summary.is_some() || swift_package_resolved_summary.is_some() || npm_package_lock_summary.is_some() || pipfile_lock_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() || unity_packages_summary.is_some() || unreal_project_summary.is_some() {
+    } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || gemfile_lock_summary.is_some() || nuget_lock_summary.is_some() || swift_package_resolved_summary.is_some() || npm_package_lock_summary.is_some() || pipfile_lock_summary.is_some() || poetry_lock_summary.is_some() || poetry_lock_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() || unity_packages_summary.is_some() || unreal_project_summary.is_some() {
         "bounded ecosystem manifest checks plus metadata"
     } else {
         "metadata only; file contents not read"
@@ -4917,6 +5257,10 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
         output.push_str("\n");
         output.push_str(summary);
     }
+    if let Some(summary) = &poetry_lock_summary {
+        output.push_str("\n");
+        output.push_str(summary);
+    }
     if let Some(summary) = &python_requirements_summary {
         output.push_str("\n");
         output.push_str(summary);
@@ -4962,8 +5306,8 @@ pub fn inspect_project_workspace(raw_payload: &str) -> Result<String, String> {
         "\nChecks: owner-approved Unreal .uproject file; JSON is bounded to 16 KiB and 512 lines, with caps of 64 modules, 128 plugins and 32 target platforms; project identifiers and engine metadata are withheld; no Unreal Editor, build tools, scripts or project commands were run.\n"
     } else if unity_packages_summary.is_some() || unity_scene_summary.is_some() {
         "\nChecks: owner-approved Unity project only; Packages/manifest.json capped at 16 KiB/512 lines/256 dependencies; EditorBuildSettings.asset capped at 16 KiB/512 lines; at most 8 enabled Assets/*.unity scene files, each capped at 256 KiB/20,000 lines and 8,192 object records. Only fixed object-type counts are returned; scene paths, names, GUIDs, script IDs and serialized values are withheld. No package resolution, editor, script, build or project command was run.\n"
-    } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || gemfile_lock_summary.is_some() || nuget_lock_summary.is_some() || swift_package_resolved_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() {
-        "\nChecks: owner-approved project path; metadata scan plus at most three package.json, three composer.json, three pubspec.yaml, three Gemfile.lock, three packages.lock.json, three Package.resolved, three package-lock.json, three Pipfile.lock, three requirements*.txt, three pyproject.toml, three go.mod, three Cargo.toml, three pom.xml and three Gradle build script reads, each capped at 16 KiB. Only bounded JSON/Composer/pubspec YAML/Bundler/NuGet, SwiftPM, npm and Pipenv lockfiles/TOML/Go/Cargo/Maven/Gradle dependency declarations, package identifiers, declaration counts and fixed framework labels were inspected; values, script bodies, versions, module paths, artifact IDs, dependency coordinates, Composer package names, Ruby gem names, NuGet package IDs, Swift package identities/locations/revisions, npm package names/sources/integrity values, Pipenv package names/versions/hashes/indexes/source locations and dependency constraints were not returned. No package installation, build or project command was run.\n"
+    } else if node_manifest_summary.is_some() || composer_manifest_summary.is_some() || pubspec_summary.is_some() || gemfile_lock_summary.is_some() || nuget_lock_summary.is_some() || swift_package_resolved_summary.is_some() || poetry_lock_summary.is_some() || python_requirements_summary.is_some() || pyproject_summary.is_some() || go_mod_summary.is_some() || cargo_manifest_summary.is_some() || maven_pom_summary.is_some() || gradle_build_summary.is_some() {
+        "\nChecks: owner-approved project path; metadata scan plus at most three package.json, three composer.json, three pubspec.yaml, three Gemfile.lock, three packages.lock.json, three Package.resolved, three package-lock.json, three Pipfile.lock, three poetry.lock, three requirements*.txt, three pyproject.toml, three go.mod, three Cargo.toml, three pom.xml and three Gradle build script reads, each capped at 16 KiB. Only bounded JSON/Composer/pubspec YAML/Bundler/NuGet, SwiftPM, npm and Pipenv lockfiles/TOML/Go/Cargo/Maven/Gradle dependency declarations, package identifiers, declaration counts and fixed framework labels were inspected; values, script bodies, versions, module paths, artifact IDs, dependency coordinates, Composer package names, Ruby gem names, NuGet package IDs, Swift package identities/locations/revisions, npm package names/sources/integrity values, Pipenv package names/versions/hashes/indexes/source locations, Poetry package names/versions/groups/hashes/source metadata and dependency constraints were not returned. No package installation, build or project command was run.\n"
     } else {
         "\nChecks: owner-approved project path; bounded metadata scan; symlinks and generated/dependency paths skipped; no source contents read and no build or project commands executed.\n"
     });
@@ -8209,6 +8553,129 @@ dependency_overrides:
         let _ = fs::remove_dir_all(outside);
     }
 
+
+    #[test]
+    fn poetry_lock_parser_recognizes_supported_package_records_without_returning_values() {
+        let content = r#"
+[[package]]
+name = "Django"
+version = "5.0.1"
+description = "A web framework"
+optional = false
+python-versions = ">=3.10"
+groups = ["main"]
+files = [
+    {file = "django-5.0.1-py3-none-any.whl", hash = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
+]
+[package.dependencies]
+asgiref = ">=3.7"
+[[package]]
+name = "acme-internal-package"
+version = "9.9.9"
+optional = false
+groups = ["main"]
+[metadata]
+lock-version = "2.1"
+python-versions = ">=3.10"
+content-hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+"#;
+        let (count, names) = parse_poetry_lock(content).unwrap();
+        assert_eq!(count, 2);
+        assert!(names.contains("django"));
+        assert!(names.contains("acme-internal-package"));
+    }
+
+    #[test]
+    fn poetry_lock_parser_rejects_unsupported_versions_malformed_records_and_excessive_packages() {
+        let missing_version = r#"[[package]]
+name = "Django"
+[metadata]
+lock-version = "2.1"
+"#;
+        assert!(parse_poetry_lock(missing_version).is_err());
+
+        let unsupported = r#"[[package]]
+name = "Django"
+version = "5.0"
+[metadata]
+lock-version = "3.0"
+"#;
+        assert!(parse_poetry_lock(unsupported).is_err());
+
+        let duplicate_field = r#"[[package]]
+name = "Django"
+name = "Flask"
+version = "5.0"
+[metadata]
+lock-version = "2.1"
+"#;
+        assert!(parse_poetry_lock(duplicate_field).is_err());
+
+        let too_many = format!(
+            "{}[metadata]\nlock-version = \"2.1\"\n",
+            "[[package]]\nname = \"pkg\"\nversion = \"1.0\"\n".repeat(MAX_POETRY_LOCK_PACKAGES + 1)
+        );
+        assert!(parse_poetry_lock(&too_many).is_err());
+    }
+
+    #[test]
+    fn poetry_lock_inspector_withholds_private_names_versions_hashes_and_sources() {
+        let root = temp_root("poetry-lock-private");
+        let project = root.join("workspace");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(
+            project.join("poetry.lock"),
+            r#"[[package]]
+name = "Django"
+version = "5.0.1"
+groups = ["main"]
+[[package]]
+name = "acme-internal-package"
+version = "9.9.9"
+groups = ["private"]
+[metadata]
+lock-version = "2.1"
+content-hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+"#,
+        ).unwrap();
+        let files = collect_vscode_workspace_metadata(&project).unwrap().0;
+        assert!(files.iter().any(|(path, _)| path == "poetry.lock"));
+        let summary = inspect_poetry_lock_manifests(&project, &files).unwrap();
+        assert!(summary.contains("Django"));
+        assert!(summary.contains("2 locked package record(s)"));
+        for value in ["acme-internal-package", "5.0.1", "9.9.9", "0123456789abcdef", "private"] {
+            assert!(!summary.contains(value));
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn poetry_lock_inspector_rejects_oversized_and_symlinked_lockfiles() {
+        let root = temp_root("poetry-lock-bounds");
+        let project = root.join("workspace");
+        let outside = temp_root("poetry-lock-outside");
+        fs::create_dir_all(&project).unwrap();
+        let manifest = project.join("poetry.lock");
+        fs::write(&manifest, vec![b'a'; MAX_VSCODE_FILE_READ_BYTES as usize + 1]).unwrap();
+        let files = vec![("poetry.lock".to_string(), fs::metadata(&manifest).unwrap().len())];
+        assert!(inspect_poetry_lock_manifests(&project, &files).unwrap()
+            .contains("over the 16 KiB lockfile limit"));
+        #[cfg(unix)] {
+            use std::os::unix::fs::symlink;
+            fs::write(
+                outside.join("poetry.lock"),
+                "[[package]]\nname = \"django\"\nversion = \"5.0\"\n[metadata]\nlock-version = \"2.1\"\n",
+            ).unwrap();
+            fs::remove_file(&manifest).unwrap();
+            symlink(outside.join("poetry.lock"), &manifest).unwrap();
+            let files = vec![("poetry.lock".to_string(), fs::metadata(outside.join("poetry.lock")).unwrap().len())];
+            assert!(inspect_poetry_lock_manifests(&project, &files).unwrap()
+                .contains("path failed safe resolution"));
+        }
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(outside);
+    }
+
     #[test]
     fn python_requirements_inspector_recognizes_fixed_framework_names_without_returning_versions_or_private_names() {
         let root = temp_root("python-requirements");
@@ -8962,6 +9429,7 @@ dependency_overrides:
         assert!(include_vscode_inspection_file("Package.resolved"));
         assert!(include_vscode_inspection_file("package-lock.json"));
         assert!(include_vscode_inspection_file("Pipfile.lock"));
+        assert!(include_vscode_inspection_file("poetry.lock"));
         assert!(include_vscode_inspection_file("build.gradle"));
         assert!(include_vscode_inspection_file("build.gradle.kts"));
         assert!(include_vscode_inspection_file("app.iml"));
